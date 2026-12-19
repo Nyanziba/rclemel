@@ -1,0 +1,124 @@
+# topic_echo: prints each message of a topic by field name, for any type installed in the ament
+# index, though no Emela type for it was generated. type_show: prints a type's description, from
+# the ament index or from a running node.
+#
+#   ./run.sh run -- topic_echo /turtle1/pose turtlesim_msgs/msg/Pose
+#   ./run.sh run -- topic_echo /turtle1/pose turtlesim_msgs/msg/Pose --field x
+#   ./run.sh run -- type_show std_msgs/msg/String /talker
+
+import Rcl.{Events, NO_KEY, Node, NodeScope, Port, Rcl, Shutdown, SubscriptionSpec, Wait}
+import Rcl.Qos
+import Rcl.TypeDescription
+import Rcl.TypeDescription.{Array, Field, One, Sequence, TypeDescription}
+import Rcl.Value
+import Std.Console.{Console}
+import Std.Map.{Map}
+import Std.Process.{Args, Process}
+import Std.Task.{Task}
+
+## Prints every message on `topic` as `desc.name` until shutdown, or only the part at `field`
+## (`pose.position.x`), each followed by `---` like `ros2 topic echo`. The subscription is best
+## effort, so it matches reliable and best-effort publishers alike.
+pub fn echo(topic: String, desc: TypeDescription, field: Option[String]) uses { Port, Wait, NodeScope, Console } {
+  port <- Port
+  waits <- Wait
+  node <- NodeScope
+  console <- Console
+  slot = port.open(node.id(), SubscriptionSpec(topic:, type_name: desc.name, qos: Qos.best_effort(Qos.keep_last(10))))
+  loop next() {
+    go_on = {
+      cdr = loop again() {
+        port.take(slot, True) match {
+          Some(b) -> b
+          None -> {
+            waits.wait(slot, NO_KEY)
+            again()
+          }
+        }
+      }
+      v = Value.read(desc, cdr)
+      shown = field match {
+        None -> Some(v)
+        Some(path) -> Value.at(v, path)
+      }
+      shown match {
+        Some(part) -> {
+          console.print_line(Value.render(part))
+          console.print_line("---")
+          True
+        }
+        None -> {
+          console.print_error_line("#{desc.name} has no field #{Option.or(field, "")}")
+          False
+        }
+      }
+    } escape {
+      Shutdown -> False
+    }
+    if go_on { next() } else { () }
+  }
+  port.close(slot)
+}
+
+## One line per field, nested types after the type that uses them, the hash first.
+pub fn describe(desc: TypeDescription) -> List[String] {
+  names = [desc.name, ..List.filter(Map.keys(desc.types), |n| n != desc.name)]
+  [
+    "#{desc.name} #{desc.hash}",
+    ..List.flat_map(names, |n| [
+      "#{n}:",
+      ..List.map(TypeDescription.fields(desc, n), |f| "  #{f.name}: #{field_type(f)}"),
+    ]),
+  ]
+}
+
+pub fn main() {
+  with Process, Rcl(executor: Events), Node(name: "emela_echo") {
+    args <- Args
+    console <- Console
+    (args.get(1), args.get(2)) match {
+      (Some(topic), Some(type_name)) -> {
+        field = if args.get(3) == Some("--field") { args.get(4) } else { None }
+        echo(topic, TypeDescription.load(type_name), field)
+      }
+      _ -> console.print_error_line("usage: main topic_echo <topic> <pkg/msg/Type> [--field a.b[0].c]")
+    }
+  }
+}
+
+## Prints the local description of a type, or, given a node, the one the node serves, and whether
+## the two are the same.
+pub fn show_main() {
+  with Process, Rcl(executor: Events), Node(name: "emela_type_show") {
+    args <- Args
+    console <- Console
+    args.get(1) match {
+      None -> console.print_error_line("usage: main type_show <pkg/msg/Type> [/node]")
+      Some(type_name) -> {
+        local = TypeDescription.load(type_name)
+        args.get(2) match {
+          None -> List.each(describe(local), console.print_line)
+          Some(node) -> {
+            Task.timeout(5000, || Value.fetch(node, type_name, local.hash)) match {
+              None -> console.print_error_line("#{node} did not answer in 5 s")
+              Some(remote) -> {
+                List.each(describe(remote), console.print_line)
+                console.print_line("same as the ament index: #{remote.types == local.types}")
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn field_type(f: Field) -> String {
+  element = TypeDescription.element_name(f.element)
+  f.shape match {
+    One -> element
+    Array(size:) -> "#{element}[#{size}]"
+    Sequence(bound: None) -> "#{element}[]"
+    Sequence(bound: Some(b)) -> "#{element}[<=#{b}]"
+  }
+}

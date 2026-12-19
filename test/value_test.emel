@@ -1,12 +1,15 @@
 # Messages read and written by a type description from the ament index, with no generated type:
-# checked against the hand-written codecs. The JSON fixtures are
+# checked against the hand-written codecs, and `topic_echo` run on TestRos. The JSON fixtures are
 # the installed interface files of Lyrical (AddTwoInts trimmed to its request and response), and a
 # made-up type with one field of each kind.
 
+import Examples.TopicEcho
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import GeometryMsgs.{Twist, Vector3}
+import Rcl.{Node, Publisher, Ros}
 import Rcl.Cdr
 import Rcl.Interface.{Message}
+import Rcl.Qos
 import Rcl.TypeDescription
 import Rcl.TypeDescription.{Field, Floating, Nested, One, TypeDescription, TypeError}
 import Rcl.Value
@@ -14,7 +17,11 @@ import Rcl.Value.{Blob, Flag, Integer, Items, Real, Record, Text, TypeMismatch, 
 import StdMsgs.{StringMsg}
 import TurtlesimMsgs.{Pose}
 import Std.Bytes.{Bytes}
+import Std.Clock.{Clock}
+import Std.Console.{TestConsole}
 import Std.Json
+import Std.State.{State}
+import Std.Task.{Task}
 
 const TWIST_JSON: String = """
   {"type_description_msg":{"type_description":
@@ -246,4 +253,27 @@ fn a_type_with_an_undescribed_nested_type_is_refused() {
     TypeError(reason:) -> reason
   }
   assert got == "geometry_msgs/msg/Twist uses geometry_msgs/msg/Vector3, which the file does not describe"
+}
+
+@test
+fn topic_echo_prints_any_topic_by_field_name() {
+  desc = TypeDescription.parse("geometry_msgs/msg/Twist", TWIST_JSON)
+  (_, lines) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with TestConsole, Node(name: "emela_echo") {
+        with cmd = Publisher[Twist](topic: "cmd_vel", qos: Qos.keep_last(10)) {
+          with tasks = Task.Group {
+            tasks.start(|| TopicEcho.echo("cmd_vel", desc, Some("linear")))
+            clock.sleep(5)
+            cmd.publish(twist())
+            clock.sleep(10)
+            ros.shutdown()
+          }
+        }
+      }
+    })
+  })
+  assert lines == ["x: 1.5\ny: -2.0\nz: 0.0", "---"]
 }
