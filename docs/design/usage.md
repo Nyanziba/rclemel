@@ -260,6 +260,41 @@ ROS concepts map onto Emela's own tools rather than new API:
 | entity destruction | the end of its `with` |
 | message queue | none of ours: the QoS history is the only buffer (pull) |
 
+## The graph
+
+The node sees the graph through discovery: `Rcl.nodes()`, `Rcl.topics()`, `Rcl.services()` and
+`Rcl.endpoints(topic)` answer what `ros2 node list`, `ros2 topic list -t`, `ros2 service list -t`
+and `ros2 topic info -v` answer. They need `Port` and `NodeScope`, so they run inside any `Node`.
+The types live in `Rcl.Discovery`.
+
+```emela
+with Process, Rcl(executor: Events), Node(name: "watcher") {
+  console <- Console
+  loop again() {
+    if List.any(Rcl.nodes(), |n| n.name == "talker") { () } else {
+      Rcl.wait_for_graph_change()      # the node's graph guard condition
+      again()
+    }
+  }
+  e = Rcl.endpoints("/chatter")        # TopicEndpoints(publishers:, subscriptions:)
+  console.print_line("#{List.length(e.publishers)} publishers")
+}
+```
+
+- `endpoints` counts every endpoint on the name, whatever its type and QoS. `matched` (and
+  `Ros.publishers`) counts only the peers that one entity of this node is matched with.
+- An endpoint's `qos` is None when the middleware reports a policy that `Qos` cannot hold, such as
+  UNKNOWN.
+- `wait_for_graph_change()` may return for a change that came before the call. Query, check, then
+  wait, in a loop. Any number of tasks may wait at once: each wait opens a `GraphSpec` entity of its
+  own and closes it when the wait ends, also when the wait is cancelled.
+- The guard condition has no rmw callback, so a graph wait always goes through the wait set. Under
+  `Events` the first one starts the wait thread.
+- TestRos answers from its world. Its nodes live in `/`, relative names are shown with a leading
+  `/`, and only the nodes and entities the test opened are there: no `/rosout`, no parameter
+  services. Its graph wait wakes when a node, publisher, subscription, service or client is opened
+  or closed, and not for a timer.
+
 ## Switching executors
 
 Change one `with` item. Nothing else in the program, and nothing in node code, mentions the executor.

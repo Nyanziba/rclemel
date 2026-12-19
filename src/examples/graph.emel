@@ -1,0 +1,55 @@
+# graph: the graph queries next to the ros2 CLI (tools/graph_check.sh compares them).
+#
+#   main graph <executor> <topic> <node>   waits until <node> is in the graph, then prints the nodes,
+#                                          topics, services and the endpoints of <topic>
+#   main graph_watch <executor>            prints the node list each time the graph changes (Ros)
+
+import Rcl.{Executor, Node, Rcl}
+import Rcl.Discovery.{Endpoint, NameAndTypes, NodeName}
+import Ros
+import Std.Console.{Console}
+import Std.Process.{Process}
+
+pub fn main(executor: Executor, topic: String, node: String) {
+  with Process, Rcl(executor:), Node(name: "emela_graph") {
+    console <- Console
+    loop again() {
+      if List.any(Rcl.nodes(), |n| full_name(n) == node) { () } else {
+        Rcl.wait_for_graph_change()
+        again()
+      }
+    }
+    console.print_line("# nodes")
+    List.each(Rcl.nodes(), |n| console.print_line(full_name(n)))
+    console.print_line("# topics")
+    List.each(Rcl.topics(), |t| console.print_line(listed(t)))
+    console.print_line("# services")
+    List.each(Rcl.services(), |s| console.print_line(listed(s)))
+    e = Rcl.endpoints(topic)
+    console.print_line("# endpoints #{topic}: #{List.length(e.publishers)} publishers, #{List.length(e.subscriptions)} subscriptions")
+    List.each(e.publishers, |p| console.print_line("P #{endpoint(p)}"))
+    List.each(e.subscriptions, |s| console.print_line("S #{endpoint(s)}"))
+  }
+}
+
+pub fn watch(executor: Executor) {
+  with Process {
+    Ros.run_on(executor, "emela_graph_watch", || {
+      console <- Console
+      loop next(n: 1) {
+        names = Ros.nodes() |> List.map(full_name) |> List.sort
+        console.print_line("#{n}: #{String.join(names, " ")}")
+        Ros.wait_for_graph_change()
+        next(n + 1)
+      }
+    })
+  }
+}
+
+fn full_name(n: NodeName) -> String {
+  if String.ends_with(n.namespace, "/") { "#{n.namespace}#{n.name}" } else { "#{n.namespace}/#{n.name}" }
+}
+
+fn listed(t: NameAndTypes) -> String { "#{t.name} [#{String.join(t.types, ", ")}]" }
+
+fn endpoint(e: Endpoint) -> String { "#{full_name(e.node)} #{e.type_name} #{e.qos}" }
