@@ -288,7 +288,7 @@ pub fn node_names(w: World) -> List[NodeName] {
   Map.values(w.nodes) |> List.map(|name| NodeName(name:, namespace: "/"))
 }
 
-## The publishers and subscriptions on `topic`, in node order.
+## The publishers and subscriptions on `topic`, in the order they were opened.
 pub fn endpoints(w: World, topic: String) -> TopicEndpoints {
   on = |kind| {
     Map.values(w.entities)

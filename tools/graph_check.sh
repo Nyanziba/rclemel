@@ -13,6 +13,12 @@ pids=()
 cleanup() { kill -INT "${pids[@]}" 2>/dev/null; wait 2>/dev/null; }
 trap cleanup EXIT
 
+# A fresh ros2 CLI process may answer before its own discovery has seen the nodes: ask again.
+cli() {
+  local out=$1 want=$2; shift 2
+  for _ in 1 2 3 4 5; do "$@" --no-daemon > "$out" 2>&1; grep -q -- "$want" "$out" && return; sleep 1; done
+}
+
 check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 
 for ex in events ws; do
@@ -27,10 +33,10 @@ for ex in events ws; do
   check "$ex: graph wait returns once a C++ node appears (exit $?)" "$(grep -q '^/add_two_ints_server$' "$OUT/wake_$ex.txt"; echo $?)"
   sleep 3
   timeout 20 $M graph $arg chatter /talker,/listener,/add_two_ints_server > "$OUT/emela_$ex.txt" 2>&1
-  ros2 node list --no-daemon > "$OUT/cli_nodes.txt"
-  ros2 topic list -t --no-daemon > "$OUT/cli_topics.txt"
-  ros2 service list -t --no-daemon > "$OUT/cli_services.txt"
-  ros2 topic info -v /chatter --no-daemon > "$OUT/cli_info.txt"
+  cli "$OUT/cli_nodes.txt" /add_two_ints_server ros2 node list
+  cli "$OUT/cli_topics.txt" /chatter ros2 topic list -t
+  cli "$OUT/cli_services.txt" /add_two_ints ros2 service list -t
+  cli "$OUT/cli_info.txt" SUBSCRIPTION ros2 topic info -v /chatter
   python3 -I - "$OUT" "$ex" <<'EOF' || fails=$((fails + 1))
 import re, sys
 out, ex = sys.argv[1], sys.argv[2]

@@ -461,7 +461,7 @@ static void *wait_main(void *arg) {
           ready = ctx->ws.clients[k] == &s->rcl.client;
         for (size_t k = 0; k < ctx->ws.size_of_timers && !ready; k++)
           ready = ctx->ws.timers[k] == &s->rcl.timer;
-        if (!ready || atomic_load(&s->kind) == RCLEM_GRAPH) continue;
+        if (!ready) continue;
         s->watched = false;
         notify_ready(s);
       }
@@ -1539,6 +1539,7 @@ void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
     uint64_t changes = atomic_load(&s->ctx->graph_changes);
     if (changes != s->graph_seen) { /* changed since the node's last query, or the last wake */
       s->graph_seen = changes;
+      if (s->node) s->node->graph_seen = changes; /* a loop of waits without queries does not spin */
       em_complete_int(task, RCLEM_OK);
       return;
     }

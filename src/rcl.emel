@@ -482,8 +482,8 @@ pub fn nodes() -> List[NodeName] fails Shutdown | RclError uses { Port, NodeScop
   port.nodes(node.id())
 }
 
-## The publishers and subscriptions on `topic` (`ros2 topic info -v`). A relative name is resolved
-## against the node's namespace.
+## The publishers and subscriptions on `topic` (`ros2 topic info -v`). The name is resolved as this
+## node's publisher of it would be: against the node's namespace, with its remappings.
 pub fn endpoints(topic: String) -> TopicEndpoints fails Shutdown | RclError uses { Port, NodeScope } {
   port <- Port
   node <- NodeScope
@@ -492,7 +492,8 @@ pub fn endpoints(topic: String) -> TopicEndpoints fails Shutdown | RclError uses
 
 ## Waits until the graph has changed since this node's last graph query: a node, publisher,
 ## subscription, service or client came or went. It may return early, so query, check, then wait, in
-## a loop, with no other wait in between. Any number of tasks may wait at once.
+## a loop, with no suspension point (a wait, a sleep) between the query and this call. Any number of
+## tasks may wait at once.
 pub fn wait_for_graph_change() -> () fails Shutdown | RclError uses { Port, Wait, NodeScope } {
   with watch = GraphWatch { watch.changed() }
 }

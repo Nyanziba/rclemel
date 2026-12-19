@@ -251,8 +251,8 @@ typedef struct rclem_slot {
   uint32_t burst;                                 /* takes in a row, runtime thread only */
   int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
-  /* Node: ctx->graph_changes at its last graph query. Graph slot: at its open, then at its last
-   * wake. Runtime thread only. */
+  /* Node: ctx->graph_changes at its last graph query, or at a graph wait that found it moved.
+   * Graph slot: at its open. Runtime thread only. */
   uint64_t graph_seen;
 } rclem_slot;
 
