@@ -35,13 +35,15 @@
  *      em_on_cancel(T, cancel_cb)                   (all registrations BEFORE T is published, so no
  *                                                    other thread can have completed T yet)
  *   4. if cancel_cb ran on the spot (T already cancelled) -> complete T with CANCELLED
+ *      (a server wait that another task already holds: this task polls on its own instead, see
+ *      "server wait")
  *   5. CAS(task, NULL -> T); failure = a second task waiting on the same entity -> defect
  *   6. arm the readiness source: WaitSet: watched = 1 and trigger the wait set's guard condition
  *   7. recheck: if pending or closed now, CAS(task, T -> NULL); if that wins, complete T in-call
  * cancel_cb (runtime thread):    cancelled = 1; CAS(task, T -> NULL) wins -> complete T with
  *                                CANCELLED; loses -> a notifier owns T and completes it (the
  *                                runtime discards the value). A cancelled client call is freed by
- *                                the next drain, and its response dropped.
+ *                                the next send or drain, and its response dropped.
  * shutdown (any thread):         closed = 1 on every slot; xchg(task, NULL) -> SHUTDOWN, for every
  *                                waiter (calls too); trigger the wait set's guard condition
  *
@@ -74,8 +76,11 @@
  * client        Readiness wakes ONE parked call (under calls_lock); that call's next
  *               rclem_slot_take_response drains every available response (rcl_take_response, no
  *               lock held while calling rcl), files each under its sequence number, and completes
- *               the other calls whose responses arrived. A cancelled call is marked abandoned; its
- *               response is dropped when it arrives, or freed at close.
+ *               the other calls whose responses arrived. WaitSet: if calls are still parked after
+ *               that take, it watches the client again (the wait thread stopped watching when it
+ *               woke the one call). A cancelled call is freed by the next send or drain; its
+ *               response, if it comes, matches no call and is dropped. A call whose request could
+ *               not be sent is freed at once.
  * timer         Events: a timerfd (CLOCK_MONOTONIC, the clock of RCL_STEADY_TIME) armed with
  *               rcl_timer_get_time_until_next_call in ns, or disarmed while the timer is cancelled.
  *               park registers em_on_readable on it; the callback checks rcl_timer_is_ready
@@ -83,8 +88,12 @@
  *               re-arm the fd, so a parked task follows the new deadline. No thread.
  *               WaitSet: rcl timer in the wait set while watched. Data: rclem_slot_timer_fire calls
  *               rcl_timer_call_with_info on the runtime thread, never on another thread.
- * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available.
- * shutdown wait the context's own waiter; completed by rclem_request_shutdown.
+ * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available. The first
+ *               task parks on server_wake (shutdown completes it at once); a task that comes while
+ *               another waits polls on its own (park_polling), sees closed within a poll, and a
+ *               cancel completes it.
+ * shutdown wait the context's own waiter; completed by rclem_request_shutdown. Further waiting tasks
+ *               poll ctx->shutdown every SERVER_POLL_MS (park_polling).
  *
  * ==== Lifetimes ====
  *
@@ -185,7 +194,7 @@ typedef struct rclem_call {
   uint8_t *response; /* malloc'd CDR once it arrived */
   size_t response_len;
   bool arrived;
-  bool abandoned; /* the waiting task was cancelled */
+  bool failed;  /* arrived, but could not be serialized: its take reports the error */
   struct rclem_call *next;
 } rclem_call;
 
