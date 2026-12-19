@@ -235,6 +235,7 @@ typedef struct rclem_slot {
   rcl_timer_call_info_t timer_info;               /* last fire, runtime thread only */
   int timer_fd;                                   /* Events timers; -1 otherwise */
   uint32_t burst;                                 /* takes in a row, runtime thread only */
+  int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
 } rclem_slot;
 
@@ -304,6 +305,8 @@ int64_t rclem_slot_timer_actual(int64_t slot);
 void rclem_slot_timer_cancel(int64_t slot);
 void rclem_slot_timer_reset(int64_t slot);
 bool rclem_slot_server_ready(int64_t slot);
+int32_t rclem_slot_matched(int64_t slot);
+int64_t rclem_slot_taken_at(int64_t slot);
 void rclem_slot_park(int64_t slot, int64_t key, em_task *task);
 void rclem_slot_park_server(int64_t slot, em_task *task);
 

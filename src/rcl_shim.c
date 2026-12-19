@@ -136,6 +136,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->timer_fd = -1;
     s->burst = 0;
     s->yield = false;
+    s->taken_at = 0;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -976,6 +977,7 @@ em_bytes rclem_slot_take(int64_t h, bool capped) {
     return no_bytes(RCLEM_ERROR);
   }
   if (capped) s->burst++;
+  s->taken_at = info.received_timestamp;
   return (em_bytes){msg.buffer, msg.buffer_length}; /* ownership passes to the runtime */
 }
 
@@ -1219,6 +1221,31 @@ bool rclem_slot_server_ready(int64_t h) {
   if (rcl_service_server_is_available(&s->node->rcl.node, &s->rcl.client, &available) != RCL_RET_OK)
     rcutils_reset_error();
   return available;
+}
+
+/* The matched peer count of a subscription (its publishers) or a publisher (its subscriptions);
+ * -1 with the status set otherwise. Runtime thread, never blocks. */
+int32_t rclem_slot_matched(int64_t h) {
+  int32_t st;
+  int kind = RCLEM_FREE;
+  rclem_slot *s = lookup(h);
+  if (s) kind = atomic_load(&s->kind);
+  if (kind != RCLEM_SUBSCRIPTION && kind != RCLEM_PUBLISHER)
+    return fail_msg("stale publisher or subscription handle"), -1;
+  if (!live_slot(h, (rclem_kind)kind, &st)) return -1;
+  size_t n = 0;
+  rcl_ret_t r = kind == RCLEM_SUBSCRIPTION
+                  ? rcl_subscription_get_publisher_count(&s->rcl.subscription, &n)
+                  : rcl_publisher_get_subscription_count(&s->rcl.publisher, &n);
+  if (r != RCL_RET_OK) return fail_rcl("matched count"), -1;
+  return (int32_t)n;
+}
+
+/* When the message that the last take returned arrived (rmw's received_timestamp, ns since the
+ * Unix epoch); 0 if unknown. */
+int64_t rclem_slot_taken_at(int64_t h) {
+  rclem_slot *s = lookup(h);
+  return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_at : 0;
 }
 
 /* ---- Parking (runtime thread) ---- */
