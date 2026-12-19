@@ -7,10 +7,24 @@
 #   main bench sub events|ws <size> <count> <warmup> <idle_ms>  latency of each message from bench/oneway
 #   main bench codec <size> <iters>                             encode and decode in a loop, no ROS
 #   main bench publish_cost <size> <iters>                      encode, then publish, in a loop
+#   main bench pub_v1 events ...                                pub, each publish through a suspend fn (#48)
+#   main bench micro v0|v1|v2|v3 <batches> <batch>              ns per publish through null ports (#48)
 #   main driven bench_echo | bench_echo_raw                     the echo in C-driven mode (see `driven_table`)
 
 import Bench.Stamped.{RawArray, STAMP, Stamped}
 import Bench.Stamped
+import Bench.Suspend.{
+  FnPublish,
+  FnPublisher,
+  NullPort,
+  NullSuspendPort,
+  OnTheSpot,
+  PassPort,
+  Send,
+  SpawnPort,
+  SuspendPublish,
+  SuspendPublisher,
+}
 import Rcl.{
   Events,
   Executor,
@@ -44,6 +58,9 @@ const ONEWAY: String = "bench/oneway"
 ## Reliable, volatile, the last 16: the same profile in every program of the benchmark.
 pub fn qos() -> Qos { Qos.keep_last(16) }
 
+## How long a subscriber waits for its first message before it gives up.
+const FIRST_MS: Int = 30000
+
 ## Time for discovery before a publisher starts, and for the last samples to arrive before it ends.
 const SETTLE_MS: Int = 2000
 
@@ -54,12 +71,14 @@ pub fn main() {
     ex = executor_named(args.get(2))
     (args.get(1), ex) match {
       (Some("echo"), Some(e)) -> echo(e)
-      (Some("pub"), Some(e)) -> publish(e, int_arg(3), int_arg(4), int_arg(5), int_arg(6))
+      (Some("pub"), Some(e)) -> publish(e, int_arg(3), int_arg(4), int_arg(5), int_arg(6), False)
+      (Some("pub_v1"), Some(e)) -> publish(e, int_arg(3), int_arg(4), int_arg(5), int_arg(6), True)
       (Some("sub"), Some(e)) -> receive(e, int_arg(3), int_arg(4), int_arg(5), int_arg(6))
       (Some("codec"), _) -> console.print_line(codec(int_arg(2), int_arg(3)))
       (Some("publish_cost"), _) -> publish_cost(int_arg(2), int_arg(3))
+      (Some("micro"), _) -> console.print_line(micro(args.get(2), int_arg(3), int_arg(4)))
       _ -> console.print_error_line(
-        "usage: main bench echo|pub|sub events|ws ... | codec <size> <iters> | publish_cost <size> <iters>",
+        "usage: main bench echo|pub|pub_v1|sub events|ws ... | codec|publish_cost <size> <iters> | micro v0|v1|v2|v3 <batches> <batch>",
       )
     }
   }
@@ -115,18 +134,19 @@ fn echo(executor: Executor) {
 }
 
 ## Publishes `warmup + count` messages of `size` data bytes, at `rate` per second on a Timer or
-## back to back when `rate` is 0. Prints `begin` after the warmup and `end` after the last.
-fn publish(executor: Executor, size: Int, rate: Int, count: Int, warmup: Int) {
+## back to back when `rate` is 0. Prints `begin` after the warmup and `end` after the last. With
+## `suspended`, each publish goes through `Send`, a `suspend fn` resumed on the spot (#48's V1).
+fn publish(executor: Executor, size: Int, rate: Int, count: Int, warmup: Int, suspended: Bool) {
   with Process, Rcl(executor:), Node(name: "bench_pub") {
     console <- Console
     clock <- Clock
     fill = Stamped.zeros(size - STAMP)
-    with out = Publisher[Stamped](topic: ONEWAY, qos: qos()) {
+    with Publisher[Stamped](topic: ONEWAY, qos: qos()), OnTheSpot {
       clock.sleep(SETTLE_MS)
       if rate <= 0 {
         loop next(i: 0) {
           if i < warmup + count {
-            send(out, fill, i, warmup)
+            send(fill, i, warmup, suspended)
             next(i: i + 1)
           } else {
             ()
@@ -137,7 +157,7 @@ fn publish(executor: Executor, size: Int, rate: Int, count: Int, warmup: Int) {
           loop next(i: 0) {
             if i < warmup + count {
               tick.tick()
-              send(out, fill, i, warmup)
+              send(fill, i, warmup, suspended)
               next(i: i + 1)
             } else {
               ()
@@ -151,10 +171,17 @@ fn publish(executor: Executor, size: Int, rate: Int, count: Int, warmup: Int) {
   }
 }
 
-fn send(out: use Publish[Stamped], fill: Bytes, i: Int, warmup: Int) {
+fn send(fill: Bytes, i: Int, warmup: Int, suspended: Bool) {
   console <- Console
+  out <- Publish[Stamped]
   if i == warmup { console.print_line("begin") }
-  out.publish(Stamped(seq: Int64.from_int(i), sent_ns: now_ns(), fill:))
+  m = Stamped(seq: Int64.from_int(i), sent_ns: now_ns(), fill:)
+  if suspended {
+    via <- Send
+    via.send(m)
+  } else {
+    out.publish(m)
+  }
 }
 
 ## What one wait for a sample gave.
@@ -168,7 +195,8 @@ enum Step {
 type Tally(got: Int, bad: Int, max_seq: Int64, first_ns: Int64, last_ns: Int64, lat_ns: List[Int64])
 
 ## Takes `count` messages after the first `warmup` sequence numbers, or until nothing arrives for
-## `idle_ms`, and prints each one's latency (receive time after decoding minus send time).
+## `idle_ms` (FIRST_MS before the first), and prints each one's latency: receive time after
+## decoding minus send time.
 fn receive(executor: Executor, size: Int, count: Int, warmup: Int, idle_ms: Int) {
   with Process, Rcl(executor:), Node(name: "bench_sub") {
     console <- Console
@@ -187,7 +215,7 @@ fn receive(executor: Executor, size: Int, count: Int, warmup: Int, idle_ms: Int)
         if t.got == count {
           t
         } else {
-          wait_step(input, idle_ms) match {
+          wait_step(input, if t.got == 0 { FIRST_MS } else { idle_ms }) match {
             Over        -> t
             Undecodable -> next(t: Tally(bad: t.bad + 1, ..t))
             Got(m) -> {
@@ -288,6 +316,72 @@ fn publish_cost(size: Int, iters: Int) {
       console.print_line(
         "{\"role\":\"publish_cost\",\"size\":#{size},\"iters\":#{iters},\"publish_ns\":#{Int64.to_string((t1 - t0) / Int64.from_int(iters))},\"codec\":#{enc}}",
       )
+    }
+  }
+}
+
+## #48's micro case (src/bench/suspend.emel): `batches` batches of `batch` publishes of 16 bytes,
+## each batch timed. V3 times the `start` of each task; the tasks run between batches, untimed.
+fn micro(variant: Option[String], batches: Int, batch: Int) -> String {
+  cdr = Stamped.zeros(16)
+  ns = variant match {
+    Some("v0") -> with NullPort, FnPublisher { fn_batches(batches, batch, cdr, False) }
+    Some("v1") -> with NullSuspendPort, SuspendPublisher { suspend_batches(batches, batch, cdr) }
+    Some("v2") -> with NullPort {
+      with PassPort, FnPublisher { fn_batches(batches, batch, cdr, False) }
+    }
+    Some("v3") -> with Task.Background(on_failure: |_| ()), NullPort {
+      with SpawnPort, FnPublisher { fn_batches(batches, batch, cdr, True) }
+    }
+    _          -> []
+  }
+  name = variant match {
+    Some(v) -> v
+    None    -> ""
+  }
+  per_op = List.join(List.map(ns, |t| Int64.to_string(t / Int64.from_int(Int.max(1, batch)))), ",")
+  "{\"role\":\"micro\",\"variant\":\"#{name}\",\"batch\":#{batch},\"ns_per_publish\":[#{per_op}]}"
+}
+
+fn fn_batches(batches: Int, batch: Int, cdr: Bytes, yield_between: Bool) -> List[Int64] {
+  port <- FnPublish
+  clock <- Clock
+  loop outer(b: 0, acc: []) {
+    if b == batches {
+      List.reverse(acc)
+    } else {
+      t0 = now_ns()
+      loop inner(i: 0) {
+        if i < batch {
+          port.publish(cdr)
+          inner(i: i + 1)
+        } else {
+          ()
+        }
+      }
+      t = now_ns() - t0
+      if yield_between { clock.sleep(1) }
+      outer(b: b + 1, acc: [t, ..acc])
+    }
+  }
+}
+
+fn suspend_batches(batches: Int, batch: Int, cdr: Bytes) -> List[Int64] {
+  port <- SuspendPublish
+  loop outer(b: 0, acc: []) {
+    if b == batches {
+      List.reverse(acc)
+    } else {
+      t0 = now_ns()
+      loop inner(i: 0) {
+        if i < batch {
+          port.publish(cdr)
+          inner(i: i + 1)
+        } else {
+          ()
+        }
+      }
+      outer(b: b + 1, acc: [now_ns() - t0, ..acc])
     }
   }
 }
