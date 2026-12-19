@@ -4,8 +4,12 @@
 #   main qos_watch sub chatter reliable 100          a reliable subscription, deadline 100 ms
 #   main qos_watch pub chatter best_effort 100 400   a best-effort publisher, deadline 100 ms,
 #                                                    publishing every 400 ms (0: never)
+#   main qos_watch pub chatter reliable 100 400 2000 1000
+#                                                    also lifespan 2 s, ManualByTopic liveliness
+#                                                    with a lease of 1 s
 #
-# A deadline of 0 is Unlimited. `qos_watch_ws` runs the same node on the WaitSet executor.
+# A time of 0 is Unlimited (and Automatic liveliness for the lease). `qos_watch_ws` runs the same
+# node on the WaitSet executor.
 
 import Rcl.{
   Executor,
@@ -22,7 +26,7 @@ import Rcl.{
   Watch,
 }
 import Rcl.Qos
-import Rcl.Qos.{AtMost, Qos, Unlimited}
+import Rcl.Qos.{AtMost, Automatic, ManualByTopic, Qos, Unlimited}
 import Rcl.QosEvent.{DeadlineMissed, IncompatibleQos, LivelinessChanged, LivelinessLost, MessageLost}
 import StdMsgs.{StringMsg}
 import Std.Console.{Console}
@@ -31,14 +35,15 @@ import Std.Process.{Process}
 import Std.State.{State}
 import Std.Task.{Task}
 
+const USAGE: String = "usage: main qos_watch[_ws] sub|pub TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS [LIFESPAN_MS [LEASE_MS]]]"
+
 pub fn main(executor: Executor, args: List[String]) {
   with Process {
     console <- Console
     parsed = {
       args match {
-        [side, topic, reliability, deadline_ms] -> Some((side, topic, reliability, Int.parse(deadline_ms), 0))
-        [side, topic, reliability, deadline_ms, period_ms] -> {
-          Some((side, topic, reliability, Int.parse(deadline_ms), Int.parse(period_ms)))
+        [side, topic, reliability, ..times] where List.length(times) >= 1 && List.length(times) <= 4 -> {
+          Some((side, topic, reliability, List.map(List.append(times, ["0", "0", "0"]), Int.parse)))
         }
         _ -> None
       }
@@ -46,18 +51,27 @@ pub fn main(executor: Executor, args: List[String]) {
       _ -> None
     }
     parsed match {
-      Some(("sub", topic, reliability, deadline_ms, _)) -> subscribe(executor, topic, qos_of(reliability, deadline_ms))
-      Some(("pub", topic, reliability, deadline_ms, period_ms)) -> {
-        publish(executor, topic, qos_of(reliability, deadline_ms), period_ms)
+      Some((side, topic, reliability, [deadline_ms, period_ms, lifespan_ms, lease_ms, ..])) -> {
+        q = if reliability == "best_effort" { Qos.sensor_data() } else { Qos.keep_last(10) }
+        qos = Qos(
+          deadline: limit(deadline_ms),
+          lifespan: limit(lifespan_ms),
+          liveliness: if lease_ms > 0 { ManualByTopic(lease: limit(lease_ms)) } else { Automatic(lease: Unlimited) },
+          ..q,
+        )
+        side match {
+          "sub" -> subscribe(executor, topic, qos)
+          "pub" -> publish(executor, topic, qos, period_ms)
+          _ -> console.print_error_line(USAGE)
+        }
       }
-      _ -> console.print_error_line("usage: main qos_watch[_ws] sub|pub TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS]")
+      _ -> console.print_error_line(USAGE)
     }
   }
 }
 
-fn qos_of(reliability: String, deadline_ms: Int) -> Qos {
-  q = if reliability == "best_effort" { Qos.sensor_data() } else { Qos.keep_last(10) }
-  Qos(deadline: if deadline_ms > 0 { AtMost(duration: Duration.milliseconds(Int64.from_int(deadline_ms))) } else { Unlimited }, ..q)
+fn limit(ms: Int) -> Qos.Limit {
+  if ms > 0 { AtMost(duration: Duration.milliseconds(Int64.from_int(ms))) } else { Unlimited }
 }
 
 fn subscribe(executor: Executor, topic: String, qos: Qos) {
