@@ -72,6 +72,11 @@ pub fn read_bool(r: Reader) -> (Bool, Reader) fails CdrError {
   (Bytes.get(b, 0) != Some(0), r2)
 }
 
+pub fn read_u8(r: Reader) -> (Int, Reader) fails CdrError {
+  (b, r2) = take(r, 1)
+  (Option.or(Bytes.get(b, 0), 0), r2)
+}
+
 pub fn read_i32(r: Reader) -> (Int, Reader) fails CdrError {
   (b, r2) = take(skip_to(r, 4), 4)
   (from_le32(b), r2)

@@ -9,6 +9,7 @@ import Rcl.Layers
 import Rcl.Layers.{Config, Real, Simulated, Trace, UnknownExecutor, UnknownField, UnknownLayer}
 import Rcl.Interface.{CdrError}
 import Rcl.Qos
+import Rcl.Timing.{ClockStopwatch}
 import Rcl.Sim
 import StdMsgs.{StringMsg}
 import Std.Clock.{Clock}
@@ -106,7 +107,7 @@ fn a_trace_outside_a_dropping_layer_sees_only_what_reaches_the_wire() {
 @test
 fn a_trace_inside_a_dropping_layer_sees_everything_the_node_sends() {
   (((heard, world), _), err) = State.run(StderrText(text: ""), || with TestStderr {
-    State.run(0, || Rcl.simulate(|| with DropEverySecond { Layers.stack([Trace(tag: "intent")], send_and_hear) }))
+    State.run(0, || Rcl.simulate(|| with ClockStopwatch, DropEverySecond { Layers.stack([Trace(tag: "intent")], send_and_hear) }))
   })
   assert heard == ["m1", "m3"]
   assert List.length(Sim.sent_on(world, "/scan")) == 2

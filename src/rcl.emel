@@ -77,7 +77,7 @@ pub effect NodeScope {
 }
 
 ## A node of the context. Opaque outside this module.
-pub opaque type NodeId(raw: Int64)
+pub opaque type NodeId(raw: Int64) derive Eq
 
 # ---- Entities ----
 

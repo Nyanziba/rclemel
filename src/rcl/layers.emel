@@ -29,6 +29,8 @@ import Std.Json.{SyntaxError}
 import Std.Map
 import Std.Process.{Args, Stderr}
 import Rcl.Sim.{World}
+import Rcl.Timing
+import Rcl.Timing.{ClockStopwatch, Measure, SteadyStopwatch, Stopwatch, Unmeasured}
 import Rcl.{
   ClientSpec,
   Events,
@@ -59,6 +61,10 @@ pub enum Layer {
   ## Forwards each operation, then writes it to stderr as `[tag] ...` once it returns. Config:
   ## `{"trace": {}}` or `{"trace": {"tag": "wire"}}`; the tag defaults to `trace`.
   Trace(tag: String)
+  ## Measures each handler run and each `Timing` span, and publishes the stats on `topic` every
+  ## `period_ms` (`Rcl.Timing`). Config: `{"timing": {}}`; `topic` defaults to `/rclemel/timing`
+  ## and `period_ms` to 1000.
+  Timed(topic: String, period_ms: Int)
 } derive Eq, Show
 
 ## `layers` is in config order, from the outside in.
@@ -102,6 +108,13 @@ fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer | UnknownFi
       only(v, "trace", ["tag"])
       Trace(tag: Option.or(Option.map(Dynamic.lookup(v, "tag"), Dynamic.string), "trace"))
     }
+    [("timing", v)] -> {
+      only(v, "timing", ["topic", "period_ms"])
+      Timed(
+        topic: Option.or(Option.map(Dynamic.lookup(v, "topic"), Dynamic.string), "/rclemel/timing"),
+        period_ms: Option.or(Option.map(Dynamic.lookup(v, "period_ms"), Dynamic.int), 1000),
+      )
+    }
     [(name, _)] -> fail UnknownLayer(name:)
     _ -> fail DecodeError(expected: "an object with one key, the layer's name", actual: d, path: [])
   }
@@ -121,11 +134,14 @@ fn only(d: Dynamic, of: String, fields: List[String]) -> () fails UnknownField {
 ## Opens `config.base`, stacks `config.layers` inside it, and runs `body` inside the stack. On
 ## TestRos the final world is dropped; a test that reads it calls `simulate`. Calling `run` links
 ## rcl even for a `test` config, so tests under `emela test` call `simulate`.
-pub fn run[A, E, R](config: Config, body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, R }) -> A
+pub fn run[A, E, R](
+  config: Config,
+  body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, Measure, R },
+) -> A
   fails E | RclError
   uses { Args, Clock, Async, ProcessHost, Stderr, R } {
   config.base match {
-    Real(executor:) -> with Rcl(executor:) { stack(config.layers, body) }
+    Real(executor:) -> with Rcl(executor:), SteadyStopwatch { stack(config.layers, body) }
     Simulated -> {
       (value, _) = simulate(config.layers, body)
       value
@@ -134,20 +150,30 @@ pub fn run[A, E, R](config: Config, body: fn() -> A fails E uses { Rcl.Ros, Port
 }
 
 ## `layers` on TestRos: `Rcl.simulate` with the stack inside it. Returns the final world as well.
-pub fn simulate[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, R })
-  -> (A, World)
+pub fn simulate[A, E, R](
+  layers: List[Layer],
+  body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, Measure, R },
+) -> (A, World)
   fails E
   uses { Async, Stderr, R } {
-  Rcl.simulate(|| stack(layers, body))
+  Rcl.simulate(|| with ClockStopwatch { stack(layers, body) })
 }
 
-## Runs `body` inside `layers`, the first outermost.
-pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, R }) -> A
+## Runs `body` inside `layers`, the first outermost. `Measure` does nothing unless a timing layer
+## is among them.
+pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, Measure, R }) -> A
   fails E
-  uses { Port, Wait, Stderr, R } {
+  uses { Port, Wait, Stopwatch, Stderr, R } {
+  with Unmeasured { nest(layers, body) }
+}
+
+fn nest[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, Measure, R }) -> A
+  fails E
+  uses { Port, Wait, Measure, Stopwatch, Stderr, R } {
   layers match {
     [] -> body()
-    [Trace(tag:), ..rest] -> with Tracer(tag:) { stack(rest, body) }
+    [Trace(tag:), ..rest] -> with Tracer(tag:) { nest(rest, body) }
+    [Timed(topic:, period_ms:), ..rest] -> Timing.timed(topic, period_ms, || nest(rest, body))
   }
 }
 
