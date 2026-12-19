@@ -1,0 +1,67 @@
+# intra_probe: Rcl.Intra against the real rcl. `./run.sh run -- intra [ws] [ms]` waits `ms` for peers to
+# be discovered, then checks what its own subscriptions take. intra.sh runs it alone and beside a
+# listener in another process, and counts what reaches the middleware.
+
+import Rcl.{Executor, Node, Rcl}
+import Rcl.Cdr
+import Rcl.Intra
+import Rcl.Intra.{IntraPublisher, IntraSubscription}
+import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Qos
+import Std.Clock.{Clock}
+import Std.Console.{Console}
+import Std.Process.{Process}
+import Std.Task.{Task}
+
+## std_msgs/msg/String that refuses to be decoded: whatever this program takes came as the value.
+pub type Sealed(data: String) derive Eq
+
+impl Sealed: Message {
+  fn type_name() { TypeName(name: "std_msgs/msg/String") }
+
+  fn encode(self) { Cdr.writer().write_string(self.data).finish() }
+
+  fn decode(_cdr) { fail CdrError(reason: "a Sealed message went through CDR") }
+}
+
+pub fn main(executor: Executor, peer_wait_ms: Int) {
+  with Process, Rcl(executor:), Node(name: "intra_probe") {
+    console <- Console
+    clock <- Clock
+    Intra.topic("intra_probe", || {
+      with out = IntraPublisher[Sealed](qos: Qos.keep_last(100)), heard = IntraSubscription[Sealed](
+        qos: Qos.keep_last(100),
+      ), shallow = IntraSubscription[Sealed](qos: Qos.keep_last(2)) {
+        clock.sleep(peer_wait_ms)
+        want = List.map(List.range(1, 51), |n| "#{n}")
+        with tasks = Task.Group {
+          reader = tasks.start(|| List.map(want, |_| heard.take().data))
+          List.each(want, |s| {
+            clock.sleep(5)
+            out.publish(Sealed(data: s))
+          })
+          got = Task.join(reader)
+          console.print_line("stream: #{List.length(got)} taken, in order: #{got == want}")
+        }
+        console.print_line(
+          "keep_last(2): #{shown(shallow.try_take())} #{shown(shallow.try_take())} #{shown(shallow.try_take())}",
+        )
+        with latched = IntraPublisher[Sealed](qos: Qos.transient_local(3)) {
+          List.each(List.range(1, 6), |n| latched.publish(Sealed(data: "a#{n}")))
+          with late = IntraSubscription[Sealed](qos: Qos.transient_local(10)) {
+            console.print_line(
+              "transient_local(3), late: #{shown(late.try_take())} #{shown(late.try_take())} #{shown(late.try_take())} #{shown(late.try_take())}",
+            )
+          }
+        }
+      }
+    })
+  }
+}
+
+fn shown(m: Option[Sealed]) -> String {
+  m match {
+    Some(s) -> s.data
+    None    -> "-"
+  }
+}

@@ -1,0 +1,225 @@
+# Rcl.Intra on TestRos: values reach the subscriptions of the topic without CDR and without the
+# middleware, with the QoS of DDS, and the middleware carries them only to subscriptions outside it.
+
+import Std.Bytes.{Bytes}
+import Std.Clock.{Clock}
+import Std.Task.{Task}
+import Rcl.{Node, Publisher, Ros, Shutdown, Subscription}
+import Rcl.Cdr
+import Rcl.Intra
+import Rcl.Intra.{IntraPublisher, IntraSubscription}
+import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Qos
+import Rcl.Sim
+import StdMsgs.{StringMsg}
+
+## A message that cannot be decoded: a value that arrives went around CDR.
+type Probe(n: Int) derive Eq
+
+impl Probe: Message {
+  fn type_name() { TypeName(name: "test_msgs/msg/Probe") }
+
+  fn encode(self) { Cdr.writer().write_i32(self.n).finish() }
+
+  fn decode(_cdr) { fail CdrError(reason: "Probe went through CDR") }
+}
+
+fn probe(n: Int) -> Probe { Probe(n:) }
+
+@test
+fn a_local_subscription_gets_the_values_without_cdr_or_middleware() {
+  (got, world) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      Intra.topic("probe", || {
+        with out = IntraPublisher[Probe](qos: Qos.keep_last(10)), sub = IntraSubscription[Probe](
+          qos: Qos.keep_last(10),
+        ) {
+          List.each([1, 2, 3], |n| out.publish(probe(n)))
+          [sub.take(), sub.take(), sub.take()]
+        }
+      })
+    }
+  })
+  assert got == [probe(1), probe(2), probe(3)]
+  assert Sim.sent_on(world, "probe") == []
+}
+
+@test
+fn a_waiting_subscription_wakes_on_each_local_publish_in_order() {
+  (got, _) = Rcl.simulate(|| {
+    clock <- Clock
+    with Node(name: "n") {
+      Intra.topic("probe", || {
+        with out = IntraPublisher[Probe](qos: Qos.keep_last(10)), sub = IntraSubscription[Probe](
+          qos: Qos.keep_last(10),
+        ) {
+          with tasks = Task.Group {
+            reader = tasks.start(|| List.map([1, 2, 3, 4], |_| sub.take()))
+            List.each([1, 2, 3, 4], |n| {
+              clock.sleep(5)
+              out.publish(probe(n))
+            })
+            Task.join(reader)
+          }
+        }
+      })
+    }
+  })
+  assert got == [probe(1), probe(2), probe(3), probe(4)]
+}
+
+@test
+fn keep_last_keeps_the_newest_depth_messages() {
+  (got, _) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      Intra.topic("probe", || {
+        with out = IntraPublisher[Probe](qos: Qos.keep_last(10)), sub = IntraSubscription[Probe](
+          qos: Qos.keep_last(2),
+        ) {
+          List.each([1, 2, 3, 4, 5], |n| out.publish(probe(n)))
+          [sub.try_take(), sub.try_take(), sub.try_take()]
+        }
+      })
+    }
+  })
+  assert got == [Some(probe(4)), Some(probe(5)), None]
+}
+
+@test
+fn a_late_transient_local_subscription_gets_the_history() {
+  ((latched, volatile), world) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      Intra.topic("probe", || {
+        with out = IntraPublisher[Probe](qos: Qos.transient_local(2)) {
+          List.each([1, 2, 3], |n| out.publish(probe(n)))
+          with late = IntraSubscription[Probe](
+            qos: Qos.transient_local(10),
+          ), plain = IntraSubscription[Probe](qos: Qos.keep_last(10)) {
+            ([late.try_take(), late.try_take(), late.try_take()], plain.try_take())
+          }
+        }
+      })
+    }
+  })
+  assert latched == [Some(probe(2)), Some(probe(3)), None]
+  assert volatile == None
+  # A transient-local publisher keeps DDS's history too, for late joiners in other processes.
+  assert List.length(Sim.sent_on(world, "probe")) == 3
+}
+
+@test
+fn incompatible_qos_delivers_nothing() {
+  (got, _) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      Intra.topic("probe", || {
+        with lossy = IntraPublisher[Probe](
+          qos: Qos.best_effort(Qos.keep_last(10)),
+        ), plain = IntraPublisher[Probe](qos: Qos.keep_last(10)), reliable = IntraSubscription[
+          Probe,
+        ](qos: Qos.keep_last(10)), latched = IntraSubscription[Probe](
+          qos: Qos.transient_local(10),
+        ) {
+          lossy.publish(probe(1))
+          plain.publish(probe(2))
+          [reliable.try_take(), reliable.try_take(), latched.try_take()]
+        }
+      })
+    }
+  })
+  assert got == [Some(probe(2)), None, None]
+}
+
+@test
+fn a_subscription_outside_the_topic_gets_each_message_once_through_the_middleware() {
+  ((inside, outside), world) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      with other = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+        Intra.topic("chatter", || {
+          with out = IntraPublisher[StringMsg](qos: Qos.keep_last(10)), sub = IntraSubscription[
+            StringMsg,
+          ](qos: Qos.keep_last(10)) {
+            out.publish(StringMsg(data: "a"))
+            out.publish(StringMsg(data: "b"))
+            (
+              [sub.try_take(), sub.try_take(), sub.try_take()],
+              [other.try_take(), other.try_take(), other.try_take()],
+            )
+          }
+        })
+      }
+    }
+  })
+  a = Some(StringMsg(data: "a"))
+  b = Some(StringMsg(data: "b"))
+  assert inside == [a, b, None]
+  assert outside == [a, b, None]
+  assert List.length(Sim.sent_on(world, "chatter")) == 2
+}
+
+@test
+fn a_publisher_outside_the_topic_reaches_its_subscriptions() {
+  (got, _) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      Intra.topic("chatter", || {
+        with sub = IntraSubscription[StringMsg](qos: Qos.keep_last(10)), other = Publisher[
+          StringMsg,
+        ](topic: "chatter", qos: Qos.keep_last(10)) {
+          other.publish(StringMsg(data: "from outside"))
+          sub.take()
+        }
+      })
+    }
+  })
+  assert got == StringMsg(data: "from outside")
+}
+
+@test
+fn a_closed_subscription_gets_no_more() {
+  (got, _) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      Intra.topic("probe", || {
+        with out = IntraPublisher[Probe](qos: Qos.keep_last(10)), stays = IntraSubscription[Probe](
+          qos: Qos.keep_last(10),
+        ) {
+          with IntraSubscription[Probe](qos: Qos.keep_last(10)) {
+            out.publish(probe(1))
+          }
+          out.publish(probe(2))
+          [stays.try_take(), stays.try_take(), stays.try_take()]
+        }
+      })
+    }
+  })
+  assert got == [Some(probe(1)), Some(probe(2)), None]
+}
+
+@test
+fn publish_and_take_fail_after_shutdown() {
+  (got, _) = Rcl.simulate(|| {
+    ros <- Ros
+    with Node(name: "n") {
+      Intra.topic("probe", || {
+        with out = IntraPublisher[Probe](qos: Qos.keep_last(10)), sub = IntraSubscription[Probe](
+          qos: Qos.keep_last(10),
+        ) {
+          out.publish(probe(1))
+          ros.shutdown()
+          published = {
+            out.publish(probe(2))
+            True
+          } escape {
+            Shutdown -> False
+          }
+          taken = {
+            sub.take()
+            True
+          } escape {
+            Shutdown -> False
+          }
+          (published, taken)
+        }
+      })
+    }
+  })
+  assert got == (False, False)
+}

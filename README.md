@@ -70,3 +70,5 @@ in `~/.emela/bin/emela`.
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
+- `./intra.sh` runs `Rcl.Intra` (in-process publish and subscribe, [usage](docs/design/usage.md#within-one-process))
+  against the real rcl and counts what reaches the middleware.
