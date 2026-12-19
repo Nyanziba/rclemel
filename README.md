@@ -30,9 +30,10 @@ The API is in [docs/design/usage.md](docs/design/usage.md); the reasons are in
 
 ## C-driven mode
 
-`main driven <node>` runs a C `main` and `rcl_wait` loop instead. The loop calls exported Emela fns,
-one launch per sample or tick, and publishes what they return. Node logic is then a pure function
-of one message or of the latest samples, with no state in Emela. See
+`main driven <node>` runs a C `main` and `rcl_wait` loop instead. The loop calls typed Emela fns
+through the entry adapters of `Rcl.Driven` (`@entry(Driven.on_tick)`), one launch per sample or
+tick, and publishes what they send. Node logic is then a pure function of one message or of the
+latest samples, with no state in Emela. See
 [docs/design/c-driven.md](docs/design/c-driven.md) and `src/examples/turtle_driven.emel`.
 
 ## Build, run, test

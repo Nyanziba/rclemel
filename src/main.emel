@@ -1,6 +1,6 @@
 # The examples of usage.md as one program: `./run.sh run -- talker` and so on. The `_ws` entries run
 # the same node code on `Rcl(executor: WaitSet)`: only the `with` item differs. `main driven <node>`
-# never reaches `main`: the C driver takes it and calls the exports at the end of this file.
+# never reaches `main`: the C driver takes it and calls the `@entry` fns at the end of this file.
 
 import Examples.AddTwoInts
 import Examples.EchoDriven
@@ -25,9 +25,11 @@ import Rcl.{
   Timer,
   WaitSet,
 }
+import Rcl.Driven
+import Rcl.Driven.{Out, Table}
 import Rcl.Qos
 import StdMsgs.{StringMsg}
-import Std.Bytes.{Bytes}
+import TurtlesimMsgs.{Pose}
 import Std.Console.{Console}
 import Std.Duration
 import Std.Process.{Args, Process}
@@ -105,20 +107,20 @@ fn client_waiting_forever() {
   }
 }
 
-# ---- C-driven nodes (docs/design/c-driven.md): each call from C is one launch ----
+# ---- C-driven nodes (docs/design/c-driven.md): C calls these through Rcl.Driven's entry adapters,
+# one launch per call ----
 
-## The table of the node `name` for the C driver, or "" when there is none.
-@export(c, "rclemel_node")
-pub fn driven_node(name: String) -> String {
+@entry(Driven.on_start)
+pub fn driven_node(name: String) -> Option[Table] {
   name match {
-    "echo"   -> EchoDriven.node()
-    "turtle" -> TurtleDriven.node()
-    _        -> ""
+    "echo"   -> Some(EchoDriven.table())
+    "turtle" -> Some(TurtleDriven.table())
+    _        -> None
   }
 }
 
-@export(c, "echo_upper")
-pub fn echo_upper(cdr: Bytes) -> Bytes { EchoDriven.upper(cdr) }
+@entry(Driven.on_message)
+pub fn driven_message(m: StringMsg) -> List[Out] { EchoDriven.upper(m) }
 
-@export(c, "turtle_tick")
-pub fn turtle_tick(pose: Bytes) -> Bytes { TurtleDriven.tick(pose) }
+@entry(Driven.on_tick)
+pub fn driven_tick(pose: Pose) -> List[Out] { TurtleDriven.tick(pose) }

@@ -1,9 +1,13 @@
 #define _GNU_SOURCE /* RTLD_DEFAULT */
 /* rclemela C-driven mode (docs/design/c-driven.md). C owns main and one rcl_wait loop and calls
- * exported Emela fns, one launch per event:
+ * the entry adapters of Rcl.Driven, one launch per event:
  *
- *   char *rclemel_node(const char *name)          once, before rcl_init: the table of the node
- *   em_bytes <export>(const uint8_t *, size_t)     per sample or per tick: the reply to publish
+ *   char *rclemel_on_start(const char *name)               once: the table of the node
+ *   em_bytes rclemel_on_message(const uint8_t *, size_t)   per sample: the reply to publish
+ *   em_bytes rclemel_on_tick(const uint8_t *, size_t)      per tick, with the latest sample
+ *
+ * Before rcl_init, each handler is also called once with no bytes and answers with the type it
+ * takes, which must match the table.
  *
  * run.sh links this file into every native build with -Wl,--wrap=main and -rdynamic. `main driven
  * <node> [--ros-args ...]` runs the loop; any other command goes on to the Emela main.
@@ -191,10 +195,15 @@ static void rcld_route(rcld *d, const char *name, const uint8_t *p, size_t len) 
   }
 }
 
-static void rcld_call(rcld *d, const char *name, rcld_export f, const uint8_t *cdr, size_t len) {
+static em_bytes rcld_invoke(const char *name, rcld_export f, const uint8_t *cdr, size_t len) {
   rcld_enter(name);
   em_bytes reply = f(cdr, len);
   rcld_leave();
+  return reply;
+}
+
+static void rcld_call(rcld *d, const char *name, rcld_export f, const uint8_t *cdr, size_t len) {
+  em_bytes reply = rcld_invoke(name, f, cdr, len);
   rcld_route(d, name, reply.data, reply.len);
   free(reply.data);
 }
@@ -248,7 +257,7 @@ static bool rcld_topic_taken(rcld *d, const char *topic, bool subscription) {
   return false;
 }
 
-/* Fills d from the text of rclemel_node; on failure err says which line and why. */
+/* Fills d from the text of rclemel_on_start; on failure err says which line and why. */
 static bool rcld_parse(const char *text, rcld *d, char *err, size_t cap) {
   char *copy = rcld_dup(text), *save_line = NULL;
   bool ok = true;
@@ -319,17 +328,38 @@ static rcld_export rcld_export_named(const char *name, char *err, size_t cap) {
   Dl_info in_f, in_main;
   if (!f || !dladdr(f, &in_f) || !dladdr((void *)__real_main, &in_main) ||
       in_f.dli_fbase != in_main.dli_fbase) {
-    snprintf(err, cap, "no export `%s` (an @export(c, \"%s\") fn in src/main.emel)", name, name);
+    snprintf(err, cap, "no export `%s` (an @entry fn for its adapter in src/main.emel)", name);
     return NULL;
   }
   return (rcld_export)f;
+}
+
+/* Asks a handler which message type it takes (a 't' record answers no bytes) and compares it with
+ * the type the table gives its topic, so a mismatch stops the program instead of failing every
+ * sample. */
+static bool rcld_takes(const char *name, rcld_export f, const char *topic, const char *type_name,
+                       char *err, size_t cap) {
+  em_bytes r = rcld_invoke(name, f, NULL, 0);
+  size_t at = 1, n = 0;
+  const uint8_t *t = NULL;
+  bool ok = r.len > 0 && r.data[0] == 't' && rcld_field(r.data, r.len, &at, &t, &n) && at == r.len;
+  if (!ok) snprintf(err, cap, "`%s` did not say which type it takes", name);
+  else if (strlen(type_name) != n || memcmp(type_name, t, n) != 0) {
+    snprintf(err, cap, "%s is a %s in the table, but `%s` takes a %.*s", topic, type_name, name,
+             (int)n, (const char *)t);
+    ok = false;
+  }
+  free(r.data);
+  return ok;
 }
 
 /* Binds the export names of the table to functions and each `every` to its subscription. */
 static bool rcld_resolve(rcld *d, char *err, size_t cap) {
   for (size_t i = 0; i < d->nsubs; i++) {
     rcld_subscription *s = &d->subs[i];
-    if (s->call_name && !(s->call = rcld_export_named(s->call_name, err, cap))) return false;
+    if (!s->call_name) continue;
+    if (!(s->call = rcld_export_named(s->call_name, err, cap))) return false;
+    if (!rcld_takes(s->call_name, s->call, s->topic, s->type_name, err, cap)) return false;
   }
   for (size_t i = 0; i < d->ntimers; i++) {
     rcld_timer *t = &d->timers[i];
@@ -341,6 +371,8 @@ static bool rcld_resolve(rcld *d, char *err, size_t cap) {
     }
     t->latest->keep_latest = true;
     if (!(t->call = rcld_export_named(t->call_name, err, cap))) return false;
+    if (!rcld_takes(t->call_name, t->call, t->latest->topic, t->latest->type_name, err, cap))
+      return false;
   }
   return true;
 }
@@ -559,12 +591,13 @@ static int rcld_main(int argc, char **argv) {
   signal(SIGTERM, SIG_DFL);
   rcld_loop_thread = pthread_self();
 
-  rcld_table_export table_of = (rcld_table_export)dlsym(RTLD_DEFAULT, "rclemel_node");
+  rcld_table_export table_of = (rcld_table_export)dlsym(RTLD_DEFAULT, "rclemel_on_start");
   if (!table_of) {
-    fprintf(stderr, "rclemel: no export `rclemel_node` (is the binary linked with -rdynamic?)\n");
+    fprintf(stderr, "rclemel: no export `rclemel_on_start`: write @entry(Driven.on_start) in "
+                    "src/main.emel and link with -rdynamic\n");
     return 1;
   }
-  rcld_enter("rclemel_node");
+  rcld_enter("rclemel_on_start");
   char *text = table_of(argv[0]);
   rcld_leave();
   if (text[0] == '\0') {
