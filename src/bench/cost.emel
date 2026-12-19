@@ -1,0 +1,288 @@
+# Where rclemel's time goes, case by case, with no ROS (#31, docs/design/perf.md):
+#
+#   main bench cost <case> <n> <iters>
+#
+# Every case prints one JSON line: ns per iteration (CLOCK_MONOTONIC around the loop) and a checksum
+# of what the loop produced, so no loop is work nobody used. `n` is the number of float64 elements,
+# or of bytes for the boundary cases.
+#
+#   twist_enc | twist_dec   geometry_msgs/Twist through Rcl.Cdr (6 float64)
+#   f64_enc | f64_dec       a float64[n] sequence through Rcl.Cdr, element by element
+#   f64c_enc | f64c_dec     the same sequence through a C codec, one call per element
+#   f64_floor               encode and decode of a C double[n] in C alone (the floor)
+#   take_copy               an external returning n bytes: the runtime copies them (rclem_slot_take)
+#   take_floor              malloc, fill and free of n bytes in C alone
+#   slice                   Bytes.slice(b, 4, n): what Cdr.reader does to every message
+#   park_after | park_now   one suspend and wake through the event loop, or completed in place
+
+import GeometryMsgs.{Twist, Vector3}
+import Rcl.Cdr
+import Rcl.Interface.{CdrError, Message}
+import Std.Bytes.{Bytes}
+
+pub fn run(name: Option[String], n: Int, iters: Int) -> String {
+  with Native { cases(name, n, iters) }
+}
+
+fn cases(name: Option[String], n: Int, iters: Int) -> String {
+  name match {
+    Some("twist_enc")  -> report("twist_enc", 6, iters, twist_enc(iters))
+    Some("twist_dec")  -> report("twist_dec", 6, iters, twist_dec(iters))
+    Some("f64_enc")    -> report("f64_enc", n, iters, f64_enc(n, iters))
+    Some("f64_dec")    -> report("f64_dec", n, iters, f64_dec(n, iters))
+    Some("f64c_enc")   -> report("f64c_enc", n, iters, f64c_enc(n, iters))
+    Some("f64c_dec")   -> report("f64c_dec", n, iters, f64c_dec(n, iters))
+    Some("f64_floor")  -> report("f64_floor", n, iters, (floor_f64(n, iters), Int64.from_int(n)))
+    Some("take_copy")  -> report("take_copy", n, iters, take_copy(n, iters))
+    Some("take_floor") -> report("take_floor", n, iters, (floor_take(n, iters), Int64.from_int(n)))
+    Some("slice")      -> report("slice", n, iters, slice(n, iters))
+    Some("park_after") -> report("park_after", 0, iters, park(iters, True))
+    Some("park_now")   -> report("park_now", 0, iters, park(iters, False))
+    _                  -> "{\"error\":\"unknown case\"}"
+  }
+}
+
+## `timed` is (total ns of the loop, checksum); floors time themselves in C and return ns per iteration.
+fn report(name: String, n: Int, iters: Int, timed: (Int64, Int64)) -> String {
+  (ns, check) = timed
+  per = if name == "f64_floor" || name == "take_floor" { ns } else { ns / Int64.from_int(iters) }
+  "{\"role\":\"cost\",\"case\":\"#{name}\",\"n\":#{n},\"iters\":#{iters},\"ns_per_iter\":#{Int64.to_string(per)},\"check\":#{Int64.to_string(check)}}"
+}
+
+# ---- Rcl.Cdr, as hand-written and generated codecs use it ----
+
+fn twist(i: Int) -> Twist {
+  x = Float.from_int(i)
+  Twist(linear: Vector3(x:, y: 0.5, z: -1.0), angular: Vector3(x: 0.25, y: x, z: 2.0))
+}
+
+fn twist_enc(iters: Int) -> (Int64, Int64) {
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters { acc } else { next(i: i + 1, acc: acc + Bytes.size(Message.encode(twist(i)))) }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+fn twist_dec(iters: Int) -> (Int64, Int64) {
+  cdr = Message.encode(twist(3))
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters {
+      acc
+    } else {
+      t: Twist = Message.decode(cdr) escape {
+        CdrError(..) -> panic("Twist does not decode its own encoding")
+      }
+      next(i: i + 1, acc: acc + if t.angular.y == 3.0 { 1 } else { 0 })
+    }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+## The float64[] encoding of a generated codec: the uint32 length, then each element.
+pub fn encode_f64s(xs: List[Float]) -> Bytes {
+  w = Cdr.writer().write_i32(List.length(xs))
+  List.fold(xs, from: w, f: |acc, x| acc.write_f64(x)).finish()
+}
+
+pub fn decode_f64s(cdr: Bytes) -> List[Float] fails CdrError {
+  (n, r0) = Cdr.reader(cdr).read_i32()
+  loop next(i: 0, r: r0, acc: []) {
+    if i == n {
+      List.reverse(acc)
+    } else {
+      (x, r2) = r.read_f64()
+      next(i: i + 1, r: r2, acc: [x, ..acc])
+    }
+  }
+}
+
+fn floats(n: Int) -> List[Float] { List.map(List.range(0, n), |i| Float.from_int(i) * 0.5) }
+
+fn f64_enc(n: Int, iters: Int) -> (Int64, Int64) {
+  xs = floats(n)
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters { acc } else { next(i: i + 1, acc: acc + Bytes.size(encode_f64s(xs))) }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+fn f64_dec(n: Int, iters: Int) -> (Int64, Int64) {
+  cdr = encode_f64s(floats(n))
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters {
+      acc
+    } else {
+      xs = decode_f64s(cdr) escape {
+        CdrError(..) -> panic("float64[] does not decode its own encoding")
+      }
+      next(i: i + 1, acc: acc + List.length(xs))
+    }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+# ---- The same float64[] through C: an Emela value still crosses one element per call ----
+
+pub fn encode_f64s_c(xs: List[Float]) -> Bytes {
+  w = List.fold(xs, from: cw_new(List.length(xs)), f: |w, x| cw_f64(w, x))
+  cw_finish(w)
+}
+
+pub fn decode_f64s_c(cdr: Bytes) -> List[Float] fails CdrError {
+  r = cr_open(cdr)
+  n = cr_len(r)
+  if n < 0 { fail CdrError(reason: "not a float64[] encoding") }
+  xs = loop next(i: n - 1, acc: []) {
+    if i < 0 { acc } else { next(i: i - 1, acc: [cr_f64(r, i), ..acc]) }
+  }
+  if cr_close(r) == 0 { xs } else { xs }
+}
+
+fn f64c_enc(n: Int, iters: Int) -> (Int64, Int64) {
+  xs = floats(n)
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters { acc } else { next(i: i + 1, acc: acc + Bytes.size(encode_f64s_c(xs))) }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+fn f64c_dec(n: Int, iters: Int) -> (Int64, Int64) {
+  cdr = encode_f64s_c(floats(n))
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters {
+      acc
+    } else {
+      xs = decode_f64s_c(cdr) escape {
+        CdrError(..) -> panic("float64[] does not decode its own encoding")
+      }
+      next(i: i + 1, acc: acc + List.length(xs))
+    }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+# ---- The Emela/C boundary and the runtime ----
+
+fn take_copy(n: Int, iters: Int) -> (Int64, Int64) {
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters { acc } else { next(i: i + 1, acc: acc + Bytes.size(host_bytes(n))) }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+fn slice(n: Int, iters: Int) -> (Int64, Int64) {
+  b = host_bytes(n)
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters { acc } else { next(i: i + 1, acc: acc + Bytes.size(Bytes.slice(b, 4, n))) }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+fn park(iters: Int, after: Bool) -> (Int64, Int64) {
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters {
+      acc
+    } else {
+      got = if after { park_after() } else { park_now() }
+      next(i: i + 1, acc: acc + got)
+    }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+## The probes that are not pure: the clock, the boundary and the suspensions.
+effect Host {
+  fn now() -> Int64
+  fn host_bytes(n: Int) -> Bytes
+  fn floor_f64(n: Int, iters: Int) -> Int64
+  fn floor_take(n: Int, iters: Int) -> Int64
+  suspend fn park_after() -> Int
+  suspend fn park_now() -> Int
+}
+
+handler Native: Host {
+  fn now() { clock_ns() }
+  fn host_bytes(n) { host_bytes_c(n) }
+  fn floor_f64(n, iters) { floor_f64_c(n, iters) }
+  fn floor_take(n, iters) { floor_take_c(n, iters) }
+  suspend fn park_after(resume) { resume(park_after_c()) }
+  suspend fn park_now(resume) { resume(park_now_c()) }
+}
+
+fn now() -> Int64 {
+  h <- Host
+  h.now()
+}
+
+fn host_bytes(n: Int) -> Bytes {
+  h <- Host
+  h.host_bytes(n)
+}
+
+fn floor_f64(n: Int, iters: Int) -> Int64 {
+  h <- Host
+  h.floor_f64(n, iters)
+}
+
+fn floor_take(n: Int, iters: Int) -> Int64 {
+  h <- Host
+  h.floor_take(n, iters)
+}
+
+fn park_after() -> Int {
+  h <- Host
+  h.park_after()
+}
+
+fn park_now() -> Int {
+  h <- Host
+  h.park_now()
+}
+
+@external(c, "./clock.c", "rclemel_bench_now_ns")
+fn clock_ns() -> Int64
+
+@external(c, "./cost.c", "rclemel_cost_w_new")
+fn cw_new(n: Int) -> Int64 uses {}
+
+@external(c, "./cost.c", "rclemel_cost_w_f64")
+fn cw_f64(w: Int64, x: Float) -> Int64 uses {}
+
+@external(c, "./cost.c", "rclemel_cost_w_finish")
+fn cw_finish(w: Int64) -> Bytes uses {}
+
+@external(c, "./cost.c", "rclemel_cost_r_open")
+fn cr_open(cdr: Bytes) -> Int64 uses {}
+
+@external(c, "./cost.c", "rclemel_cost_r_len")
+fn cr_len(r: Int64) -> Int uses {}
+
+@external(c, "./cost.c", "rclemel_cost_r_f64")
+fn cr_f64(r: Int64, i: Int) -> Float uses {}
+
+@external(c, "./cost.c", "rclemel_cost_r_close")
+fn cr_close(r: Int64) -> Int uses {}
+
+@external(c, "./cost.c", "rclemel_cost_floor_f64")
+fn floor_f64_c(n: Int, iters: Int) -> Int64
+
+@external(c, "./cost.c", "rclemel_cost_host_bytes")
+fn host_bytes_c(n: Int) -> Bytes
+
+@external(c, "./cost.c", "rclemel_cost_floor_take")
+fn floor_take_c(n: Int, iters: Int) -> Int64
+
+@external(c, "./cost.c", "rclemel_cost_park_after")
+suspend fn park_after_c() -> Int
+
+@external(c, "./cost.c", "rclemel_cost_park_now")
+suspend fn park_now_c() -> Int
