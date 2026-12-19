@@ -1,0 +1,83 @@
+# Logging under TestRos: the records a node logs, filtered by logger levels as rcutils filters them.
+
+import Ros
+import Rcl.{Node}
+import Rcl.Log
+import Rcl.Log.{Debug, Error, Fatal, Info, Warn}
+import Rcl.Sim
+import Rcl.Sim.{Logged}
+import Std.Clock.{Clock}
+import Std.Duration
+import Std.Map.{Map}
+
+fn kept(logs: List[Logged]) -> List[(String, String)] {
+  List.map(logs, |l| (l.logger, "#{l.severity} #{l.message}"))
+}
+
+@test
+fn records_below_info_are_dropped_by_default() {
+  (_, world) = Rcl.simulate(|| {
+    clock <- Clock
+    with Node(name: "talker") {
+      Rcl.log_debug("d")
+      Rcl.log_info("i")
+      clock.sleep(5)
+      Rcl.log_warn("w")
+      Rcl.log_error("e")
+      Rcl.log_fatal("f")
+    }
+  })
+  assert kept(Sim.logs(world)) == [
+    ("talker", "Info i"),
+    ("talker", "Warn w"),
+    ("talker", "Error e"),
+    ("talker", "Fatal f"),
+  ]
+  assert List.map(Sim.logs(world), |l| l.at_ms) == [0, 5, 5, 5]
+}
+
+@test
+fn a_node_sets_its_own_level() {
+  (_, world) = Rcl.simulate(|| {
+    with Node(name: "talker") {
+      Rcl.set_log_level(Debug)
+      Rcl.log_debug("shown")
+      Rcl.set_log_level(Error)
+      Rcl.log_warn("hidden")
+      Rcl.log(Error, "shown too")
+    }
+    with Node(name: "other") { Rcl.log_info("other keeps the default") }
+  })
+  assert kept(Sim.logs(world)) == [
+    ("talker", "Debug shown"),
+    ("talker", "Error shown too"),
+    ("other", "Info other keeps the default"),
+  ]
+}
+
+@test
+fn a_child_logger_inherits_the_nearest_level() {
+  levels = Map.from_list([("a", Error), ("a.b.c", Debug)])
+  assert Log.enabled(levels, "a.b", Warn) == False
+  assert Log.enabled(levels, "a.b", Fatal) == True
+  assert Log.enabled(levels, "a.b.c", Debug) == True
+  assert Log.enabled(levels, "a.b.c.d", Debug) == True
+  assert Log.enabled(levels, "ab", Info) == True
+  assert Log.enabled(levels, "ab", Debug) == False
+}
+
+@test
+fn the_ros_layer_logs_from_callbacks() {
+  world = Ros.simulate("emela_logs", || {
+    clock <- Clock
+    Ros.every(Duration.milliseconds(100), || Ros.log_info("tick"))
+    Ros.log_warn("started")
+    clock.sleep(250)
+    Ros.shutdown()
+  })
+  assert kept(Sim.logs(world)) == [
+    ("emela_logs", "Warn started"),
+    ("emela_logs", "Info tick"),
+    ("emela_logs", "Info tick"),
+  ]
+}

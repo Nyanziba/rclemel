@@ -33,6 +33,7 @@ import Std.Instant.{Instant}
 import Std.Process.{Args}
 import Std.State.{State}
 import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Log.{Debug, Error, Fatal, Info, Severity, Warn}
 import Rcl.Qos.{Qos}
 import Rcl.Sim.{ClientKind, POLL_MS, PublisherKind, ServiceKind, SubscriptionKind, TimerKind, World}
 
@@ -74,6 +75,8 @@ pub effect NodeScope {
   fn name() -> String
   ## The node as the context knows it. Opaque: only the entity handlers of this module use it.
   fn id() -> NodeId
+  ## The name of the node's logger, as rcl names it: `talker`, or `robot.talker` in `/robot`.
+  fn logger_name() -> String
 }
 
 ## A node of the context. Opaque outside this module.
@@ -178,6 +181,11 @@ pub effect Port {
   ## When the message that the last `take` of a subscription returned arrived (rmw's
   ## received_timestamp); None if the middleware did not say.
   fn taken_at(slot: Slot) -> Option[Instant]
+  fn logger_name(node: NodeId) -> String
+  ## Logs `message` with `severity` on the logger named `logger`, if its level lets it through.
+  fn log(logger: String, severity: Severity, message: String) -> ()
+  ## Sets the level of the logger named `logger` (and of its children that have none of their own).
+  fn set_log_level(logger: String, level: Severity) -> ()
 }
 
 pub effect Wait {
@@ -192,10 +200,11 @@ pub effect Wait {
 # ---- Entity handlers: generic, pure Emela, the same over every context ----
 
 ## A node named `name`. Its namespace and remappings come from `--ros-args` (rcl parses them).
-pub handler Node(id: NodeId, node_name: String): NodeScope {
+pub handler Node(id: NodeId, node_name: String, logger: String): NodeScope {
   init(name: String) {
     port <- Port
-    Self(id: port.open_node(name), node_name: name)
+    id = port.open_node(name)
+    Self(id:, node_name: name, logger: port.logger_name(id))
   }
 
   release {
@@ -206,6 +215,38 @@ pub handler Node(id: NodeId, node_name: String): NodeScope {
   fn name() { self.node_name }
 
   fn id() { self.id }
+
+  fn logger_name() { self.logger }
+}
+
+# ---- Logging: through the node's logger, as rclcpp's RCLCPP_INFO(node->get_logger(), ...) ----
+#
+# Under `Rcl`, rcutils prints each record, publishes it on `/rosout`, and applies `--log-level`
+# (`--log-level debug`, or `--log-level talker:=debug` for one logger). TestRos keeps the records in
+# the world (`Sim.logs`). `error` is a keyword in Emela, so the functions are `log_<severity>`.
+
+## Logs `message` with `severity` on the current node's logger.
+pub fn log(severity: Severity, message: String) -> () uses { Port, NodeScope } {
+  port <- Port
+  node <- NodeScope
+  port.log(node.logger_name(), severity, message)
+}
+
+pub fn log_debug(message: String) -> () uses { Port, NodeScope } { log(Debug, message) }
+
+pub fn log_info(message: String) -> () uses { Port, NodeScope } { log(Info, message) }
+
+pub fn log_warn(message: String) -> () uses { Port, NodeScope } { log(Warn, message) }
+
+pub fn log_error(message: String) -> () uses { Port, NodeScope } { log(Error, message) }
+
+pub fn log_fatal(message: String) -> () uses { Port, NodeScope } { log(Fatal, message) }
+
+## Sets the level of the current node's logger: records below it are dropped.
+pub fn set_log_level(level: Severity) -> () uses { Port, NodeScope } {
+  port <- Port
+  node <- NodeScope
+  port.set_log_level(node.logger_name(), level)
 }
 
 pub handler Publisher[M: Message](slot: Slot): Publish[M] {
@@ -544,6 +585,12 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
     if ns > 0 { Some(Instant.from_unix_milliseconds(ns / 1000000)) } else { None }
   }
 
+  fn logger_name(node) { node_logger_name(node.raw) }
+
+  fn log(logger, severity, message) { log_write(logger, Log.code(severity), message) }
+
+  fn set_log_level(logger, level) { log_set_level(logger, Log.code(level)) }
+
   suspend fn wait(slot, key, resume) {
     check(slot_park(slot.raw, key))
     resume(())
@@ -629,6 +676,15 @@ fn node_open(ctx: Context, name: String) -> Int64
 
 @external(c, "./rcl_shim.c", "rclem_node_close")
 fn node_close(node: Int64) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_node_logger_name")
+fn node_logger_name(node: Int64) -> String
+
+@external(c, "./rcl_shim.c", "rclem_log")
+fn log_write(logger: String, severity: Int, message: String) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_log_set_level")
+fn log_set_level(logger: String, level: Int) -> ()
 
 @external(c, "./rcl_shim.c", "rclem_publisher_open")
 fn publisher_open(
@@ -876,6 +932,23 @@ pub handler TestRos: Ros + Port + Wait {
   fn taken_at(slot) {
     st <- State[World]
     Sim.taken_at(st.get(), Int64.to_int(slot.raw)) |> Option.map(Instant.from_unix_milliseconds)
+  }
+
+  fn logger_name(node) {
+    st <- State[World]
+    Sim.logger_name(st.get(), Int64.to_int(node.raw))
+  }
+
+  fn log(logger, severity, message) {
+    clock <- Clock
+    st <- State[World]
+    now = Instant.to_unix_milliseconds(clock.now())
+    st.update(|w| Sim.log(w, logger, severity, message, now))
+  }
+
+  fn set_log_level(logger, level) {
+    st <- State[World]
+    st.update(|w| Sim.set_log_level(w, logger, level))
   }
 
   # Looks, and sleeps on virtual time until the next due time (or POLL_MS) when nothing is there.

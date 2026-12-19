@@ -283,6 +283,10 @@ void rclem_context_park(void *ctx, em_task *task);
 
 int64_t rclem_node_open(void *ctx, const char *name);
 void rclem_node_close(int64_t node);
+char *rclem_node_logger_name(int64_t node);
+
+void rclem_log(const char *logger, int32_t severity, const char *message);
+void rclem_log_set_level(const char *logger, int32_t level);
 
 int64_t rclem_publisher_open(int64_t node, const char *topic, const char *type_name, int32_t history,
                              int32_t depth, int32_t reliability, int32_t durability);
