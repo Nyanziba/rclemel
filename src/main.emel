@@ -10,6 +10,7 @@ import Examples.Stress
 import Examples.Talker
 import Examples.Ticker
 import Examples.Turtle
+import Examples.TurtleDriven
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import Rcl.{
   Client,
@@ -55,7 +56,7 @@ fn main() {
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|*_ws|stress_{pub,sub,drain,call} [ws]|driven echo",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|*_ws|stress_{pub,sub,drain,call} [ws]|driven echo|turtle",
       )
     }
   }
@@ -111,9 +112,13 @@ fn client_waiting_forever() {
 pub fn driven_node(name: String) -> String {
   name match {
     "echo" -> EchoDriven.node()
+    "turtle" -> TurtleDriven.node()
     _ -> ""
   }
 }
 
 @export(c, "echo_upper")
 pub fn echo_upper(cdr: Bytes) -> Bytes { EchoDriven.upper(cdr) }
+
+@export(c, "turtle_tick")
+pub fn turtle_tick(pose: Bytes) -> Bytes { TurtleDriven.tick(pose) }

@@ -1,0 +1,28 @@
+# turtle_driven: the turtle of turtle.emel as a C-driven node (docs/design/c-driven.md). The C
+# driver keeps the latest pose; every 100 ms it calls the export `turtle_tick` with it and publishes
+# the reply on /turtle1/cmd_vel. Nothing is kept in Emela between calls. `main driven turtle`.
+
+import Examples.Turtle
+import GeometryMsgs.{Twist}
+import Rcl.Driven
+import Rcl.Driven.{Topic}
+import Rcl.Qos
+import TurtlesimMsgs.{Pose}
+import Std.Bytes.{Bytes}
+import Std.Duration
+
+pub const POSE: Topic[Pose] = Topic(name: "/turtle1/pose")
+pub const CMD: Topic[Twist] = Topic(name: "/turtle1/cmd_vel")
+
+pub fn node() -> String {
+  Driven.table("emela_turtle", [
+    Driven.subscription(POSE, Qos.keep_last(10)),
+    Driven.publisher(CMD, Qos.keep_last(10)),
+    Driven.every(Duration.milliseconds(100), latest: POSE, call: "turtle_tick"),
+  ])
+}
+
+## The export `turtle_tick`: the latest pose in, one command out.
+pub fn tick(pose: Bytes) -> Bytes {
+  Driven.handle(pose, POSE, |p| [Driven.send(CMD, Turtle.steer(p))])
+}
