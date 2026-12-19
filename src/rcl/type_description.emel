@@ -1,0 +1,209 @@
+# Interface types known at run time, not at build time: what type_description_interfaces says about
+# a type, read from the ament index. Every interface package installs one JSON file per interface
+# (`share/<pkg>/msg/<Name>.json`, `share/<pkg>/srv/<Name>.json`) with the type, every type it nests,
+# and their RIHS01 hashes.
+#
+#   desc = TypeDescription.load("geometry_msgs/msg/Twist")    # AMENT_PREFIX_PATH, then the file
+#   desc.hash                                                   # "RIHS01_9c45bf16..."
+#
+# `Rcl.Value` reads and writes CDR with a description, and fetches one from a running node.
+
+import Std.Dynamic.{DecodeError, Dynamic}
+import Std.Env.{Env}
+import Std.FileSystem.{FileSystem}
+import Std.Json
+import Std.Json.{SyntaxError}
+import Std.Map.{Map}
+
+## A type and every type it nests: `types` maps each type name, `name` included, to its fields in
+## declaration order, which is the order of the CDR encoding. `hash` is the RIHS01 hash of `name`;
+## two descriptions with the same hash describe the same type.
+pub type TypeDescription(name: String, hash: String, types: Map[String, List[Field]])
+
+pub type Field(name: String, element: Element, shape: Shape) derive Eq, Show
+
+## What one element of a field is on the wire. `Integral(bits: 8, signed: False)` is also `byte` and
+## `char`; `Str` is also a bounded or fixed string.
+pub enum Element {
+  Boolean
+  Integral(bits: Int, signed: Bool)
+  Floating(bits: Int)
+  Str
+  Nested(type_name: String)
+}
+  derive Eq, Show
+
+## One value, a fixed-size array, or a sequence (`bound` None when unbounded).
+pub enum Shape {
+  One
+  Array(size: Int)
+  Sequence(bound: Option[Int])
+}
+  derive Eq, Show
+
+## The type is not installed, or its description is not one this module can use (wstring, long
+## double, or a nested type that is not described).
+pub error TypeError(reason: String) derive Show
+
+## The description of `type_name` (`pkg/msg/Name`, `pkg/srv/Name_Request`) from the first prefix of
+## AMENT_PREFIX_PATH that has its interface file.
+pub fn load(type_name: String) -> TypeDescription fails TypeError uses { Env, FileSystem } {
+  env <- Env
+  fs <- FileSystem
+  prefixes = String.split(Option.or(env.get("AMENT_PREFIX_PATH"), ""), ":") |> List.filter(|p| p != "")
+  candidates = List.flat_map(prefixes, |p| List.map(interface_files(type_name), |f| "#{p}/share/#{f}"))
+  path = loop next(rest: candidates) {
+    rest match {
+      [] -> fail TypeError(reason: "no interface file for #{type_name} under AMENT_PREFIX_PATH")
+      [c, ..more] -> if fs.exists(c) { c } else { next(rest: more) }
+    }
+  }
+  text = fs.read_text(path) escape {
+    _ -> fail TypeError(reason: "cannot read #{path}")
+  }
+  parse(type_name, text)
+}
+
+## The description of `type_name` from the text of an interface file that describes it (the file of
+## the type itself, or of the service or action it belongs to).
+pub fn parse(type_name: String, json: String) -> TypeDescription fails TypeError {
+  {
+    doc = Json.parse(json)
+    hash = Dynamic.field(doc, "type_hashes", Dynamic.list(identity))
+      |> List.map(|h| (Dynamic.field(h, "type_name", Dynamic.string), Dynamic.field(h, "hash_string", Dynamic.string)))
+      |> List.find(|(n, _)| n == type_name)
+      |> Option.map(|(_, h)| h)
+    from_message(type_name, Option.or(hash, ""), Dynamic.field(doc, "type_description_msg", identity))
+  } escape {
+    SyntaxError(..) -> fail TypeError(reason: "the interface file of #{type_name} is not JSON")
+    DecodeError(..) -> fail TypeError(reason: "the interface file of #{type_name} has no type_hashes list")
+  }
+}
+
+## The description of `type_name` from a type_description_interfaces/msg/TypeDescription as a
+## Dynamic (the `type_description_msg` of an interface file, or a GetTypeDescription response).
+pub fn from_message(type_name: String, hash: String, msg: Dynamic) -> TypeDescription fails TypeError {
+  {
+    individual = [
+      Dynamic.field(msg, "type_description", identity),
+      ..Dynamic.field(msg, "referenced_type_descriptions", Dynamic.list(identity)),
+    ]
+    types = List.fold(individual, from: Map.empty(), f: |m, t| {
+      Map.insert(m, Dynamic.field(t, "type_name", Dynamic.string), List.map(Dynamic.field(t, "fields", Dynamic.list(identity)), field_of))
+    })
+    if !Map.contains(types, type_name) {
+      fail TypeError(reason: "the description does not describe #{type_name}")
+    }
+    check_nested(TypeDescription(name: type_name, hash:, types:))
+  } escape {
+    DecodeError(expected:, ..) -> fail TypeError(reason: "the description of #{type_name} has no #{expected} where one is needed")
+    Unsupported(what:) -> fail TypeError(reason: "#{type_name} uses #{what}")
+  }
+}
+
+## The fields of `type_name`, which must be described (it is `desc.name` or a type that one of the
+## described types nests).
+pub fn fields(desc: TypeDescription, type_name: String) -> List[Field] {
+  Map.get(desc.types, type_name) match {
+    Some(fs) -> fs
+    None -> panic("#{type_name} is not in the description of #{desc.name}")
+  }
+}
+
+## The same type as `desc`, rooted at `type_name` (a nested type of `desc`).
+pub fn rooted(desc: TypeDescription, type_name: String) -> TypeDescription fails TypeError {
+  if !Map.contains(desc.types, type_name) {
+    fail TypeError(reason: "#{type_name} is not described with #{desc.name}")
+  }
+  TypeDescription(name: type_name, hash: "", ..desc)
+}
+
+## The ROS name of an element: `uint8`, `float64`, `string`, `geometry_msgs/msg/Vector3`.
+pub fn element_name(element: Element) -> String {
+  element match {
+    Boolean -> "bool"
+    Integral(bits:, signed: True) -> "int#{bits}"
+    Integral(bits:, signed: False) -> "uint#{bits}"
+    Floating(bits:) -> "float#{bits}"
+    Str -> "string"
+    Nested(type_name:) -> type_name
+  }
+}
+
+# ---- helpers ----
+
+error Unsupported(what: String)
+
+fn identity(d: Dynamic) -> Dynamic fails DecodeError { d }
+
+## The files that may describe `type_name`, in the order to try: `Name.json`, then with each trailing
+## `_Part` dropped (`AddTwoInts_Request` is in `srv/AddTwoInts.json`).
+fn interface_files(type_name: String) -> List[String] {
+  String.split(type_name, "/") match {
+    [pkg, kind, name] -> {
+      parts = String.split(name, "_")
+      List.range(0, List.length(parts))
+        |> List.map(|i| List.join(List.take(parts, List.length(parts) - i), "_"))
+        |> List.filter(|n| n != "")
+        |> List.map(|n| "#{pkg}/#{kind}/#{n}.json")
+    }
+    _ -> []
+  }
+}
+
+fn field_of(f: Dynamic) -> Field fails DecodeError | Unsupported {
+  t = Dynamic.field(f, "type", identity)
+  id = Dynamic.field(t, "type_id", Dynamic.int)
+  capacity = Dynamic.field(t, "capacity", Dynamic.int)
+  element = element_of(id % 48, Dynamic.field(t, "nested_type_name", Dynamic.string))
+  shape = id / 48 match {
+    0 -> One
+    1 -> Array(size: capacity)
+    2 -> Sequence(bound: Some(capacity))
+    3 -> Sequence(bound: None)
+    _ -> fail Unsupported(what: "the field type id #{id}")
+  }
+  Field(name: Dynamic.field(f, "name", Dynamic.string), element:, shape:)
+}
+
+## type_description_interfaces/msg/FieldType, without the container part of the id.
+fn element_of(id: Int, nested: String) -> Element fails Unsupported {
+  id match {
+    1 -> Nested(type_name: nested)
+    2 -> Integral(bits: 8, signed: True)
+    3 -> Integral(bits: 8, signed: False)
+    4 -> Integral(bits: 16, signed: True)
+    5 -> Integral(bits: 16, signed: False)
+    6 -> Integral(bits: 32, signed: True)
+    7 -> Integral(bits: 32, signed: False)
+    8 -> Integral(bits: 64, signed: True)
+    9 -> Integral(bits: 64, signed: False)
+    10 -> Floating(bits: 32)
+    11 -> Floating(bits: 64)
+    13 -> Integral(bits: 8, signed: False)
+    15 -> Boolean
+    16 -> Integral(bits: 8, signed: False)
+    17 -> Str
+    19 -> Str
+    21 -> Str
+    12 -> fail Unsupported(what: "long double")
+    14 -> fail Unsupported(what: "wchar")
+    18 -> fail Unsupported(what: "wstring")
+    20 -> fail Unsupported(what: "wstring")
+    22 -> fail Unsupported(what: "wstring")
+    _ -> fail Unsupported(what: "the field type id #{id}")
+  }
+}
+
+fn check_nested(desc: TypeDescription) -> TypeDescription fails Unsupported {
+  missing = Map.values(desc.types)
+    |> List.flatten
+    |> List.filter_map(|f| f.element match {
+      Nested(type_name:) where !Map.contains(desc.types, type_name) -> Some(type_name)
+      _ -> None
+    })
+  missing match {
+    [] -> desc
+    [m, ..] -> fail Unsupported(what: "#{m}, which the file does not describe")
+  }
+}
