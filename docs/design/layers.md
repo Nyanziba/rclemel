@@ -1,0 +1,98 @@
+# Layers: the executor and Port layers, chosen from a config
+
+Issue #22 asks whether the way a program runs (its executor, and layers such as record, faults and
+timing) can change through configuration alone, with no change to node code. `Rcl.Layers`
+(`src/rcl/layers.emel`) is the mechanism. It ships one layer, `trace`. The record and replay (#23),
+fault (#24) and timing (#33) layers come later, each as one more case.
+
+## Shape
+
+```text
+Config(base: Base, layers: List[Layer])        parsed from JSON before anything opens
+  Base   = Real(executor: Executor) | Simulated
+  Layer  = Trace(tag:)                          closed enum, one case per layer
+
+run(config, body)
+  Real(executor:) -> with Rcl(executor:) { stack(layers, body) }
+  Simulated       -> simulate(layers, body)     = Rcl.simulate(|| stack(layers, body))
+
+stack(layers, body)                             recursion over the list, first = outermost
+  []                -> body()
+  [Trace(tag:), ..] -> with Tracer(tag:) { stack(rest, body) }
+```
+
+A layer is a handler of `Port`. Each operation asks for `Port` again (`outer <- Port`), which
+resolves to the handler one level out, and forwards to it. Because the layer sits on `Port` and
+not on `Publish[M]` or `Subscribe[M]`, one handler covers every entity of every message type. It
+also sees CDR bytes, which a recorder can write as they are.
+
+## How to add a layer
+
+1. Add a case to `Layer`, with the fields its config holds.
+2. Add its parse case to `parse_layer`: the key is the layer's name and the value holds its fields.
+3. Write its handler of `Port`. Each operation does its work and forwards to `outer <- Port`.
+4. Add its arm to `stack`. The match is exhaustive, so step 1 without this step does not compile.
+5. Add what the handler requires (for example `State[Int]` for a seeded generator) to the `uses` of
+   `stack`, `simulate` and `run`.
+
+## What the types guarantee, and what the config chooses
+
+- The config can only choose among handlers compiled into the program. An unknown name fails at
+  startup with `UnknownExecutor` or `UnknownLayer`. Every `Layer` the parser can return has a
+  handler, because the match in `stack` is exhaustive.
+- Node code is typed against `Port`, `Wait` and the entity effects only. The `uses` of `run` is the
+  union of every layer's requirements, whether or not the config uses that layer.
+- The config cannot express a wrong order, but it can express a surprising one. The next section
+  shows how order changes meaning. No type rules out a combination yet. When one is needed (for
+  example, replay below faults), `parse` is where it fails, with its own typed error.
+
+## Order
+
+`layers` lists layers from the outside in. A call from the node reaches the innermost layer first,
+and a result returns through the outermost layer last. A layer that writes before it forwards
+(`trace` on `publish`) therefore writes inner first. A layer that writes after the call returns
+(`trace` on `open`) writes outer first. `test/layers_test.emel` checks both.
+
+Against a layer that drops publishes:
+
+| Stack, outer to inner | What the trace sees |
+| --- | --- |
+| trace, drop | what reached the wire |
+| drop, trace | everything the node sent |
+
+To replay a node's inputs, record inside the faults on the receive side. A record outside the
+faults keeps the input from before the faults were applied.
+
+## Alternatives
+
+| Shape | Kept or not |
+| --- | --- |
+| One handler per layer, stacked by recursion over a closed enum (this design, shape A of the prototype) | Kept. Each layer has its own fields and requirements. |
+| Layers on `Publish[M]` and `Subscribe[M]` (shape B) | Not kept. It needs a `with` per entity and per type, and a config cannot name a message type. |
+| All layers nested in a fixed order, each switched on or off (shape C) | Not kept. The config cannot change the order, which is the point of #22. |
+| One forwarding handler that matches on the layer inside each operation | Not kept. It saves the forwarding code, but every layer's state and requirements land in one handler, and each operation grows a match over all layers. |
+
+A handler that wraps any effect is not possible in Emela 0.29: a user effect cannot take a set of
+effects as a type parameter (E4009). So every layer forwards each `Port` operation by hand. When
+`Port` gains an operation, each layer handler gains a forwarder.
+
+## Limits the next layers will meet
+
+- `Port` operations are `fn`, so they cannot suspend (E4303). A record layer cannot write a file
+  from inside `publish`. It buffers in `State` and writes when the run ends, or it suspends on the
+  `Wait` side.
+- A delay belongs on `Wait`, the one suspension point. A timing layer handles `Port + Wait`, and
+  `stack` provides both for that arm.
+- In a layer handler with a type parameter, do not use a value of that type inside `loop`
+  (emela-lang/emela#1150). The build fails on js and native.
+- `run` links rcl because of the `Real` arm, even for a `test` config. Tests under `emela test`
+  call `simulate`.
+
+## Config format
+
+The config is JSON, read with `Std.Json`. YAML 1.2 contains JSON, so a file written now stays valid
+YAML. `emela-lang/x/yaml` v0.2.1 builds on js only: it calls `String.chars`, which the native target
+does not support yet. The fix is emela-lang/x#48. When a release with the fix exists, YAML support
+is a dependency in `Pome.toml` and a different parse call in `parse`. A vendored copy through
+`[replace]` would work today, but it adds a second copy of the parser that becomes dead weight when
+#48 merges.

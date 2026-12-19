@@ -11,6 +11,7 @@ rclemela/
   src/rcl/qos.emel         Rcl.Qos: Qos and the usual profiles
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
   src/rcl/sim.emel         Rcl.Sim: the in-memory graph behind TestRos, as pure functions
+  src/rcl/layers.emel      Rcl.Layers: the executor and Port layers, chosen from a config file
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
   src/std_msgs.emel, src/example_interfaces.emel   hand-written messages in the generated shape
   src/examples/*.emel      the programs below
@@ -279,6 +280,62 @@ with Process, Rcl(executor: WaitSet), Node(name: "ticker") { ... }  # the Emela-
 Both run node code the same way: the Emela scheduler is the executor; only the source of wake-ups
 differs.
 
+## Choosing the executor and layers from a config
+
+`Rcl.Layers` (`src/rcl/layers.emel`) reads the executor and a stack of layers from a JSON file at
+startup. The node code stays as it is. A layer is a handler of `Port` that forwards each operation
+to the `Port` outside it, so it sees every publish, take, request and timer of every entity.
+
+```json
+{
+  "executor": "events",
+  "layers": [
+    {"trace": {"tag": "outer"}},
+    {"trace": {"tag": "inner"}}
+  ]
+}
+```
+
+- `executor` is `events`, `waitset` (`Rcl(executor:)`) or `test` (TestRos on virtual time).
+- `layers` lists the layers from the outside in. The node's operations reach the last one first.
+  It defaults to none, which is the production setting.
+- The one layer so far is `trace`: it writes each operation to stderr as `[tag] ...` and forwards
+  it. The tag defaults to `trace`.
+- An unknown executor or layer fails with `UnknownExecutor(name:)` or `UnknownLayer(name:)` before
+  the context opens. A layer that is not an object with one key fails with `DecodeError`.
+
+`src/examples/layered.emel` runs the examples' node logic under a config:
+
+```emela
+config = Layers.parse(fs.read_text(path))
+node match {
+  "listener" -> Layers.run(config, || {
+    with Node(name: "listener") {
+      with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+        Listener.listen(chatter)
+      }
+    }
+  })
+  ...
+}
+```
+
+Open the node and its entities inside the body of `Layers.run`. `Node` and the entity handlers take
+`Port` from where they are opened, so an entity opened outside `run` goes through no layer.
+
+The order matters when a layer changes the traffic. With a layer that drops every second publish,
+a trace outside it sees only what reaches the wire, and a trace inside it sees everything the node
+sends (`test/layers_test.emel`):
+
+```emela
+Layers.simulate([Trace(tag: "wire")], || with DropEverySecond { send_and_hear() })   # 2 of 4 traced
+Rcl.simulate(|| with DropEverySecond { Layers.stack([Trace(tag: "intent")], send_and_hear) })  # 4 of 4
+```
+
+A program that calls `Layers.run` links rcl even when its config says `test`, because the `events`
+and `waitset` arms open `Rcl`. Under `emela test` (js, or native without ROS), call
+`Layers.simulate(layers, body)` instead. It is the `test` arm of `run` and also returns the world.
+
 ## Testing node logic without ROS
 
 `Rcl.simulate(body)` opens `TestRos` (an in-memory graph), `TestClock` (virtual time from 0) and the
@@ -379,6 +436,8 @@ DDS; timers are due on virtual time and skip missed periods; delivery takes at m
 ```sh
 ./run.sh build                    # native build with rcl (paths as ~/rclemela/run.sh)
 ./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion
+./run.sh run -- layered config/trace.json listener   # the node under a config (Rcl.Layers)
+./layers.sh                       # each executor and the config errors on the rcl-linked binary
 emela test                        # native, needs neither ROS headers nor libraries
 emela test --target js            # same tests on Node.js
 ```
