@@ -6,7 +6,7 @@ import Examples.Fusion
 import Examples.Listener
 import Examples.Ticker
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
-import Rcl.{Client, Node, Publisher, Ros, Service, Subscription, Timer}
+import Rcl.{Client, ContentFilter, FilteredSubscription, Node, Publisher, Ros, Service, Subscription, Timer}
 import Rcl.Qos
 import Rcl.Sim
 import StdMsgs.{Int32, StringMsg}
@@ -115,4 +115,20 @@ fn fusion_publishes_the_nearest_reading_on_each_tick() {
   })
   out: List[Int32] = Sim.messages(world, "out")
   assert out == [Int32(data: 300), Int32(data: 200)]
+}
+
+@test
+fn a_filtered_subscription_on_testros_gets_every_message_and_says_it_is_not_filtered() {
+  (got, _) = Rcl.simulate(|| {
+    clock <- Clock
+    with Node(name: "listener") {
+      above_five = ContentFilter(expression: "data > %0", parameters: ["5"])
+      with numbers = FilteredSubscription[Int32](topic: "numbers", qos: Qos.keep_last(10), filter: above_five), feed = Publisher[Int32](topic: "numbers", qos: Qos.keep_last(10)) {
+        List.each([4, 6], |n| feed.publish(Int32(data: n)))
+        clock.sleep(10)
+        (numbers.is_filtered(), [numbers.take().data, numbers.take().data])
+      }
+    }
+  })
+  assert got == (False, [4, 6])
 }

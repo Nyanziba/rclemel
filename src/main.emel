@@ -12,7 +12,9 @@ import Examples.TurtleRos
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import Rcl.{
   Client,
+  ContentFilter,
   Events,
+  FilteredSubscription,
   Executor,
   Node,
   Publisher,
@@ -24,7 +26,8 @@ import Rcl.{
   WaitSet,
 }
 import Rcl.Qos
-import StdMsgs.{StringMsg}
+import StdMsgs.{Int32, StringMsg}
+import Std.Clock.{Clock}
 import Std.Console.{Console}
 import Std.Duration
 import Std.Process.{Args, Process}
@@ -46,12 +49,14 @@ fn main() {
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
+      Some("numbers") -> numbers()
+      Some("numbers_above") -> numbers_above(executor_named(args.get(1)), Option.or(args.get(2), "5"))
       Some("stress_pub") -> Stress.flood(executor_named(args.get(1)))
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|numbers|numbers_above [ws] [n]|*_ws|stress_{pub,sub,drain,call} [ws]",
       )
     }
   }
@@ -96,6 +101,32 @@ fn client_waiting_forever() {
       add.wait_for_service() escape {
         Shutdown -> console.print_line("shut down while waiting for the service")
       }
+    }
+  }
+}
+
+## Publishes 0 to 9 on `numbers`, one every 20 ms, five times over.
+fn numbers() {
+  with Rcl(executor: Events), Node(name: "numbers") {
+    clock <- Clock
+    with out = Publisher[Int32](topic: "numbers", qos: Qos.keep_last(10)) {
+      clock.sleep(500)
+      List.each(List.range(0, 50), |i| {
+        out.publish(Int32(data: i % 10))
+        clock.sleep(20)
+      })
+    }
+  }
+}
+
+## Prints the numbers above `n` that arrive on `numbers` until Ctrl-C, as the middleware filters them.
+fn numbers_above(executor: Executor, n: String) {
+  with Rcl(executor:), Node(name: "numbers_above") {
+    console <- Console
+    filter = ContentFilter(expression: "data > %0", parameters: [n])
+    with above = FilteredSubscription[Int32](topic: "numbers", qos: Qos.keep_last(10), filter:) {
+      console.print_line("filtered by the middleware: #{above.is_filtered()}")
+      Rcl.each(above, |m| console.print_line("#{m.data}"))
     }
   }
 }

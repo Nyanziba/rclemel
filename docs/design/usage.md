@@ -181,6 +181,23 @@ Without `Rcl.serve`, a server is `incoming = add.receive()` then `add.respond(in
 `Incoming[Q]` is a capability-bound type: it cannot outlive the service that received it, so a
 request cannot be answered by the wrong service or after the service is gone.
 
+## Content-filtered subscription
+
+`FilteredSubscription[M]` is a `Subscription[M]` with a content filter: the WHERE part of a DDS SQL
+query over the message's fields, with `%0`, `%1`... parameters. The middleware evaluates it, so the
+messages it rejects never reach the task.
+
+```emela
+with above = FilteredSubscription[Int32](topic: "numbers", qos: Qos.keep_last(10), filter: ContentFilter(expression: "data > %0", parameters: ["5"])) {
+  Rcl.each(above, |m| console.print_line("#{m.data}"))   # only numbers above 5, under Fast DDS
+}
+```
+
+`above.is_filtered()` says whether the middleware applies the filter. Fast DDS does. TestRos has no
+SQL evaluator, so like an RMW without content filters it delivers every message and returns False:
+node code that must hold on every middleware checks the condition itself as well. The filter is fixed
+when the subscription opens; to change it, open a new one.
+
 ## Two subscriptions and a timer, concurrently
 
 Each loop is a task; they share the latest readings through `State`, which is atomic between
@@ -258,6 +275,8 @@ ROS concepts map onto Emela's own tools rather than new API:
 | `rclcpp::shutdown()` | `ros <- Ros` then `ros.shutdown()` |
 | `create_publisher<T>(topic, qos)` | `with p = Publisher[T](topic:, qos:) { ... }` |
 | entity destruction | the end of its `with` |
+| `SubscriptionOptions::content_filter_options` | `with s = FilteredSubscription[T](topic:, qos:, filter: ContentFilter(expression:, parameters:))` |
+| `is_cft_enabled()` | `s.is_filtered()` |
 | message queue | none of ours: the QoS history is the only buffer (pull) |
 
 ## Switching executors

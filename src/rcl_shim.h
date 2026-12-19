@@ -172,6 +172,7 @@ typedef enum rclem_readiness {
 #define RCLEM_SERVER_POLL_MS 50
 #define RCLEM_CHUNK 256
 #define RCLEM_MAX_CHUNKS 4096
+#define RCLEM_MAX_FILTER_PARAMS 100 /* rcl_subscription_options_set_content_filter_options */
 
 typedef struct rclem_waiter {
   _Atomic(em_task *) task;
@@ -289,6 +290,10 @@ int64_t rclem_publisher_open(int64_t node, const char *topic, const char *type_n
 int64_t rclem_subscription_open(int64_t node, const char *topic, const char *type_name,
                                 int32_t history, int32_t depth, int32_t reliability,
                                 int32_t durability);
+int64_t rclem_filtered_subscription_open(int64_t node, const char *topic, const char *type_name,
+                                         int32_t history, int32_t depth, int32_t reliability,
+                                         int32_t durability, const char *expression,
+                                         const uint8_t *params, size_t params_len);
 int64_t rclem_service_open(int64_t node, const char *name, const char *type_name, int32_t history,
                            int32_t depth, int32_t reliability, int32_t durability);
 int64_t rclem_client_open(int64_t node, const char *name, const char *type_name, int32_t history,
@@ -311,6 +316,7 @@ void rclem_slot_timer_reset(int64_t slot);
 bool rclem_slot_server_ready(int64_t slot);
 int32_t rclem_slot_matched(int64_t slot);
 int64_t rclem_slot_taken_at(int64_t slot);
+bool rclem_slot_filtered(int64_t slot);
 void rclem_slot_park(int64_t slot, int64_t key, em_task *task);
 void rclem_slot_park_server(int64_t slot, em_task *task);
 
