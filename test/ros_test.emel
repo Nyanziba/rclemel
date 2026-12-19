@@ -1,0 +1,149 @@
+# The Ros layer on TestRos, written the way a node is: topics as values, callbacks, `Ros.every`,
+# then `Ros.shutdown()` to end the run. Times are virtual milliseconds.
+
+import Ros
+import Ros.{Topic}
+import Rcl.{Node, Publisher}
+import TurtlesimMsgs.{Pose}
+import Std.Clock.{Clock}
+import Std.Duration
+import Std.Instant
+import Std.State.{State}
+
+const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")
+
+fn pose(x: Int) -> Pose {
+  Pose(x: Float.from_int(x), y: 0.0, theta: 0.0, linear_velocity: 0.0, angular_velocity: 0.0)
+}
+
+fn now_ms() -> Int uses { Clock } {
+  clock <- Clock
+  Int64.to_int(Instant.to_unix_milliseconds(clock.now()))
+}
+
+fn note(line: String) -> () uses { State[List[String]] } {
+  st <- State[List[String]]
+  st.update(|l| List.append(l, [line]))
+}
+
+@test
+fn latest_waits_for_the_first_message_then_returns_the_newest() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      Ros.every(Duration.milliseconds(100), || POSE.publish(pose(now_ms() / 100)))
+      first = POSE.latest()
+      note("first #{Float.round(first.x)} by #{now_ms() <= 110}")
+      clock.sleep(250)
+      note("then #{Float.round(POSE.latest().x)}")
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["first 1 by True", "then 3"]
+}
+
+@test
+fn a_cancelled_callback_stops_and_the_others_go_on() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      a = POSE.on(|p| note("a #{Float.round(p.x)}"))
+      POSE.on(|p| note("b #{Float.round(p.x)}"))
+      POSE.publish(pose(1))
+      clock.sleep(10)
+      note("subscribers #{POSE.subscribers()}")
+      a.cancel()
+      note("subscribers #{POSE.subscribers()}")
+      POSE.publish(pose(2))
+      clock.sleep(10)
+      Ros.shutdown()
+    })
+  })
+  assert List.sort(notes) == ["a 1", "b 1", "b 2", "subscribers 1", "subscribers 2"]
+}
+
+@test
+fn close_ends_the_topics_callbacks_and_the_next_use_opens_anew() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      POSE.on(|p| note("on #{Float.round(p.x)}"))
+      POSE.publishers()
+      POSE.publish(pose(1))
+      clock.sleep(10)
+      note("latest #{Float.round(POSE.latest().x)}")
+      POSE.close()
+      POSE.publish(pose(2))
+      clock.sleep(10)
+      note("subscribers #{POSE.subscribers()}")
+      note("publishers #{POSE.publishers()}")
+      POSE.publish(pose(3))
+      clock.sleep(10)
+      note("latest #{Float.round(POSE.latest().x)}")
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["on 1", "latest 1", "subscribers 0", "publishers 1", "latest 3"]
+}
+
+@test
+fn every_ticks_once_per_period_until_cancelled() {
+  (_, ticks) = State.run(0, || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      st <- State[Int]
+      ticker = Ros.every(Duration.milliseconds(100), || st.update(|n| n + 1))
+      clock.sleep(550)
+      ticker.cancel()
+      clock.sleep(500)
+      Ros.shutdown()
+    })
+  })
+  assert ticks == 5
+}
+
+@test
+fn publishers_and_last_received_follow_a_peer() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      POSE.on_found(|| note("found"))
+      POSE.on_lost(|| note("lost"))
+      note("publishers #{POSE.publishers()}, heard #{Option.is_some(POSE.last_received())}")
+      with Node(name: "turtlesim"), turtlesim = Publisher[Pose](topic: POSE.name, qos: POSE.qos) {
+        clock.sleep(150)
+        turtlesim.publish(pose(1))
+        clock.sleep(250)
+        ago = POSE.last_received() |> Option.map(Duration.to_milliseconds)
+        about_250 = ago |> Option.map(|ms| ms >= 240 && ms <= 250)
+        note("publishers #{POSE.publishers()}, 240..250 ms ago #{about_250}")
+      }
+      clock.sleep(250)
+      note("publishers #{POSE.publishers()}")
+      Ros.shutdown()
+    })
+  })
+  expected = [
+    "publishers 0, heard False",
+    "found",
+    "publishers 1, 240..250 ms ago Some(True)",
+    "lost",
+    "publishers 0",
+  ]
+  assert notes == expected
+}
+
+@test
+fn the_run_goes_on_after_the_body_until_shutdown() {
+  (_, ticks) = State.run(0, || {
+    Ros.simulate("emela_turtle", || {
+      st <- State[Int]
+      Ros.every(Duration.milliseconds(100), || {
+        st.update(|n| n + 1)
+        if st.get() == 3 { Ros.shutdown() }
+      })
+      ()
+    })
+  })
+  assert ticks == 3
+}
