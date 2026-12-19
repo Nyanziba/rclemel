@@ -84,6 +84,15 @@
  *               WaitSet: rcl timer in the wait set while watched. Data: rclem_slot_timer_fire calls
  *               rcl_timer_call_with_info on the runtime thread, never on another thread.
  * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available.
+ * graph         The graph guard condition (one rmw condition per context, whatever the node) has
+ *               no rmw callback: always the wait set (Events starts the wait thread on the first
+ *               one). One slot per waiting task. While any graph slot is open, the wait thread keeps
+ *               the condition in the wait set, parked or not, and on each firing bumps
+ *               graph_changes and notifies every graph slot. A graph query records graph_changes on
+ *               its node; a slot starts from that value and its park completes at once if the
+ *               counter has moved, so a change after the query is never lost, even when another
+ *               waiter's rcl_wait consumed the trigger. With no graph slot open the trigger stays
+ *               set in rmw and the next wait sees it. Spurious wakes are allowed.
  * shutdown wait the context's own waiter; completed by rclem_request_shutdown.
  *
  * ==== Lifetimes ====
@@ -157,6 +166,7 @@ typedef enum rclem_kind {
   RCLEM_SERVICE,
   RCLEM_CLIENT,
   RCLEM_TIMER,
+  RCLEM_GRAPH, /* a waiter on the node's graph guard condition */
 } rclem_kind;
 
 /* What wakes a slot's waiter. */
@@ -241,6 +251,9 @@ typedef struct rclem_slot {
   uint32_t burst;                                 /* takes in a row, runtime thread only */
   int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
+  /* Node: ctx->graph_changes at its last graph query, or at a graph wait that found it moved.
+   * Graph slot: at its open. Runtime thread only. */
+  uint64_t graph_seen;
 } rclem_slot;
 
 struct rclem_ctx {
@@ -252,6 +265,7 @@ struct rclem_ctx {
   bool started;
   atomic_int shutdown;
   rclem_waiter shutdown_wake;
+  _Atomic uint64_t graph_changes; /* times the wait thread saw the graph condition fire */
   rcl_clock_t steady_clock;
 
   /* The wait thread: started for WaitSet, or on the first RCL_RET_UNSUPPORTED under Events. */
@@ -313,6 +327,12 @@ int32_t rclem_slot_matched(int64_t slot);
 int64_t rclem_slot_taken_at(int64_t slot);
 void rclem_slot_park(int64_t slot, int64_t key, em_task *task);
 void rclem_slot_park_server(int64_t slot, em_task *task);
+
+int64_t rclem_graph_open(int64_t node);
+char *rclem_node_topics(int64_t node);
+char *rclem_node_services(int64_t node);
+char *rclem_node_names(int64_t node);
+char *rclem_node_endpoints(int64_t node, const char *topic);
 
 int32_t rclem_last_status(void);
 char *rclem_last_error(void);

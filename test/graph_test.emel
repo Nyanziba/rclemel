@@ -1,0 +1,156 @@
+# The graph queries and the graph wait on TestRos, and the C answer format they parse. Times are
+# virtual milliseconds.
+
+import Ros
+import Ros.{Topic}
+import Rcl.{Client, Node, Publisher, Service, Subscription}
+import Rcl.Discovery
+import Rcl.Discovery.{Endpoint, NameAndTypes, NodeName, TopicEndpoints}
+import Rcl.Qos
+import Rcl.Qos.{Qos, Reliable, TransientLocal}
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import StdMsgs.{StringMsg}
+import TurtlesimMsgs.{Pose}
+import Std.Clock.{Clock}
+import Std.Duration
+import Std.Instant
+import Std.State.{State}
+import Std.Task.{TaskGroup}
+
+const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")
+
+fn now_ms() -> Int uses { Clock } {
+  clock <- Clock
+  Int64.to_int(Instant.to_unix_milliseconds(clock.now()))
+}
+
+fn note(line: String) -> () uses { State[List[String]] } {
+  st <- State[List[String]]
+  st.update(|l| List.append(l, [line]))
+}
+
+fn root(name: String) -> NodeName { NodeName(name:, namespace: "/") }
+
+fn endpoint(node: String, type_name: String, qos: Qos) -> Endpoint {
+  Endpoint(
+    node: root(node),
+    type_name:,
+    history: Some(qos.history),
+    reliability: Some(qos.reliability),
+    durability: Some(qos.durability),
+  )
+}
+
+@test
+fn the_queries_list_every_node_topic_service_and_endpoint() {
+  (_, seen) = State.run(None, || {
+    Ros.simulate("emela_turtle", || {
+      st <- State[Option[(List[NodeName], List[NameAndTypes], List[NameAndTypes], TopicEndpoints)]]
+      POSE.publishers()
+      with Node(name: "turtlesim"), pose = Publisher[Pose](topic: POSE.name, qos: Qos.sensor_data()) {
+        with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+          with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+            st.set(Some((Ros.nodes(), Ros.topics(), Ros.services(), Ros.endpoints(POSE.name))))
+          }
+        }
+      }
+      Ros.shutdown()
+    })
+  })
+  (nodes, topics, services, pose) = Option.or(seen, ([], [], [], TopicEndpoints(publishers: [], subscriptions: [])))
+  assert nodes == [root("emela_turtle"), root("turtlesim")]
+  assert topics == [
+    NameAndTypes(name: "/chatter", types: ["std_msgs/msg/String"]),
+    NameAndTypes(name: "/turtle1/pose", types: ["turtlesim_msgs/msg/Pose"]),
+  ]
+  assert services == [NameAndTypes(name: "/add_two_ints", types: ["example_interfaces/srv/AddTwoInts"])]
+  assert pose == TopicEndpoints(
+    publishers: [endpoint("turtlesim", "turtlesim_msgs/msg/Pose", Qos.sensor_data())],
+    subscriptions: [endpoint("emela_turtle", "turtlesim_msgs/msg/Pose", POSE.qos)],
+  )
+}
+
+@test
+fn the_endpoint_counts_include_peers_of_another_type_unlike_publishers() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      with Node(name: "impostor"), wrong = Publisher[StringMsg](topic: POSE.name, qos: POSE.qos) {
+        e = Ros.endpoints("turtle1/pose")
+        note("#{List.length(e.publishers)} publishers in the graph, #{POSE.publishers()} matched")
+      }
+      e = Ros.endpoints(POSE.name)
+      note("#{List.length(e.publishers)} publishers after the impostor left")
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["1 publishers in the graph, 0 matched", "0 publishers after the impostor left"]
+}
+
+@test
+fn a_graph_wait_wakes_on_a_node_or_endpoint_but_not_on_a_timer() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      tasks <- TaskGroup
+      tasks.start(|| {
+        Ros.wait_for_graph_change()
+        note("a woke at #{now_ms()}")
+      })
+      tasks.start(|| {
+        Ros.wait_for_graph_change()
+        note("b woke at #{now_ms()}")
+        Ros.wait_for_graph_change()
+        note("b woke again at #{now_ms()}")
+      })
+      clock.sleep(50)
+      Ros.every(Duration.milliseconds(10), || ())
+      clock.sleep(50)
+      with Node(name: "turtlesim") {
+        clock.sleep(100)
+        with pose = Publisher[Pose](topic: POSE.name, qos: POSE.qos) { clock.sleep(10) }
+      }
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["a woke at 100", "b woke at 100", "b woke again at 200"]
+}
+
+@test
+fn a_graph_wait_ends_with_the_run() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      tasks <- TaskGroup
+      tasks.start(|| {
+        Ros.wait_for_graph_change()
+        note("woke")
+      })
+      clock.sleep(100)
+      Ros.shutdown()
+    })
+  })
+  assert notes == []
+}
+
+@test
+fn the_c_answers_parse_into_the_graph_types() {
+  assert Discovery.names_and_types("/a\tx/msg/A\ty/msg/A\n/b\tx/msg/B\n") == [
+    NameAndTypes(name: "/a", types: ["x/msg/A", "y/msg/A"]),
+    NameAndTypes(name: "/b", types: ["x/msg/B"]),
+  ]
+  assert Discovery.names_and_types("") == []
+  assert Discovery.node_names("talker\t/\nlistener\t/demo\n") == [root("talker"), NodeName(name: "listener", namespace: "/demo")]
+  e = Discovery.topic_endpoints("P\ttalker\t/\tstd_msgs/msg/String\t0\t7\t1\t0\nS\tlistener\t/\tstd_msgs/msg/String\t-1\t0\t0\t1\n")
+  assert e == TopicEndpoints(
+    publishers: [endpoint("talker", "std_msgs/msg/String", Qos.best_effort(Qos.keep_last(7)))],
+    subscriptions: [
+      Endpoint(
+        node: root("listener"),
+        type_name: "std_msgs/msg/String",
+        history: None,
+        reliability: Some(Reliable),
+        durability: Some(TransientLocal),
+      ),
+    ],
+  )
+}
