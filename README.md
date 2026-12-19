@@ -62,6 +62,25 @@ in `~/.emela/bin/emela`.
 ./run.sh test                   # node logic on TestRos: no ROS graph needed
 ```
 
+## Security (SROS2)
+
+`Rcl` hands the program's arguments to `rcl_init`, so SROS2 works the same way as for an rclcpp node.
+Create a keystore and one enclave per node with `ros2 security`. Then set the security variables
+and give each process its enclave:
+
+```sh
+ros2 security create_keystore ~/keystore
+ros2 security create_enclave ~/keystore /talker_listener/talker
+export ROS_SECURITY_KEYSTORE=~/keystore ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce
+./run.sh run -- talker --ros-args --enclave /talker_listener/talker
+```
+
+Under `Enforce`, an enclave without keys makes init fail with
+`RclError(message: "rcl_init: SECURITY ERROR: ...")`. A topic the enclave's permissions do not
+allow makes the entity fail: for example, a subscription fails with
+`RclError(message: "rcl_subscription_init: ...")`. Fast DDS checks local permissions when it creates
+the reader or writer, so the program ends with that error instead of running and receiving nothing.
+
 ## Checks
 
 - `./verify.sh` runs `emela check`, the tests on the js and native targets, the native build, gcc
@@ -70,3 +89,6 @@ in `~/.emela/bin/emela`.
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
+- `./security_smoke.sh` runs Emela and rclcpp demo nodes under SROS2 `Enforce` (`ROS_DOMAIN_ID`, 77
+  by default). It checks that secured nodes talk in both directions. It also checks that an
+  unsecured node, a node signed by another CA, and an enclave without permission get nothing.
