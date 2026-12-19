@@ -36,6 +36,7 @@ PROFILES = {
         warmup=20,
         flood_count=2000,
         stage_bytes=8 << 20,
+        micro_batches=20,
     ),
     "full": dict(
         sizes=[16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304],
@@ -46,6 +47,7 @@ PROFILES = {
         warmup=100,
         flood_count=20000,
         stage_bytes=64 << 20,
+        micro_batches=100,
     ),
 }
 
@@ -69,10 +71,18 @@ def one_way(kind):
         "rclpy": ([sys.executable, PY, "pub"], [sys.executable, PY, "sub"]),
         "events": ([MAIN, "bench", "pub", "events"], [MAIN, "bench", "sub", "events"]),
         "waitset": ([MAIN, "bench", "pub", "ws"], [MAIN, "bench", "sub", "ws"]),
+        "events_v1": ([MAIN, "bench", "pub_v1", "events"], [MAIN, "bench", "sub", "events"]),
     }[kind]
 
 
 ONE_WAY = ["rclcpp", "rclpy", "events", "waitset"]
+
+# #48 (docs/design/decision-suspend-publish.md): `publish` as today (events) against `publish`
+# behind a `suspend fn` (events_v1), and the micro variants V0-V3 on one pinned core.
+SUSPEND = ["events", "events_v1"]
+SUSPEND_SIZES = [100, 65536]
+MICRO = ["v0", "v1", "v2", "v3"]
+MICRO_CPU = "2"
 SKIPPED = {
     "rclrs": "not installed: the WSL machine has no Rust toolchain, and ros2_rust (colcon-ros-cargo, "
     "rosidl_generator_rs, message crates) would have to be built from source against Lyrical "
@@ -99,19 +109,23 @@ def loadavg():
 
 
 def proc_sample(pid):
-    """CPU seconds (user + system) and RSS of a live process, from /proc."""
+    """CPU seconds and RSS of a live process. CPU is the sum of its threads' schedstat run time,
+    in nanoseconds: /proc/<pid>/stat counts 10 ms ticks, too coarse for a window of a second."""
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
         status = Path(f"/proc/{pid}/status").read_text()
+        run_ns = 0
+        for task in Path(f"/proc/{pid}/task").iterdir():
+            try:
+                run_ns += int((task / "schedstat").read_text().split()[0])
+            except (FileNotFoundError, ProcessLookupError):
+                pass
     except (FileNotFoundError, ProcessLookupError):
         return None
-    fields = stat[stat.rindex(")") + 2 :].split()
-    tick = os.sysconf("SC_CLK_TCK")
     kb = {l.split(":")[0]: int(l.split()[1]) for l in status.splitlines() if l.startswith(("VmRSS", "VmHWM"))}
     threads = int(next(l.split()[1] for l in status.splitlines() if l.startswith("Threads")))
     return {
         "t": time.monotonic(),
-        "cpu_s": (int(fields[11]) + int(fields[12])) / tick,
+        "cpu_s": run_ns / 1e9,
         "rss_kb": kb.get("VmRSS"),
         "hwm_kb": kb.get("VmHWM"),
         "threads": threads,
@@ -228,6 +242,19 @@ def run_one_way(impl, size, rate, count, warmup, pin, logdir, tag):
     }
 
 
+def run_micro(variant, prof, logdir):
+    cmd = ["taskset", "-c", MICRO_CPU, "/usr/bin/time", "-f", "maxrss_kb %M",
+           MAIN, "bench", "micro", variant, prof["micro_batches"], 10000]
+    with open(logdir / "micro.stderr", "w+") as err:
+        p = subprocess.run([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=err, env=env(), text=True,
+                           cwd=ROOT, timeout=600)
+        err.seek(0)
+        rss = [int(l.split()[1]) for l in err.read().splitlines() if l.startswith("maxrss_kb")]
+    lines = [l for l in p.stdout.splitlines() if l.startswith("{")]
+    return {"result": json.loads(lines[0]) if lines else None, "maxrss_kb": rss[0] if rss else None,
+            "exit": {"micro": p.returncode}, "hung": []}
+
+
 def run_stages(size, prof, pin, logdir):
     iters = max(20, min(20000, prof["stage_bytes"] // size))
     out = {}
@@ -288,15 +315,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--profile", choices=PROFILES, default="smoke")
     ap.add_argument("--repeats", type=int)
+    ap.add_argument("--count", type=int, help="measured messages per latency cell")
+    ap.add_argument("--flood-count", type=int, help="messages per throughput cell")
     ap.add_argument("--sizes", help="comma-separated data sizes in bytes (at least 16)")
-    ap.add_argument("--scenarios", default="rtt,oneway,throughput,stages")
+    ap.add_argument("--scenarios", default="rtt,oneway,throughput,stages,suspend_1khz,suspend_flood,micro")
     ap.add_argument("--impls", help="comma-separated subset of " + ",".join(ECHO))
     ap.add_argument("--pin", action="store_true", help="taskset the two programs of a cell to " + str(PIN))
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
     prof = dict(PROFILES[args.profile])
-    if args.repeats:
-        prof["repeats"] = args.repeats
+    for key in ("repeats", "count", "flood_count"):
+        if getattr(args, key):
+            prof[key] = getattr(args, key)
     if args.sizes:
         prof["sizes"] = [int(s) for s in args.sizes.split(",")]
         prof["throughput_sizes"] = [s for s in prof["throughput_sizes"] if s in prof["sizes"]] or prof["sizes"][:1]
@@ -316,8 +346,15 @@ def main():
     plan = []
     for rep in range(prof["repeats"]):
         for scenario in scenarios:
-            sizes = prof["throughput_sizes"] if scenario == "throughput" else prof["sizes"]
+            if scenario == "micro":
+                plan += [(rep, scenario, v, 16) for v in rotated(MICRO, rep)]
+                continue
+            sizes = {"throughput": prof["throughput_sizes"], "suspend_1khz": SUSPEND_SIZES,
+                     "suspend_flood": SUSPEND_SIZES}.get(scenario, prof["sizes"])
             for si, size in enumerate(sizes):
+                if scenario.startswith("suspend"):
+                    plan += [(rep, scenario, impl, size) for impl in rotated(SUSPEND, rep + si)]
+                    continue
                 if scenario == "stages":
                     plan.append((rep, scenario, "both", size))
                     continue
@@ -334,6 +371,12 @@ def main():
             cell = run_one_way(impl, size, prof["rate"], prof["count"], prof["warmup"], args.pin, logdir, "oneway")
         elif scenario == "throughput":
             cell = run_one_way(impl, size, 0, prof["flood_count"], prof["warmup"], args.pin, logdir, "flood")
+        elif scenario == "suspend_1khz":
+            cell = run_one_way(impl, size, 1000, prof["count"], prof["warmup"], args.pin, logdir, "s1k")
+        elif scenario == "suspend_flood":
+            cell = run_one_way(impl, size, 0, prof["flood_count"], prof["warmup"], args.pin, logdir, "sflood")
+        elif scenario == "micro":
+            cell = run_micro(impl, prof, logdir)
         else:
             cell = run_stages(size, prof, args.pin, logdir)
         cell.update(

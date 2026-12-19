@@ -9,6 +9,7 @@
 //   bench stages <size> <iters>                               serialize, publish, rcl, rmw costs
 //   bench sink                                                takes bench/oneway until SIGINT
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -36,6 +37,7 @@ using Msg = std_msgs::msg::UInt8MultiArray;
 constexpr const char *TYPE = "std_msgs/msg/UInt8MultiArray";
 constexpr size_t STAMP = 16;
 constexpr int SETTLE_MS = 2000;
+constexpr long FIRST_MS = 30000;  // a subscriber's wait for its first message
 
 static int64_t now_ns() {
   timespec t;
@@ -280,7 +282,8 @@ static int subscribe(int argc, char **argv) {
   });
   rclcpp::executors::SingleThreadedExecutor exec;
   exec.add_node(node);
-  while (rclcpp::ok() && long(lat.size()) < count && now_ns() - heard_ns < idle_ms * 1000000LL)
+  auto idle = [&] { return (lat.empty() ? FIRST_MS : idle_ms) * 1000000LL; };
+  while (rclcpp::ok() && long(lat.size()) < count && now_ns() - heard_ns < idle())
     exec.spin_some(std::chrono::milliseconds(10));
   std::ostringstream o;
   o << R"({"role":"sub","got":)" << lat.size() << R"(,"bad":)" << bad << R"(,"max_seq":)" << max_seq
@@ -306,24 +309,37 @@ static int stages(int argc, char **argv) {
   Msg m = payload(size, false);
   rclcpp::Serialization<Msg> ser;
   rclcpp::SerializedMessage cdr;
-  auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(200)); };
-  int64_t serialize_ns = per_op(iters, [&](long i) {
-    stamp(m, i, 0);
-    ser.serialize_message(&m, &cdr);
-  });
-  pause();
-  int64_t publish_ns = per_op(iters, [&](long i) {
-    stamp(m, i, 0);
-    pub->publish(m);
-  });
-  pause();
+  auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); };
+  ser.serialize_message(&m, &cdr);
   rcl_publisher_t *rp = pub->get_publisher_handle().get();
+  rmw_publisher_t *wp = rcl_publisher_get_rmw_handle(rp);
   const rcl_serialized_message_t &raw = cdr.get_rcl_serialized_message();
   long failed = 0;
-  int64_t rcl_ns = per_op(iters, [&](long) { failed += rcl_publish_serialized_message(rp, &raw, nullptr) != RCL_RET_OK; });
-  pause();
-  rmw_publisher_t *wp = rcl_publisher_get_rmw_handle(rp);
-  int64_t rmw_ns = per_op(iters, [&](long) { failed += rmw_publish_serialized_message(wp, &raw, nullptr) != RMW_RET_OK; });
+  // Five rounds of the four layers in turn, so drift during the run favours none; the median round.
+  constexpr int ROUNDS = 5;
+  long n = std::max(1L, iters / ROUNDS);
+  std::vector<int64_t> serialize, typed, rcl, rmw;
+  for (int r = 0; r < ROUNDS; r++) {
+    serialize.push_back(per_op(n, [&](long i) {
+      stamp(m, i, 0);
+      ser.serialize_message(&m, &cdr);
+    }));
+    pause();
+    typed.push_back(per_op(n, [&](long i) {
+      stamp(m, i, 0);
+      pub->publish(m);
+    }));
+    pause();
+    rcl.push_back(per_op(n, [&](long) { failed += rcl_publish_serialized_message(rp, &raw, nullptr) != RCL_RET_OK; }));
+    pause();
+    rmw.push_back(per_op(n, [&](long) { failed += rmw_publish_serialized_message(wp, &raw, nullptr) != RMW_RET_OK; }));
+    pause();
+  }
+  auto median = [](std::vector<int64_t> v) {
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 2];
+  };
+  int64_t serialize_ns = median(serialize), publish_ns = median(typed), rcl_ns = median(rcl), rmw_ns = median(rmw);
   std::ostringstream o;
   o << R"({"role":"stages","size":)" << size << R"(,"iters":)" << iters << R"(,"cdr_bytes":)"
     << raw.buffer_length << R"(,"serialize_ns":)" << serialize_ns << R"(,"publish_ns":)" << publish_ns

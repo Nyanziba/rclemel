@@ -19,6 +19,7 @@ from std_msgs.msg import UInt8MultiArray
 
 STAMP = 16
 SETTLE_S = 2.0
+FIRST_MS = 30000  # a subscriber's wait for its first message
 QOS = QoSProfile(
     history=HistoryPolicy.KEEP_LAST,
     depth=16,
@@ -80,7 +81,10 @@ def subscribe(size, count, warmup, idle_ms):
     node.create_subscription(UInt8MultiArray, "bench/oneway", on_message, QOS)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
-    while len(lat) < count and time.monotonic_ns() - tally["heard_ns"] < idle_ms * 1_000_000:
+    def waited_ms():
+        return (time.monotonic_ns() - tally["heard_ns"]) / 1_000_000
+
+    while len(lat) < count and waited_ms() < (idle_ms if lat else FIRST_MS):
         executor.spin_once(timeout_sec=0.01)
     out = {"role": "sub", "got": len(lat), "lat_ns": lat}
     out.update({k: tally[k] for k in ("bad", "max_seq", "first_ns", "last_ns")})

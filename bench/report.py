@@ -242,6 +242,8 @@ def main():
                       ("ser", "pub", "rmw", "rcl", "enc", "dec", "epub", "bnd")) + " |")
         md.append("")
 
+    md += suspend_section(cells, by, settings)
+
     if rtt_impls:
         md += ["## The echo ladder", "",
                "Each echo node adds one layer to the row above it, so the difference of the round trip "
@@ -267,6 +269,59 @@ def main():
         md.append(f"![{name}]({name})")
     (run / "report.md").write_text("\n".join(md) + "\n")
     print(run / "report.md")
+
+
+def suspend_section(cells, by, settings):
+    """#48: is a `suspend fn publish` slower? The runs of docs/design/decision-suspend-publish.md."""
+    out = []
+    micro = [c for c in cells if c["scenario"] == "micro"]
+    e2e = [c for c in cells if c["scenario"].startswith("suspend")]
+    if not micro and not e2e:
+        return out
+    out += ["## #48: the cost of a `suspend fn publish`", "",
+            "The runs of docs/design/decision-suspend-publish.md. They give the numbers its reading "
+            "rules need. They do not decide anything by themselves.", ""]
+    if micro:
+        out += ["### Micro: ns per publish through null ports, one pinned core", "",
+                "V0 `fn` all the way down, V1 both operations `suspend fn` resumed on the spot, V2 V0 "
+                "plus a pass-through port layer, V3 V0 plus one background task per message (only "
+                "`start` is timed; the tasks run between batches). Each run is batches of 10,000 "
+                "publishes of 16 B. Median and p99 are over a run's batches, then the median over runs "
+                "(range over runs).", "",
+                "| variant | median ns | p99 ns | max RSS MiB | vs V0 (median) |", "|---|---|---|---|---|"]
+        med = {}
+        for v in ("v0", "v1", "v2", "v3"):
+            runs = [c for c in micro if c["impl"] == v and c["result"]]
+            m, mt = summary([statistics.median(c["result"]["ns_per_publish"]) for c in runs])
+            _, pt = summary([pct(c["result"]["ns_per_publish"], 0.99) for c in runs])
+            _, rt = summary([c["maxrss_kb"] / 1024 for c in runs if c.get("maxrss_kb")])
+            med[v] = m
+            ratio = f"{100 * (m / med['v0'] - 1):+.0f} %" if m is not None and med.get("v0") else "n/a"
+            out.append(f"| {v.upper()} | {mt} | {pt} | {rt} | {ratio} |")
+        out.append("")
+    for scenario, title in (("suspend_1khz", "1 kHz"), ("suspend_flood", "back to back")):
+        cs = [c for c in e2e if c["scenario"] == scenario]
+        if not cs:
+            continue
+        expected = settings["count"] if scenario == "suspend_1khz" else settings["flood_count"]
+        out += [f"### End to end, Events talker and listener, {title}", "",
+                "V0 calls `publish`; V1 calls it through `Send`, one `suspend fn` resumed on the spot. "
+                "Latency is one way. CPU is the publisher's.", "",
+                "| size | variant | p50 us | p99 us | max us | lost | publisher CPU % | p50 vs V0 |",
+                "|---|---|---|---|---|---|---|---|"]
+        for size in sorted({c["size"] for c in cs}):
+            base = None
+            for impl, label in (("events", "V0"), ("events_v1", "V1")):
+                runs = by.get((scenario, impl, size), [])
+                st = [latency_stats(c["result"]["lat_ns"], expected) for c in runs if c["result"]]
+                m50, t50 = summary([x["p50"] for x in st])
+                cpu = summary([c["pub"]["cpu_pct"] for c in runs if c.get("pub")])[1]
+                base = m50 if impl == "events" else base
+                ratio = f"{100 * (m50 / base - 1):+.0f} %" if impl != "events" and m50 and base else ""
+                out.append(f"| {human(size)} | {label} | {t50} | {summary([x['p99'] for x in st])[1]} | "
+                           f"{summary([x['max'] for x in st])[1]} | {summary([x['lost'] for x in st])[1]} | {cpu} | {ratio} |")
+        out.append("")
+    return out
 
 
 def graphs(run, series, noisy, loads):
