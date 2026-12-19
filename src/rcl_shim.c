@@ -374,6 +374,7 @@ static void *wait_main(void *arg) {
     if (r == RCL_RET_OK) r = rcl_wait(&ctx->ws, -1);
     pthread_mutex_lock(&ctx->ws_lock);
     ctx->ws_in_wait = false;
+    ctx->ws_epoch++;
     pthread_cond_broadcast(&ctx->ws_cond);
     if (r != RCL_RET_OK && r != RCL_RET_TIMEOUT) {
       snprintf(ctx->ws_error, sizeof ctx->ws_error, "rcl_wait: %s",
@@ -451,7 +452,9 @@ static void ws_join(rclem_ctx *ctx, rclem_slot *s) {
   pthread_mutex_unlock(&ctx->ws_lock);
 }
 
-/* Runtime thread: leave the wait set and wait until the wait thread no longer uses the entity. */
+/* Runtime thread: leave the wait set and wait until the wait thread has left the rcl_wait whose
+ * snapshot may hold the entity. The epoch, not ws_in_wait: the wait thread may already be back in
+ * rcl_wait (without the entity, with nothing to wake it) when this thread gets ws_lock again. */
 static void ws_leave(rclem_ctx *ctx, rclem_slot *s) {
   pthread_mutex_lock(&ctx->ws_lock);
   for (rclem_slot **p = &ctx->ws_members; *p; p = &(*p)->ws_next) {
@@ -462,8 +465,9 @@ static void ws_leave(rclem_ctx *ctx, rclem_slot *s) {
   }
   s->ws_member = s->watched = false;
   if (ctx->ws_running && ctx->ws_in_wait) {
+    uint64_t epoch = ctx->ws_epoch;
     ignore(rcl_trigger_guard_condition(&ctx->ws_wake)); /* returns promptly */
-    while (ctx->ws_in_wait) pthread_cond_wait(&ctx->ws_cond, &ctx->ws_lock);
+    while (ctx->ws_epoch == epoch) pthread_cond_wait(&ctx->ws_cond, &ctx->ws_lock);
   }
   pthread_mutex_unlock(&ctx->ws_lock);
 }

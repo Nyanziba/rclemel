@@ -229,6 +229,7 @@ struct rclem_ctx {
   pthread_t ws_thread;
   bool ws_running;
   bool ws_in_wait; /* the wait thread is inside rcl_wait with a snapshot of members */
+  uint64_t ws_epoch; /* bumped each time the wait thread leaves rcl_wait */
   rcl_guard_condition_t ws_wake;
   rcl_wait_set_t ws;
   rclem_slot *ws_members; /* slots served by the wait thread */
