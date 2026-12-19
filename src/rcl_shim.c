@@ -14,6 +14,7 @@
 #include <sys/timerfd.h>
 #include <unistd.h>
 
+#include <rcl/event.h>
 #include <rcl/graph.h>
 #include <rcutils/error_handling.h>
 #include <rmw/rmw.h>
@@ -137,6 +138,9 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->burst = 0;
     s->yield = false;
     s->taken_at = 0;
+    s->parent = NULL;
+    s->event_kind = -1;
+    memset(s->events, 0, sizeof s->events);
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -385,7 +389,7 @@ static void *wait_main(void *arg) {
   pthread_mutex_lock(&ctx->ws_lock);
   while (!atomic_load(&ctx->shutdown)) {
     /* Snapshot the watched members (a slot is watched only while a task is parked on it). */
-    size_t n = 0, nsub = 0, nsrv = 0, ncli = 0, ntim = 0;
+    size_t n = 0, nsub = 0, nsrv = 0, ncli = 0, ntim = 0, nevt = 0;
     for (rclem_slot *s = ctx->ws_members; s; s = s->ws_next) {
       if (!s->watched) continue;
       if (n == cap) {
@@ -398,13 +402,14 @@ static void *wait_main(void *arg) {
         case RCLEM_SERVICE: nsrv++; break;
         case RCLEM_CLIENT: ncli++; break;
         case RCLEM_TIMER: ntim++; break;
+        case RCLEM_EVENT: nevt++; break;
         default: break;
       }
     }
     ctx->ws_in_wait = true;
     /* Build the wait set while still holding ws_lock: closers wait for ws_in_wait to clear before
      * finalizing a member, so every pointer added here stays valid through rcl_wait. */
-    rcl_ret_t r = rcl_wait_set_resize(&ctx->ws, nsub, 1, ntim, ncli, nsrv, 0);
+    rcl_ret_t r = rcl_wait_set_resize(&ctx->ws, nsub, 1, ntim, ncli, nsrv, nevt);
     if (r == RCL_RET_OK) r = rcl_wait_set_clear(&ctx->ws);
     if (r == RCL_RET_OK) r = rcl_wait_set_add_guard_condition(&ctx->ws, &ctx->ws_wake, NULL);
     for (size_t i = 0; i < n && r == RCL_RET_OK; i++) {
@@ -417,6 +422,7 @@ static void *wait_main(void *arg) {
         case RCLEM_SERVICE: r = rcl_wait_set_add_service(&ctx->ws, &s->rcl.service, NULL); break;
         case RCLEM_CLIENT: r = rcl_wait_set_add_client(&ctx->ws, &s->rcl.client, NULL); break;
         case RCLEM_TIMER: r = rcl_wait_set_add_timer(&ctx->ws, &s->rcl.timer, NULL); break;
+        case RCLEM_EVENT: r = rcl_wait_set_add_event(&ctx->ws, &s->rcl.event, NULL); break;
         default: break;
       }
     }
@@ -450,6 +456,8 @@ static void *wait_main(void *arg) {
           ready = ctx->ws.clients[k] == &s->rcl.client;
         for (size_t k = 0; k < ctx->ws.size_of_timers && !ready; k++)
           ready = ctx->ws.timers[k] == &s->rcl.timer;
+        for (size_t k = 0; k < ctx->ws.size_of_events && !ready; k++)
+          ready = ctx->ws.events[k] == &s->rcl.event;
         if (!ready) continue;
         s->watched = false;
         notify_ready(s);
@@ -791,6 +799,9 @@ static rcl_ret_t set_srv_cb(const void *e, rcl_event_callback_t cb, const void *
 static rcl_ret_t set_cli_cb(const void *e, rcl_event_callback_t cb, const void *u) {
   return rcl_client_set_on_new_response_callback(e, cb, u);
 }
+static rcl_ret_t set_evt_cb(const void *e, rcl_event_callback_t cb, const void *u) {
+  return rcl_event_set_callback(e, cb, u);
+}
 
 int64_t rclem_publisher_open(int64_t node_h, const char *topic, const char *type_name,
                              int32_t history, int32_t depth, int32_t reliability,
@@ -917,17 +928,88 @@ int64_t rclem_timer_open(int64_t node_h, int64_t period_ms) {
   return handle_of(s);
 }
 
+static bool offered_kind(int32_t kind) { return kind <= RCLEM_EV_OFFERED_INCOMPATIBLE; }
+
+static rcl_ret_t event_init(rclem_slot *s) {
+  rclem_slot *p = s->parent;
+  switch (s->event_kind) {
+    case RCLEM_EV_OFFERED_DEADLINE:
+      return rcl_publisher_event_init(&s->rcl.event, &p->rcl.publisher,
+                                      RCL_PUBLISHER_OFFERED_DEADLINE_MISSED);
+    case RCLEM_EV_LIVELINESS_LOST:
+      return rcl_publisher_event_init(&s->rcl.event, &p->rcl.publisher,
+                                      RCL_PUBLISHER_LIVELINESS_LOST);
+    case RCLEM_EV_OFFERED_INCOMPATIBLE:
+      return rcl_publisher_event_init(&s->rcl.event, &p->rcl.publisher,
+                                      RCL_PUBLISHER_OFFERED_INCOMPATIBLE_QOS);
+    case RCLEM_EV_REQUESTED_DEADLINE:
+      return rcl_subscription_event_init(&s->rcl.event, &p->rcl.subscription,
+                                         RCL_SUBSCRIPTION_REQUESTED_DEADLINE_MISSED);
+    case RCLEM_EV_LIVELINESS_CHANGED:
+      return rcl_subscription_event_init(&s->rcl.event, &p->rcl.subscription,
+                                         RCL_SUBSCRIPTION_LIVELINESS_CHANGED);
+    case RCLEM_EV_REQUESTED_INCOMPATIBLE:
+      return rcl_subscription_event_init(&s->rcl.event, &p->rcl.subscription,
+                                         RCL_SUBSCRIPTION_REQUESTED_INCOMPATIBLE_QOS);
+    default:
+      return rcl_subscription_event_init(&s->rcl.event, &p->rcl.subscription,
+                                         RCL_SUBSCRIPTION_MESSAGE_LOST);
+  }
+}
+
+/* A watcher of one QoS event kind on a publisher or subscription. It belongs to the parent's node,
+ * and closes with the parent (rclem_slot_close). */
+int64_t rclem_event_open(int64_t parent_h, int32_t kind) {
+  rclem_slot *p = lookup(parent_h);
+  if (kind < 0 || kind >= RCLEM_EV_KINDS) return fail_msg("unknown QoS event kind %d", kind), 0;
+  int want = offered_kind(kind) ? RCLEM_PUBLISHER : RCLEM_SUBSCRIPTION;
+  if (!p || atomic_load(&p->kind) != want)
+    return fail_msg("this QoS event is reported by a %s",
+                    offered_kind(kind) ? "publisher" : "subscription"),
+           0;
+  if (atomic_load(&p->ctx->shutdown)) return set_status(RCLEM_SHUTDOWN), 0;
+  if (lookup(p->events[kind]))
+    return fail_msg("this QoS event of the entity is already watched (one watcher per kind)"), 0;
+  rclem_slot *s = slot_alloc(p->ctx, RCLEM_EVENT);
+  if (!s) return fail_msg("out of slots"), 0;
+  s->node = p->node;
+  s->parent = p;
+  s->event_kind = kind;
+  s->rcl.event = rcl_get_zero_initialized_event();
+  rcl_ret_t r = event_init(s);
+  if (r != RCL_RET_OK) {
+    if (r == RCL_RET_UNSUPPORTED) {
+      rcutils_reset_error();
+      fail_msg("this RMW does not report QoS event kind %d", kind);
+    } else {
+      fail_rcl("rcl event init");
+    }
+    slot_free(s);
+    return 0;
+  }
+  if (attach_readiness(s, set_evt_cb, &s->rcl.event) != RCLEM_OK) {
+    ignore(rcl_event_fini(&s->rcl.event));
+    slot_free(s);
+    return 0;
+  }
+  p->events[kind] = handle_of(s);
+  return handle_of(s);
+}
+
 /* The release of an entity handler. */
 void rclem_slot_close(int64_t h) {
   rclem_slot *s = lookup(h);
   if (!s) return;
   rcl_node_t *node = s->node ? &s->node->rcl.node : NULL;
   int kind = atomic_load(&s->kind);
+  if (kind == RCLEM_PUBLISHER || kind == RCLEM_SUBSCRIPTION)
+    for (int k = 0; k < RCLEM_EV_KINDS; k++) rclem_slot_close(s->events[k]); /* stale: no-op */
   /* 1. No new wake-ups: clear the rmw callback. */
   if (s->readiness == RCLEM_BY_RMW) {
     if (kind == RCLEM_SUBSCRIPTION) ignore(set_sub_cb(&s->rcl.subscription, NULL, NULL));
     if (kind == RCLEM_SERVICE) ignore(set_srv_cb(&s->rcl.service, NULL, NULL));
     if (kind == RCLEM_CLIENT) ignore(set_cli_cb(&s->rcl.client, NULL, NULL));
+    if (kind == RCLEM_EVENT) ignore(set_evt_cb(&s->rcl.event, NULL, NULL));
   }
   if (s->readiness == RCLEM_BY_WAIT_SET) ws_leave(s->ctx, s);
   /* 2. Nobody can be waiting (the with that owned the entity has ended), but resolve defensively.
@@ -955,6 +1037,10 @@ void rclem_slot_close(int64_t h) {
       ignore(rcl_timer_fini(&s->rcl.timer));
       if (s->timer_fd >= 0) close(s->timer_fd);
       s->timer_fd = -1;
+      break;
+    case RCLEM_EVENT:
+      ignore(rcl_event_fini(&s->rcl.event));
+      s->parent->events[s->event_kind] = 0; /* the parent is live: it closes its events first */
       break;
     default: break;
   }
@@ -1290,6 +1376,88 @@ int32_t rclem_slot_matched(int64_t h) {
 int64_t rclem_slot_taken_at(int64_t h) {
   rclem_slot *s = lookup(h);
   return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_at : 0;
+}
+
+/* RCLEM_TAKEN with the status in event_fields, EMPTY when nothing changed since the last take. */
+int32_t rclem_slot_take_event(int64_t h) {
+  int32_t st;
+  rclem_slot *s = live_slot(h, RCLEM_EVENT, &st);
+  if (!s) return st;
+  union {
+    rmw_offered_deadline_missed_status_t offered_deadline;
+    rmw_requested_deadline_missed_status_t requested_deadline;
+    rmw_liveliness_lost_status_t lost;
+    rmw_liveliness_changed_status_t changed;
+    rmw_qos_incompatible_event_status_t incompatible;
+    rmw_message_lost_status_t message_lost;
+  } u;
+  memset(&u, 0, sizeof u);
+  rcl_ret_t r = rcl_take_event(&s->rcl.event, &u);
+  if (r == RCL_RET_EVENT_TAKE_FAILED) {
+    rcutils_reset_error();
+    return set_status(RCLEM_EMPTY);
+  }
+  if (r != RCL_RET_OK) return fail_rcl("rcl_take_event");
+  int64_t *f = s->event_fields;
+  bool changed;
+  switch (s->event_kind) {
+    case RCLEM_EV_OFFERED_DEADLINE:
+      f[0] = u.offered_deadline.total_count;
+      f[1] = u.offered_deadline.total_count_change;
+      changed = f[1] != 0;
+      break;
+    case RCLEM_EV_REQUESTED_DEADLINE:
+      f[0] = u.requested_deadline.total_count;
+      f[1] = u.requested_deadline.total_count_change;
+      changed = f[1] != 0;
+      break;
+    case RCLEM_EV_LIVELINESS_LOST:
+      f[0] = u.lost.total_count;
+      f[1] = u.lost.total_count_change;
+      changed = f[1] != 0;
+      break;
+    case RCLEM_EV_LIVELINESS_CHANGED:
+      f[0] = u.changed.alive_count;
+      f[1] = u.changed.not_alive_count;
+      f[2] = u.changed.alive_count_change;
+      f[3] = u.changed.not_alive_count_change;
+      changed = f[2] != 0 || f[3] != 0;
+      break;
+    case RCLEM_EV_OFFERED_INCOMPATIBLE:
+    case RCLEM_EV_REQUESTED_INCOMPATIBLE:
+      f[0] = u.incompatible.total_count;
+      f[1] = u.incompatible.total_count_change;
+      f[2] = u.incompatible.last_policy_kind;
+      changed = f[1] != 0;
+      break;
+    default:
+      f[0] = (int64_t)u.message_lost.total_count;
+      f[1] = (int64_t)u.message_lost.total_count_change;
+      changed = f[1] != 0;
+      break;
+  }
+  return set_status(changed ? RCLEM_TAKEN : RCLEM_EMPTY);
+}
+
+int32_t rclem_slot_event_kind(int64_t h) {
+  rclem_slot *s = lookup(h);
+  return s && atomic_load(&s->kind) == RCLEM_EVENT ? s->event_kind : -1;
+}
+
+/* Field `index` of the last TAKEN status (layout by kind in rcl.emel, qos_status). */
+int64_t rclem_slot_event_field(int64_t h, int32_t index) {
+  rclem_slot *s = lookup(h);
+  if (!s || atomic_load(&s->kind) != RCLEM_EVENT || index < 0 || index >= 5) return 0;
+  return s->event_fields[index];
+}
+
+int32_t rclem_slot_assert_liveliness(int64_t h) {
+  int32_t st;
+  rclem_slot *s = live_slot(h, RCLEM_PUBLISHER, &st);
+  if (!s) return st;
+  if (rcl_publisher_assert_liveliness(&s->rcl.publisher) != RCL_RET_OK)
+    return fail_rcl("rcl_publisher_assert_liveliness");
+  return RCLEM_OK;
 }
 
 /* ---- Parking (runtime thread) ---- */

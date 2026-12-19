@@ -20,8 +20,9 @@
  *
  * ==== The wake word (rclem_waiter) ====
  *
- * Every place a task can wait has one rclem_waiter: a slot (subscription, service, timer), each
- * pending client call, the server-availability wait of a client, and the context's shutdown wait.
+ * Every place a task can wait has one rclem_waiter: a slot (subscription, service, timer, QoS
+ * event), each pending client call, the server-availability wait of a client, and the context's
+ * shutdown wait.
  *
  *   task     _Atomic(em_task *): the parked task, or NULL. Whoever moves it from non-NULL to NULL
  *            (exchange or compare-exchange) completes it, exactly once. Nobody else touches it.
@@ -83,6 +84,14 @@
  *               re-arm the fd, so a parked task follows the new deadline. No thread.
  *               WaitSet: rcl timer in the wait set while watched. Data: rclem_slot_timer_fire calls
  *               rcl_timer_call_with_info on the runtime thread, never on another thread.
+ * qos event     A slot of its own per (publisher or subscription, event kind), holding one
+ *               rcl_event_t. Events: rcl_event_set_callback(on_rmw_event, handle). WaitSet: in the
+ *               wait set while watched (rcl_wait_set_add_event). Data: rclem_slot_take_event = one
+ *               rcl_take_event into the kind's rmw status struct, copied to event_fields (getter
+ *               rclem_slot_event_field). rcl_take_event resets the change counts and rmw keeps one
+ *               callback per entity and kind, so a second watcher of the same kind is refused
+ *               (events[] of the parent). A take whose change counts are all 0 is EMPTY, so the
+ *               take-then-wait loop cannot spin on an RMW that reports "taken" with nothing new.
  * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available.
  * shutdown wait the context's own waiter; completed by rclem_request_shutdown.
  *
@@ -98,7 +107,9 @@
  * candidate A. Close order: clear the rmw callback (setter with NULL), leave the wait set (and wait
  * until the wait thread is out of rcl_wait), complete any parked task with SHUTDOWN and set closed,
  * wait for cb_busy == 0, rcl_*_fini, bump the generation, free. Emela's with nesting guarantees entities close before their node, and
- * nodes before the context; context_close joins the threads, then rcl_shutdown, rcl_context_fini.
+ * nodes before the context. rcl needs each rcl_event_t finalized before its publisher or
+ * subscription, so closing one first closes its live event slots (events[]); node_close is then
+ * correct in any table order. context_close joins the threads, then rcl_shutdown, rcl_context_fini.
  * Entities opened by value (the Ros layer) may outlive their with when a run ends early: node_close
  * closes every entity still open in the node before rcl_node_fini. A park on a stale handle means
  * the entity was closed by another task before the park, and completes with SHUTDOWN, as a close
@@ -145,6 +156,7 @@ typedef enum rclem_status {
   RCLEM_CANCELLED = 3, /* only ever completes a cancelled task: the runtime discards it */
   RCLEM_EMPTY = 4,
   RCLEM_FIRED = 5,
+  RCLEM_TAKEN = 6, /* rclem_slot_take_event: a status is in event_fields */
 } rclem_status;
 
 typedef enum rclem_executor { RCLEM_EVENTS = 0, RCLEM_WAITSET = 1 } rclem_executor;
@@ -157,7 +169,21 @@ typedef enum rclem_kind {
   RCLEM_SERVICE,
   RCLEM_CLIENT,
   RCLEM_TIMER,
+  RCLEM_EVENT,
 } rclem_kind;
+
+/* The QoS events a slot can watch, mirrored by event_code in rcl.emel. The first three belong to a
+ * publisher, the others to a subscription. */
+typedef enum rclem_event_kind {
+  RCLEM_EV_OFFERED_DEADLINE = 0,
+  RCLEM_EV_LIVELINESS_LOST,
+  RCLEM_EV_OFFERED_INCOMPATIBLE,
+  RCLEM_EV_REQUESTED_DEADLINE,
+  RCLEM_EV_LIVELINESS_CHANGED,
+  RCLEM_EV_REQUESTED_INCOMPATIBLE,
+  RCLEM_EV_MESSAGE_LOST,
+  RCLEM_EV_KINDS
+} rclem_event_kind;
 
 /* What wakes a slot's waiter. */
 typedef enum rclem_readiness {
@@ -214,7 +240,7 @@ typedef struct rclem_slot {
   atomic_int closed; /* closing or context shut down: parks complete with SHUTDOWN */
   atomic_int cb_busy; /* rmw callbacks running now; never reset (a stale one may still count) */
 
-  rclem_waiter wake;        /* subscription, service, timer: the one waiter */
+  rclem_waiter wake;        /* subscription, service, timer, event: the one waiter */
   rclem_waiter server_wake; /* client: wait_for_service */
 
   /* Wait-set membership, under ctx->ws_lock. */
@@ -233,6 +259,7 @@ typedef struct rclem_slot {
     rcl_service_t service;
     rcl_client_t client;
     rcl_timer_t timer;
+    rcl_event_t event;
   } rcl;
   const rosidl_message_type_support_t *msg_types; /* publisher, subscription */
   rclem_srv_types srv_types;                      /* service, client */
@@ -241,6 +268,10 @@ typedef struct rclem_slot {
   uint32_t burst;                                 /* takes in a row, runtime thread only */
   int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
+  struct rclem_slot *parent;            /* event: its publisher or subscription */
+  int32_t event_kind;                   /* event: rclem_event_kind */
+  int64_t events[RCLEM_EV_KINDS];       /* publisher, subscription: each live event slot, 0 if none */
+  int64_t event_fields[5];              /* event: the last TAKEN status, runtime thread only */
 } rclem_slot;
 
 struct rclem_ctx {
@@ -301,6 +332,7 @@ int64_t rclem_client_open(int64_t node, const char *name, const char *type_name,
                           int64_t deadline_ms, int64_t lifespan_ms, int32_t liveliness,
                           int64_t lease_ms);
 int64_t rclem_timer_open(int64_t node, int64_t period_ms);
+int64_t rclem_event_open(int64_t parent, int32_t kind);
 void rclem_slot_close(int64_t slot);
 
 int32_t rclem_slot_publish(int64_t slot, const uint8_t *data, size_t len);
@@ -318,6 +350,10 @@ void rclem_slot_timer_reset(int64_t slot);
 bool rclem_slot_server_ready(int64_t slot);
 int32_t rclem_slot_matched(int64_t slot);
 int64_t rclem_slot_taken_at(int64_t slot);
+int32_t rclem_slot_take_event(int64_t slot);
+int32_t rclem_slot_event_kind(int64_t slot);
+int64_t rclem_slot_event_field(int64_t slot, int32_t index);
+int32_t rclem_slot_assert_liveliness(int64_t slot);
 void rclem_slot_park(int64_t slot, int64_t key, em_task *task);
 void rclem_slot_park_server(int64_t slot, em_task *task);
 
