@@ -1,0 +1,270 @@
+# The faults layer on TestRos: delays hold messages back without reordering them, one seed gives one
+# run, drops and duplicates come at the configured rates, and a client sees its responses late or
+# never.
+
+import Examples.AddTwoInts
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{Client, Node, Publisher, RclError, Service, Shutdown, Subscription}
+import Rcl.Layers
+import Rcl.Layers.{Delay, Faults, Layer, ServiceFault, TopicFault, UnknownField}
+import Rcl.Interface.{CdrError}
+import Rcl.Qos
+import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
+import Std.Dynamic.{DecodeError}
+import Std.Instant
+import Std.Instant.{Instant}
+import Std.Process.{StderrText, TestStderr}
+import Std.State.{State}
+import Std.Task.{Task}
+
+@test
+fn a_faults_config_parses_into_rules_by_bare_name() {
+  config = Layers.parse(
+    "{\"executor\": \"test\", \"layers\": [{\"faults\": {\"seed\": 3, \"topics\": {\"/scan\": {\"drop\": 0.5, \"delay_ms\": [1, 9]}}, \"services\": {\"add\": {\"no_response\": 1, \"delay_ms\": 20}}}}]}",
+  )
+  assert config.layers == [
+    Faults(
+      seed: 3,
+      topics: [("scan", TopicFault(drop: 0.5, duplicate: 0.0, delay_ms: Delay(min: 1, max: 9)))],
+      services: [("add", ServiceFault(no_response: 1.0, delay_ms: Delay(min: 20, max: 20)))],
+    ),
+  ]
+}
+
+@test
+fn a_misspelled_fault_fails_with_its_name() {
+  outcome = {
+    Layers.parse("{\"executor\": \"test\", \"layers\": [{\"faults\": {\"topics\": {\"scan\": {\"dorp\": 0.5}}}}]}")
+    "parsed"
+  } escape {
+    UnknownField(name:, of:) -> "unknown field #{name} of #{of}"
+  }
+  assert outcome == "unknown field dorp of scan"
+}
+
+@test
+fn a_probability_above_one_or_a_backwards_delay_is_rejected() {
+  bad = [
+    "{\"executor\": \"test\", \"layers\": [{\"faults\": {\"topics\": {\"scan\": {\"drop\": 1.5}}}}]}",
+    "{\"executor\": \"test\", \"layers\": [{\"faults\": {\"topics\": {\"scan\": {\"delay_ms\": [9, 1]}}}}]}",
+  ]
+  outcomes = List.map(bad, |text| {
+    Layers.parse(text)
+    "parsed"
+  } escape {
+    DecodeError(..) -> "rejected"
+  })
+  assert outcomes == ["rejected", "rejected"]
+}
+
+# Seed 7 draws these delays for the first eight messages of `seq` (computed apart from the layer).
+# Taken in order, message k arrives at the running maximum of the delays up to k, not at its own.
+@test
+fn random_delays_hold_later_messages_back_instead_of_reordering() {
+  raw = [42, 89, 16, 49, 96, 77, 32, 63]
+  assert List.any(List.range(1, 8), |k| at(raw, k) < at(raw, k - 1))
+  heard = simulated([delays(7, 0, 100)], || burst_then_take(8))
+  assert List.map(heard, |(m, _)| m) == ["1", "2", "3", "4", "5", "6", "7", "8"]
+  assert List.map(heard, |(_, ms)| ms) == [42, 89, 89, 89, 96, 96, 96, 96]
+}
+
+@test
+fn messages_that_arrive_while_others_are_held_keep_their_order() {
+  heard = simulated([delays(11, 0, 50)], || trickle_then_take(200))
+  assert List.map(heard, |(m, _)| m) == List.map(List.range(1, 201), Int.to_string)
+  assert is_sorted(List.map(heard, |(_, ms)| ms))
+  assert Option.or(List.last(heard) |> Option.map(|(_, ms)| ms), 0) > 200
+}
+
+@test
+fn one_seed_gives_one_run_and_another_seed_another() {
+  noisy = |seed| [Faults(seed:, topics: [("seq", TopicFault(drop: 0.3, duplicate: 0.2, delay_ms: Delay(min: 0, max: 50)))], services: [])]
+  first = simulated(noisy(7), || trickle_then_take_all(100))
+  again = simulated(noisy(7), || trickle_then_take_all(100))
+  other = simulated(noisy(8), || trickle_then_take_all(100))
+  assert first == again
+  assert first != other
+}
+
+@test
+fn drops_come_at_the_configured_rate() {
+  heard = simulated([rates(5, 0.3, 0.0)], || burst_then_take_all(1000))
+  n = List.length(heard)
+  assert n >= 600 && n <= 800
+  assert is_strictly_increasing(numbers(heard))
+}
+
+@test
+fn duplicates_come_at_the_configured_rate_next_to_their_original() {
+  heard = simulated([rates(5, 0.0, 0.2)], || burst_then_take_all(1000))
+  n = List.length(heard)
+  assert n >= 1100 && n <= 1300
+  xs = numbers(heard)
+  assert is_sorted(xs)
+  assert List.fold(List.range(1, 1001), True, |ok, k| ok && List.any(xs, |x| x == k))
+  assert List.all(List.range(2, List.length(xs)), |i| at(xs, i) != at(xs, i - 1) || at(xs, i) != at(xs, i - 2))
+}
+
+@test
+fn a_topic_without_a_rule_passes_untouched() {
+  injected = Faults(seed: 1, topics: [("other", TopicFault(drop: 1.0, duplicate: 0.0, delay_ms: Delay(min: 0, max: 0)))], services: [])
+  heard = simulated([injected], || burst_then_take_all(50))
+  assert numbers(heard) == List.range(1, 51)
+}
+
+@test
+fn a_delayed_response_arrives_late() {
+  injected = Faults(seed: 1, topics: [], services: [("/add_two_ints", ServiceFault(no_response: 0.0, delay_ms: Delay(min: 300, max: 300)))])
+  (sum, ms) = simulated_call(injected)
+  assert sum == Some(5)
+  assert ms >= 300 && ms < 400
+}
+
+@test
+fn a_lost_response_never_arrives() {
+  injected = Faults(seed: 1, topics: [], services: [("add_two_ints", ServiceFault(no_response: 1.0, delay_ms: Delay(min: 0, max: 0)))])
+  (sum, ms) = simulated_call(injected)
+  assert sum == None
+  assert ms >= 1000
+}
+
+fn delays(seed: Int, min: Int, max: Int) -> Layer {
+  Faults(seed:, topics: [("/seq", TopicFault(drop: 0.0, duplicate: 0.0, delay_ms: Delay(min:, max:)))], services: [])
+}
+
+fn rates(seed: Int, drop: Float, duplicate: Float) -> Layer {
+  Faults(seed:, topics: [("seq", TopicFault(drop:, duplicate:, delay_ms: Delay(min: 0, max: 0)))], services: [])
+}
+
+fn simulated(
+  layers: List[Layer],
+  body: fn() -> List[(String, Int)] fails Shutdown | RclError | CdrError uses { Rcl.Ros, Rcl.Port, Rcl.Wait, Clock, Async },
+) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
+  ((heard, _), _) = State.run(StderrText(text: ""), || with TestStderr { Layers.simulate(layers, body) })
+  heard
+}
+
+## Publishes messages "1" to "n" at once, then takes n with the blocking take, each with the virtual
+## time it arrived.
+fn burst_then_take(n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
+  with Node(name: "seq") {
+    with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(n)) {
+      with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(n)) {
+        List.each(List.range(1, n + 1), |k| out.publish(StringMsg(data: Int.to_string(k))))
+      }
+      take_n(sub, n)
+    }
+  }
+}
+
+## Publishes "1" to "n" one millisecond apart from another task while this one takes n.
+fn trickle_then_take(n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
+  clock <- Clock
+  with Node(name: "seq") {
+    with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(n)) {
+      with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(n)) {
+        with tasks = Task.Group {
+          tasks.start(|| List.each(List.range(1, n + 1), |k| {
+            out.publish(StringMsg(data: Int.to_string(k)))
+            clock.sleep(1)
+          }))
+          take_n(sub, n)
+        }
+      }
+    }
+  }
+}
+
+## As `trickle_then_take`, but takes until nothing arrives for 200 ms, when drops make the count
+## unknown.
+fn trickle_then_take_all(n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
+  clock <- Clock
+  with Node(name: "seq") {
+    with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(2 * n)) {
+      with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(2 * n)) {
+        with tasks = Task.Group {
+          tasks.start(|| List.each(List.range(1, n + 1), |k| {
+            out.publish(StringMsg(data: Int.to_string(k)))
+            clock.sleep(1)
+          }))
+          take_until_quiet(sub)
+        }
+      }
+    }
+  }
+}
+
+fn burst_then_take_all(n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
+  clock <- Clock
+  with Node(name: "seq") {
+    with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(2 * n)) {
+      with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(2 * n)) {
+        List.each(List.range(1, n + 1), |k| out.publish(StringMsg(data: Int.to_string(k))))
+      }
+      clock.sleep(10)
+      loop next(heard: []) {
+        sub.try_take() match {
+          Some(msg) -> next(List.append(heard, [(msg.data, 0)]))
+          None -> heard
+        }
+      }
+    }
+  }
+}
+
+fn take_n(sub: use Rcl.Subscribe[StringMsg], n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
+  clock <- Clock
+  loop next(heard: [], left: n) {
+    if left == 0 {
+      heard
+    } else {
+      msg = sub.take()
+      next(List.append(heard, [(msg.data, now_ms(clock.now()))]), left - 1)
+    }
+  }
+}
+
+fn take_until_quiet(sub: use Rcl.Subscribe[StringMsg]) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
+  clock <- Clock
+  loop next(heard: []) {
+    Task.timeout(200, || sub.take()) match {
+      Some(msg) -> next(List.append(heard, [(msg.data, now_ms(clock.now()))]))
+      None -> heard
+    }
+  }
+}
+
+fn now_ms(t: Instant) -> Int { Int64.to_int(Instant.to_unix_milliseconds(t)) }
+
+fn simulated_call(injected: Layer) -> (Option[Int64], Int) fails Shutdown | RclError | CdrError {
+  ((result, _), _) = State.run(StderrText(text: ""), || with TestStderr {
+    Layers.simulate([injected], || {
+      clock <- Clock
+      with Node(name: "server") {
+        with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+          with tasks = Task.Group {
+            tasks.start(|| AddTwoInts.serve_adds(add))
+            with Node(name: "client") {
+              with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+                sum = AddTwoInts.ask(client, 2, 3)
+                (sum, now_ms(clock.now()))
+              }
+            }
+          }
+        }
+      }
+    })
+  })
+  result
+}
+
+fn numbers(heard: List[(String, Int)]) -> List[Int] {
+  List.map(heard, |(m, _)| { Int.parse(m) } escape { _ -> 0 })
+}
+
+fn at(xs: List[Int], i: Int) -> Int { Option.or(List.get(xs, i), 0) }
+
+fn is_sorted(xs: List[Int]) -> Bool { List.all(List.range(1, List.length(xs)), |i| at(xs, i - 1) <= at(xs, i)) }
+
+fn is_strictly_increasing(xs: List[Int]) -> Bool { List.all(List.range(1, List.length(xs)), |i| at(xs, i - 1) < at(xs, i)) }
