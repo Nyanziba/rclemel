@@ -10,6 +10,7 @@ import Std.Clock.{Clock}
 import Std.Duration
 import Std.Instant
 import Std.State.{State}
+import Std.Task.{Task}
 
 const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")
 
@@ -229,4 +230,48 @@ fn the_node_closes_everything_it_opened_when_the_run_ends() {
     Ros.shutdown()
   })
   assert Sim.open_entities(world) == 0
+}
+
+@test
+fn once_returns_the_next_message_after_the_call() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      Ros.every(Duration.milliseconds(100), || POSE.publish(pose(now_ms() / 100)))
+      clock.sleep(250)
+      next = POSE.once()
+      note("once #{Float.round(next.x)} at #{now_ms()}")
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["once 3 at 300"]
+}
+
+@test
+fn once_under_a_timeout_gives_up_and_closes_its_subscription() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      got = Task.timeout(50, || POSE.once())
+      note("got #{Option.is_some(got)} at #{now_ms()}, subscribers #{POSE.subscribers()}")
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["got False at 50, subscribers 0"]
+}
+
+@test
+fn once_waits_inside_a_callback() {
+  go: Topic[Pose] = Ros.topic("/go")
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      Ros.every(Duration.milliseconds(100), || POSE.publish(pose(now_ms() / 100)))
+      go.on(|_| note("once #{Float.round(POSE.once().x)} at #{now_ms()}"))
+      clock.sleep(150)
+      go.publish(pose(0))
+      clock.sleep(200)
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["once 2 at 200"]
 }
