@@ -1,0 +1,53 @@
+# Rcl.Cdr's Reader reads fields in place; these pin what it accepts and what it rejects.
+
+import GeometryMsgs.{Twist, Vector3}
+import Rcl.Interface.{CdrError, Message}
+import StdMsgs.{Int32, StringMsg}
+import Std.Bytes.{Bytes}
+
+fn twist_or_reason(cdr: Bytes) -> String {
+  {
+    t: Twist = Message.decode(cdr)
+    "decoded #{t.linear.x}"
+  } escape {
+    CdrError(reason:) -> reason
+  }
+}
+
+@test
+fn negative_int32_round_trips() {
+  back: Int32 = Message.decode(Message.encode(Int32(data: -70000)))
+  assert back == Int32(data: -70000)
+}
+
+@test
+fn a_truncated_encoding_names_where_it_ends() {
+  t = Twist(linear: Vector3(x: 1.0, y: 2.0, z: 3.0), angular: Vector3(x: 4.0, y: 5.0, z: 6.0))
+  cdr = Message.encode(t)
+  assert twist_or_reason(Bytes.slice(cdr, 0, 4 + 44)) == "truncated at byte 40"
+}
+
+@test
+fn a_big_endian_header_is_rejected() {
+  cdr = Message.encode(
+    Twist(linear: Vector3(x: 1.0, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: 0.0)),
+  )
+  be = Bytes.from_list(List.append([0, 0, 0, 0], Bytes.to_list(Bytes.slice(cdr, 4, 52)))) match {
+    Some(b) -> b
+    None    -> panic("not bytes")
+  }
+  assert twist_or_reason(be) == "not a little-endian CDR encapsulation"
+  assert twist_or_reason(Bytes.slice(cdr, 0, 2)) == "not a little-endian CDR encapsulation"
+}
+
+@test
+fn a_string_past_the_end_is_truncated() {
+  cdr = Message.encode(StringMsg(data: "hello"))
+  outcome = {
+    m: StringMsg = Message.decode(Bytes.slice(cdr, 0, Bytes.size(cdr) - 1))
+    m.data
+  } escape {
+    CdrError(reason:) -> reason
+  }
+  assert outcome == "truncated at byte 4"
+}
