@@ -16,7 +16,5 @@ packages=(std_msgs geometry_msgs example_interfaces turtlesim_msgs rcl_interface
 
 status=0
 python3 -m rosidl_generator_emela --out "$here/src" "$@" "${packages[@]}" || status=$?
-if [ -f "$here/tools/rosidl_generator_emela/golden.py" ]; then
-  python3 -m rosidl_generator_emela.golden --out "$here/test/golden_test.emel" "$@" "${packages[@]}" || status=$?
-fi
+python3 -m rosidl_generator_emela.golden --out "$here/test/golden_test.emel" "$@" "${packages[@]}" || status=$?
 exit $status
