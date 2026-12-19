@@ -283,11 +283,14 @@ with Process, Rcl(executor: Events), Node(name: "watcher") {
 
 - `endpoints` counts every endpoint on the name, whatever its type and QoS. `matched` (and
   `Ros.publishers`) counts only the peers that one entity of this node is matched with.
-- An endpoint's `qos` is None when the middleware reports a policy that `Qos` cannot hold, such as
-  UNKNOWN.
-- `wait_for_graph_change()` may return for a change that came before the call. Query, check, then
-  wait, in a loop. Any number of tasks may wait at once: each wait opens a `GraphSpec` entity of its
-  own and closes it when the wait ends, also when the wait is cancelled.
+- An endpoint carries its history, reliability and durability, each None when the middleware
+  reports a policy that `Qos` cannot hold, such as UNKNOWN.
+- `wait_for_graph_change()` returns after a change that came after the node's last graph query, and
+  may return early. Query, check, then wait, in a loop, with no other wait between the query and
+  the graph wait. Any number of tasks may wait at once: each wait opens a `GraphSpec` entity of its
+  own and closes it when the wait ends, also when the wait is cancelled. In C a counter of graph
+  changes, read at each query, makes sure a change that another waiter consumed still wakes the
+  next wait (rcl_shim.h, graph).
 - The guard condition has no rmw callback, so a graph wait always goes through the wait set. Under
   `Events` the first one starts the wait thread.
 - TestRos answers from its world. Its nodes live in `/`, relative names are shown with a leading

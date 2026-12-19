@@ -295,7 +295,13 @@ pub fn endpoints(w: World, topic: String) -> TopicEndpoints {
       |> List.filter(|e| e.kind == kind && qualified(e.name) == qualified(topic))
       |> List.map(|e| {
         node = NodeName(name: Option.or(Map.get(w.nodes, e.node), ""), namespace: "/")
-        Endpoint(node:, type_name: e.type_name, qos: Some(e.qos))
+        Endpoint(
+          node:,
+          type_name: e.type_name,
+          history: Some(e.qos.history),
+          reliability: Some(e.qos.reliability),
+          durability: Some(e.qos.durability),
+        )
       })
   }
   TopicEndpoints(publishers: on(PublisherKind), subscriptions: on(SubscriptionKind))

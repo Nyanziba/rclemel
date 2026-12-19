@@ -490,9 +490,9 @@ pub fn endpoints(topic: String) -> TopicEndpoints fails Shutdown | RclError uses
   port.endpoints(node.id(), topic)
 }
 
-## Waits until the graph may have changed: a node, publisher, subscription, service or client came
-## or went. It may return for a change that happened before the call, so query, check, then wait,
-## in a loop. Any number of tasks may wait at once.
+## Waits until the graph has changed since this node's last graph query: a node, publisher,
+## subscription, service or client came or went. It may return early, so query, check, then wait, in
+## a loop, with no other wait in between. Any number of tasks may wait at once.
 pub fn wait_for_graph_change() -> () fails Shutdown | RclError uses { Port, Wait, NodeScope } {
   with watch = GraphWatch { watch.changed() }
 }

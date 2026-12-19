@@ -137,6 +137,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->burst = 0;
     s->yield = false;
     s->taken_at = 0;
+    s->graph_seen = 0;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -377,7 +378,8 @@ static void ws_fail_members(rclem_ctx *ctx) {
   }
 }
 
-/* The guard condition rcl triggers when the graph seen by the slot's node changes. */
+/* The guard condition rcl triggers when the graph changes. Each node has its own rcl wrapper, but
+ * rmw_dds_common keeps one condition per context, so the wait set holds only one of them. */
 static const rcl_guard_condition_t *graph_condition(rclem_slot *s) {
   return s->node ? rcl_node_get_graph_guard_condition(&s->node->rcl.node) : NULL;
 }
@@ -389,9 +391,12 @@ static void *wait_main(void *arg) {
   int64_t *handles = NULL;
   pthread_mutex_lock(&ctx->ws_lock);
   while (!atomic_load(&ctx->shutdown)) {
-    /* Snapshot the watched members (a slot is watched only while a task is parked on it). */
-    size_t n = 0, nsub = 0, nsrv = 0, ncli = 0, ntim = 0, ngraph = 0;
+    /* Snapshot the watched members (a slot is watched only while a task is parked on it), and one
+     * graph condition while any graph slot is open, watched or not, so every change is counted. */
+    size_t n = 0, nsub = 0, nsrv = 0, ncli = 0, ntim = 0;
+    const rcl_guard_condition_t *graph_gc = NULL;
     for (rclem_slot *s = ctx->ws_members; s; s = s->ws_next) {
+      if (atomic_load(&s->kind) == RCLEM_GRAPH && !graph_gc) graph_gc = graph_condition(s);
       if (!s->watched) continue;
       if (n == cap) {
         cap = cap ? cap * 2 : 16;
@@ -403,16 +408,16 @@ static void *wait_main(void *arg) {
         case RCLEM_SERVICE: nsrv++; break;
         case RCLEM_CLIENT: ncli++; break;
         case RCLEM_TIMER: ntim++; break;
-        case RCLEM_GRAPH: ngraph++; break;
         default: break;
       }
     }
     ctx->ws_in_wait = true;
     /* Build the wait set while still holding ws_lock: closers wait for ws_in_wait to clear before
      * finalizing a member, so every pointer added here stays valid through rcl_wait. */
-    rcl_ret_t r = rcl_wait_set_resize(&ctx->ws, nsub, 1 + ngraph, ntim, ncli, nsrv, 0);
+    rcl_ret_t r = rcl_wait_set_resize(&ctx->ws, nsub, graph_gc ? 2 : 1, ntim, ncli, nsrv, 0);
     if (r == RCL_RET_OK) r = rcl_wait_set_clear(&ctx->ws);
     if (r == RCL_RET_OK) r = rcl_wait_set_add_guard_condition(&ctx->ws, &ctx->ws_wake, NULL);
+    if (r == RCL_RET_OK && graph_gc) r = rcl_wait_set_add_guard_condition(&ctx->ws, graph_gc, NULL);
     for (size_t i = 0; i < n && r == RCL_RET_OK; i++) {
       rclem_slot *s = lookup(handles[i]);
       if (!s) continue;
@@ -423,15 +428,6 @@ static void *wait_main(void *arg) {
         case RCLEM_SERVICE: r = rcl_wait_set_add_service(&ctx->ws, &s->rcl.service, NULL); break;
         case RCLEM_CLIENT: r = rcl_wait_set_add_client(&ctx->ws, &s->rcl.client, NULL); break;
         case RCLEM_TIMER: r = rcl_wait_set_add_timer(&ctx->ws, &s->rcl.timer, NULL); break;
-        case RCLEM_GRAPH: {
-          const rcl_guard_condition_t *gc = graph_condition(s);
-          if (!gc) break;
-          bool added = false; /* several waiters on one node share its guard condition */
-          for (size_t k = 0; k < ctx->ws.size_of_guard_conditions && !added; k++)
-            added = ctx->ws.guard_conditions[k] == gc;
-          if (!added) r = rcl_wait_set_add_guard_condition(&ctx->ws, gc, NULL);
-          break;
-        }
         default: break;
       }
     }
@@ -465,12 +461,18 @@ static void *wait_main(void *arg) {
           ready = ctx->ws.clients[k] == &s->rcl.client;
         for (size_t k = 0; k < ctx->ws.size_of_timers && !ready; k++)
           ready = ctx->ws.timers[k] == &s->rcl.timer;
-        if (atomic_load(&s->kind) == RCLEM_GRAPH) {
-          const rcl_guard_condition_t *gc = graph_condition(s);
-          for (size_t k = 0; k < ctx->ws.size_of_guard_conditions && gc && !ready; k++)
-            ready = ctx->ws.guard_conditions[k] == gc;
-        }
-        if (!ready) continue;
+        if (!ready || atomic_load(&s->kind) == RCLEM_GRAPH) continue;
+        s->watched = false;
+        notify_ready(s);
+      }
+    }
+    bool graph_changed = false;
+    for (size_t k = 0; k < ctx->ws.size_of_guard_conditions && graph_gc && !graph_changed; k++)
+      graph_changed = ctx->ws.guard_conditions[k] == graph_gc;
+    if (graph_changed) {
+      atomic_fetch_add(&ctx->graph_changes, 1);
+      for (rclem_slot *s = ctx->ws_members; s; s = s->ws_next) {
+        if (atomic_load(&s->kind) != RCLEM_GRAPH) continue;
         s->watched = false;
         notify_ready(s);
       }
@@ -913,6 +915,7 @@ int64_t rclem_graph_open(int64_t node_h) {
   rclem_slot *s = entity_slot(node_h, RCLEM_GRAPH);
   if (!s) return 0;
   if (wait_thread_start(s->ctx) != RCLEM_OK) return slot_free(s), 0;
+  s->graph_seen = s->node->graph_seen;
   s->readiness = RCLEM_BY_WAIT_SET;
   ws_join(s->ctx, s);
   return handle_of(s);
@@ -1298,6 +1301,7 @@ int64_t rclem_slot_taken_at(int64_t h) {
 typedef struct rclem_text {
   char *p;
   size_t len, cap;
+  bool out_of_memory;
 } rclem_text;
 
 static void text_add(rclem_text *t, const char *fmt, ...) {
@@ -1310,7 +1314,10 @@ static void text_add(rclem_text *t, const char *fmt, ...) {
     size_t cap = t->cap ? t->cap : 256;
     while (cap < t->len + (size_t)n + 1) cap *= 2;
     char *p = realloc(t->p, cap);
-    if (!p) return;
+    if (!p) {
+      t->out_of_memory = true;
+      return;
+    }
     t->p = p;
     t->cap = cap;
   }
@@ -1322,9 +1329,10 @@ static void text_add(rclem_text *t, const char *fmt, ...) {
 
 /* The answer: the text with the status OK, or "" with the status of the failure. */
 static char *text_done(rclem_text *t, int32_t status) {
+  if (status == RCLEM_OK && t->out_of_memory) status = fail_msg("out of memory");
   if (status != RCLEM_OK || !t->p) {
     free(t->p);
-    if (status == RCLEM_OK) set_status(RCLEM_OK);
+    set_status(status);
     return strdup("");
   }
   set_status(RCLEM_OK);
@@ -1342,6 +1350,7 @@ static rcl_node_t *live_node(int64_t h, int32_t *status) {
     return NULL;
   }
   *status = RCLEM_OK;
+  s->graph_seen = atomic_load(&s->ctx->graph_changes); /* a wait opened next starts from here */
   return &s->rcl.node;
 }
 
@@ -1427,12 +1436,20 @@ static int32_t add_endpoints(rclem_text *t, rcl_node_t *node, const char *topic,
   return RCLEM_OK;
 }
 
+/* rcl's info-by-topic calls want a fully qualified name: resolve a relative one (and remappings)
+ * as rcl_publisher_init would. */
 char *rclem_node_endpoints(int64_t h, const char *topic) {
   int32_t st;
   rclem_text t = {0};
   rcl_node_t *node = live_node(h, &st);
-  if (node) st = add_endpoints(&t, node, topic, true);
-  if (st == RCLEM_OK) st = add_endpoints(&t, node, topic, false);
+  if (!node) return text_done(&t, st);
+  rcl_allocator_t alloc = rcl_get_default_allocator();
+  char *name = NULL;
+  if (rcl_node_resolve_name(node, topic, alloc, false, false, &name) != RCL_RET_OK)
+    return text_done(&t, fail_rcl("rcl_node_resolve_name"));
+  st = add_endpoints(&t, node, name, true);
+  if (st == RCLEM_OK) st = add_endpoints(&t, node, name, false);
+  alloc.deallocate(name, alloc.state);
   return text_done(&t, st);
 }
 
@@ -1517,6 +1534,14 @@ void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
     s->yield = false;
     em_after(0, task, yield_cb, NULL);
     return;
+  }
+  if (kind == RCLEM_GRAPH && !atomic_load(&s->closed)) {
+    uint64_t changes = atomic_load(&s->ctx->graph_changes);
+    if (changes != s->graph_seen) { /* changed since the node's last query, or the last wake */
+      s->graph_seen = changes;
+      em_complete_int(task, RCLEM_OK);
+      return;
+    }
   }
   rclem_arm_fn before = NULL, after = NULL;
   if (s->readiness == RCLEM_BY_TIMERFD) before = arm_timer;

@@ -84,11 +84,15 @@
  *               WaitSet: rcl timer in the wait set while watched. Data: rclem_slot_timer_fire calls
  *               rcl_timer_call_with_info on the runtime thread, never on another thread.
  * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available.
- * graph         The node's graph guard condition, which has no rmw callback: always the wait set
- *               (Events starts the wait thread on the first one). One slot per waiting task; the
- *               wait thread adds each node's guard condition once and wakes every slot on it. The
- *               condition stays triggered until an rcl_wait sees it, so a change that comes while
- *               nobody waits wakes the next wait at once.
+ * graph         The graph guard condition (one rmw condition per context, whatever the node) has
+ *               no rmw callback: always the wait set (Events starts the wait thread on the first
+ *               one). One slot per waiting task. While any graph slot is open, the wait thread keeps
+ *               the condition in the wait set, parked or not, and on each firing bumps
+ *               graph_changes and notifies every graph slot. A graph query records graph_changes on
+ *               its node; a slot starts from that value and its park completes at once if the
+ *               counter has moved, so a change after the query is never lost, even when another
+ *               waiter's rcl_wait consumed the trigger. With no graph slot open the trigger stays
+ *               set in rmw and the next wait sees it. Spurious wakes are allowed.
  * shutdown wait the context's own waiter; completed by rclem_request_shutdown.
  *
  * ==== Lifetimes ====
@@ -247,6 +251,9 @@ typedef struct rclem_slot {
   uint32_t burst;                                 /* takes in a row, runtime thread only */
   int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
+  /* Node: ctx->graph_changes at its last graph query. Graph slot: at its open, then at its last
+   * wake. Runtime thread only. */
+  uint64_t graph_seen;
 } rclem_slot;
 
 struct rclem_ctx {
@@ -258,6 +265,7 @@ struct rclem_ctx {
   bool started;
   atomic_int shutdown;
   rclem_waiter shutdown_wake;
+  _Atomic uint64_t graph_changes; /* times the wait thread saw the graph condition fire */
   rcl_clock_t steady_clock;
 
   /* The wait thread: started for WaitSet, or on the first RCL_RET_UNSUPPORTED under Events. */

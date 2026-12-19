@@ -2,8 +2,17 @@
 # the publishers and subscriptions on a topic. `Rcl.topics` and the other graph queries return these;
 # the real context reads them from rcl's graph API, TestRos from its simulated world.
 
-import Rcl.Qos
-import Rcl.Qos.{Qos}
+import Rcl.Qos.{
+  BestEffort,
+  Durability,
+  History,
+  KeepAll,
+  KeepLast,
+  Reliability,
+  Reliable,
+  TransientLocal,
+  Volatile,
+}
 
 ## A node: its name and its namespace, as `ros2 node list` shows them joined.
 pub type NodeName(name: String, namespace: String) derive Eq, Show
@@ -11,9 +20,17 @@ pub type NodeName(name: String, namespace: String) derive Eq, Show
 ## A topic or service name and every type it is used with (more than one when nodes disagree).
 pub type NameAndTypes(name: String, types: List[String]) derive Eq, Show
 
-## A publisher or a subscription of some node on a topic. `qos` is None when the middleware reported
-## a policy that `Qos` cannot hold (unknown, system default, best available).
-pub type Endpoint(node: NodeName, type_name: String, qos: Option[Qos]) derive Eq, Show
+## A publisher or a subscription of some node on a topic, with its QoS policies as discovery reports
+## them. A policy is None when the middleware reported one that `Qos` cannot hold (unknown, system
+## default, best available); remote history is unknown on some RMWs.
+pub type Endpoint(
+  node: NodeName,
+  type_name: String,
+  history: Option[History],
+  reliability: Option[Reliability],
+  durability: Option[Durability],
+)
+  derive Eq, Show
 
 ## Every publisher and subscription on one topic, in any node (`ros2 topic info -v`). Their counts are
 ## the list lengths.
@@ -41,8 +58,23 @@ pub fn node_names(text: String) -> List[NodeName] {
 pub fn topic_endpoints(text: String) -> TopicEndpoints {
   sided = rows(text) |> List.filter_map(|r| r match {
     [side, name, namespace, type_name, h, depth, rel, dur] -> {
-      qos = Qos.from_codes(int(h), int(depth), int(rel), int(dur))
-      Some((side, Endpoint(node: NodeName(name:, namespace:), type_name:, qos:)))
+      history = int(h) match {
+        0 -> Some(KeepLast(depth: int(depth)))
+        1 -> Some(KeepAll)
+        _ -> None
+      }
+      reliability = int(rel) match {
+        0 -> Some(Reliable)
+        1 -> Some(BestEffort)
+        _ -> None
+      }
+      durability = int(dur) match {
+        0 -> Some(Volatile)
+        1 -> Some(TransientLocal)
+        _ -> None
+      }
+      node = NodeName(name:, namespace:)
+      Some((side, Endpoint(node:, type_name:, history:, reliability:, durability:)))
     }
     _ -> None
   })

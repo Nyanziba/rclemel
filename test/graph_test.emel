@@ -7,6 +7,7 @@ import Rcl.{Client, Node, Publisher, Service, Subscription}
 import Rcl.Discovery
 import Rcl.Discovery.{Endpoint, NameAndTypes, NodeName, TopicEndpoints}
 import Rcl.Qos
+import Rcl.Qos.{Qos, Reliable, TransientLocal}
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import StdMsgs.{StringMsg}
 import TurtlesimMsgs.{Pose}
@@ -29,6 +30,16 @@ fn note(line: String) -> () uses { State[List[String]] } {
 }
 
 fn root(name: String) -> NodeName { NodeName(name:, namespace: "/") }
+
+fn endpoint(node: String, type_name: String, qos: Qos) -> Endpoint {
+  Endpoint(
+    node: root(node),
+    type_name:,
+    history: Some(qos.history),
+    reliability: Some(qos.reliability),
+    durability: Some(qos.durability),
+  )
+}
 
 @test
 fn the_queries_list_every_node_topic_service_and_endpoint() {
@@ -54,25 +65,25 @@ fn the_queries_list_every_node_topic_service_and_endpoint() {
   ]
   assert services == [NameAndTypes(name: "/add_two_ints", types: ["example_interfaces/srv/AddTwoInts"])]
   assert pose == TopicEndpoints(
-    publishers: [Endpoint(node: root("turtlesim"), type_name: "turtlesim_msgs/msg/Pose", qos: Some(Qos.sensor_data()))],
-    subscriptions: [Endpoint(node: root("emela_turtle"), type_name: "turtlesim_msgs/msg/Pose", qos: Some(POSE.qos))],
+    publishers: [endpoint("turtlesim", "turtlesim_msgs/msg/Pose", Qos.sensor_data())],
+    subscriptions: [endpoint("emela_turtle", "turtlesim_msgs/msg/Pose", POSE.qos)],
   )
 }
 
 @test
-fn the_endpoint_counts_include_peers_of_any_qos_unlike_publishers() {
+fn the_endpoint_counts_include_peers_of_another_type_unlike_publishers() {
   (_, notes) = State.run([], || {
     Ros.simulate("emela_turtle", || {
-      with Node(name: "turtlesim"), pose = Publisher[Pose](topic: POSE.name, qos: Qos.sensor_data()) {
+      with Node(name: "impostor"), wrong = Publisher[StringMsg](topic: POSE.name, qos: POSE.qos) {
         e = Ros.endpoints("turtle1/pose")
-        note("#{List.length(e.publishers)} publishers, #{List.length(e.subscriptions)} subscriptions")
+        note("#{List.length(e.publishers)} publishers in the graph, #{POSE.publishers()} matched")
       }
       e = Ros.endpoints(POSE.name)
-      note("#{List.length(e.publishers)} publishers after turtlesim left")
+      note("#{List.length(e.publishers)} publishers after the impostor left")
       Ros.shutdown()
     })
   })
-  assert notes == ["1 publishers, 0 subscriptions", "0 publishers after turtlesim left"]
+  assert notes == ["1 publishers in the graph, 0 matched", "0 publishers after the impostor left"]
 }
 
 @test
@@ -131,7 +142,15 @@ fn the_c_answers_parse_into_the_graph_types() {
   assert Discovery.node_names("talker\t/\nlistener\t/demo\n") == [root("talker"), NodeName(name: "listener", namespace: "/demo")]
   e = Discovery.topic_endpoints("P\ttalker\t/\tstd_msgs/msg/String\t0\t7\t1\t0\nS\tlistener\t/\tstd_msgs/msg/String\t-1\t0\t0\t1\n")
   assert e == TopicEndpoints(
-    publishers: [Endpoint(node: root("talker"), type_name: "std_msgs/msg/String", qos: Some(Qos.best_effort(Qos.keep_last(7))))],
-    subscriptions: [Endpoint(node: root("listener"), type_name: "std_msgs/msg/String", qos: None)],
+    publishers: [endpoint("talker", "std_msgs/msg/String", Qos.best_effort(Qos.keep_last(7)))],
+    subscriptions: [
+      Endpoint(
+        node: root("listener"),
+        type_name: "std_msgs/msg/String",
+        history: None,
+        reliability: Some(Reliable),
+        durability: Some(TransientLocal),
+      ),
+    ],
   )
 }

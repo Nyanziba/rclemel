@@ -26,7 +26,7 @@ for ex in events ws; do
   wait $w
   check "$ex: graph wait returns once a C++ node appears (exit $?)" "$(grep -q '^/add_two_ints_server$' "$OUT/wake_$ex.txt"; echo $?)"
   sleep 3
-  timeout 20 $M graph $arg /chatter /add_two_ints_server > "$OUT/emela_$ex.txt" 2>&1
+  timeout 20 $M graph $arg chatter /talker,/listener,/add_two_ints_server > "$OUT/emela_$ex.txt" 2>&1
   ros2 node list --no-daemon > "$OUT/cli_nodes.txt"
   ros2 topic list -t --no-daemon > "$OUT/cli_topics.txt"
   ros2 service list -t --no-daemon > "$OUT/cli_services.txt"
@@ -52,8 +52,8 @@ for key in ["nodes", "topics", "services"]:
 def qos(s):
     h = re.search(r"KeepLast\(depth: (\d+)\)", s)
     hist = f"KEEP_LAST ({h.group(1)})" if h else ("KEEP_ALL" if "KeepAll" in s else "UNKNOWN")
-    rel = "BEST_EFFORT" if "BestEffort" in s else "RELIABLE"
-    dur = "TRANSIENT_LOCAL" if "TransientLocal" in s else "VOLATILE"
+    rel = "BEST_EFFORT" if "BestEffort" in s else "RELIABLE" if "Reliable" in s else "UNKNOWN"
+    dur = "TRANSIENT_LOCAL" if "TransientLocal" in s else "VOLATILE" if "Volatile" in s else "UNKNOWN"
     return (hist, rel, dur)
 a = sorted((l.split()[0], l.split()[1], l.split()[2]) + qos(l) for l in sections["endpoints"])
 b = []
@@ -72,6 +72,14 @@ if not same: print("  emela:", a, "\n  ros2: ", b)
 sys.exit(0 if ok else 1)
 EOF
   kill -INT "${pids[@]}" 2>/dev/null; wait "${pids[@]}" 2>/dev/null; pids=()
+
+  timeout 20 $M graph_two $arg /gr13_two > "$OUT/two_$ex.txt" 2>&1 & w=$!
+  sleep 2
+  ros2 run demo_nodes_cpp talker --ros-args -r __node:=gr13_two > /dev/null 2>&1 & t=$!
+  wait $w; code=$?
+  kill -INT $t; wait $t 2>/dev/null
+  check "$ex: two nodes of one context both woke for a C++ node ($(tr '\n' ';' < "$OUT/two_$ex.txt")), exit $code" \
+    "$(grep -q '^a saw' "$OUT/two_$ex.txt" && grep -q '^b saw' "$OUT/two_$ex.txt" && [ $code = 0 ]; echo $?)"
 
   $M graph_watch $arg > "$OUT/watch_$ex.txt" 2>&1 & w=$!
   sleep 2

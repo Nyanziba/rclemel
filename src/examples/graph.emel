@@ -1,7 +1,9 @@
 # graph: the graph queries next to the ros2 CLI (tools/graph_check.sh compares them).
 #
-#   main graph <executor> <topic> <node>   waits until <node> is in the graph, then prints the nodes,
-#                                          topics, services and the endpoints of <topic>
+#   main graph <executor> <topic> <nodes>  waits until every node of the comma-separated <nodes> is
+#                                          in the graph, then prints the nodes, topics, services and
+#                                          the endpoints of <topic>
+#   main graph_two <executor> <node>       two nodes of one context each wait for <node> in a task
 #   main graph_watch <executor>            prints the node list each time the graph changes (Ros)
 
 import Rcl.{Executor, Node, Rcl}
@@ -9,12 +11,17 @@ import Rcl.Discovery.{Endpoint, NameAndTypes, NodeName}
 import Ros
 import Std.Console.{Console}
 import Std.Process.{Process}
+import Std.Clock.{Clock}
+import Std.State.{State}
+import Std.Task.{TaskGroup}
 
-pub fn main(executor: Executor, topic: String, node: String) {
+pub fn main(executor: Executor, topic: String, nodes: String) {
   with Process, Rcl(executor:), Node(name: "emela_graph") {
     console <- Console
+    wanted = String.split(nodes, ",")
     loop again() {
-      if List.any(Rcl.nodes(), |n| full_name(n) == node) { () } else {
+      present = Rcl.nodes() |> List.map(full_name)
+      if List.all(wanted, |w| List.any(present, |p| p == w)) { () } else {
         Rcl.wait_for_graph_change()
         again()
       }
@@ -29,6 +36,46 @@ pub fn main(executor: Executor, topic: String, node: String) {
     console.print_line("# endpoints #{topic}: #{List.length(e.publishers)} publishers, #{List.length(e.subscriptions)} subscriptions")
     List.each(e.publishers, |p| console.print_line("P #{endpoint(p)}"))
     List.each(e.subscriptions, |s| console.print_line("S #{endpoint(s)}"))
+  }
+}
+
+pub fn two(executor: Executor, node: String) {
+  with Process, Rcl(executor:) {
+    console <- Console
+    clock <- Clock
+    State.run(False, || {
+      a_saw <- State[Bool]
+      with Node(name: "emela_graph_a") {
+        with Task.Group {
+          tasks <- TaskGroup
+          tasks.start(|| {
+            until_present(node)
+            console.print_line("a saw #{node}")
+            a_saw.set(True)
+          })
+          with Node(name: "emela_graph_b") {
+            until_present(node)
+            console.print_line("b saw #{node}")
+            loop again() {
+              if a_saw.get() { () } else {
+                clock.sleep(10)
+                again()
+              }
+            }
+          }
+        }
+      }
+    })
+    ()
+  }
+}
+
+fn until_present(node: String) {
+  loop again() {
+    if List.any(Rcl.nodes(), |n| full_name(n) == node) { () } else {
+      Rcl.wait_for_graph_change()
+      again()
+    }
   }
 }
 
@@ -52,4 +99,6 @@ fn full_name(n: NodeName) -> String {
 
 fn listed(t: NameAndTypes) -> String { "#{t.name} [#{String.join(t.types, ", ")}]" }
 
-fn endpoint(e: Endpoint) -> String { "#{full_name(e.node)} #{e.type_name} #{e.qos}" }
+fn endpoint(e: Endpoint) -> String {
+  "#{full_name(e.node)} #{e.type_name} #{e.history} #{e.reliability} #{e.durability}"
+}

@@ -53,8 +53,9 @@ fn main() {
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
       Some("graph") -> Graph.main(executor_named(args.get(1)), Option.or(args.get(2), "/chatter"), Option.or(args.get(3), "/talker"))
       Some("graph_watch") -> Graph.watch(executor_named(args.get(1)))
+      Some("graph_two") -> Graph.two(executor_named(args.get(1)), Option.or(args.get(2), "/talker"))
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call}|graph|graph_watch [ws]",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call}|graph|graph_watch|graph_two [ws]",
       )
     }
   }
