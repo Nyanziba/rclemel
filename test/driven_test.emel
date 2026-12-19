@@ -1,0 +1,89 @@
+# C-driven mode with no ROS and no C driver: the exports of src/main.emel are plain fns, so the
+# tables the driver parses and the replies it publishes are checked here on every target.
+
+import Examples.EchoDriven.{UPPER}
+import Examples.Turtle
+import Examples.TurtleDriven.{CMD}
+import GeometryMsgs.{Twist, Vector3}
+import Main
+import Rcl.Driven
+import Rcl.Driven.{Topic}
+import Rcl.Interface.{Message}
+import StdMsgs.{StringMsg}
+import TurtlesimMsgs.{Pose}
+import Std.Bytes.{Bytes}
+
+fn pose(x: Float, y: Float, theta: Float) -> Pose {
+  Pose(x:, y:, theta:, linear_velocity: 0.0, angular_velocity: 0.0)
+}
+
+@test
+fn the_turtle_table() {
+  assert Main.driven_node("turtle")
+    == List.join(
+      [
+        "node emela_turtle",
+        "subscription /turtle1/pose turtlesim_msgs/msg/Pose 0 10 0 0 -",
+        "publisher /turtle1/cmd_vel geometry_msgs/msg/Twist 0 10 0 0",
+        "every 100 /turtle1/pose turtle_tick",
+      ],
+      "\n",
+    )
+}
+
+@test
+fn the_echo_table() {
+  assert Main.driven_node("echo")
+    == List.join(
+      [
+        "node emela_echo",
+        "subscription chatter std_msgs/msg/String 0 10 0 0 echo_upper",
+        "publisher chatter_upper std_msgs/msg/String 0 10 0 0",
+      ],
+      "\n",
+    )
+}
+
+@test
+fn an_unknown_node_has_no_table() {
+  assert Main.driven_node("nosuch") == ""
+}
+
+@test
+fn at_the_east_wall_a_tick_turns_toward_the_centre() {
+  turn = Twist(linear: Vector3(x: 0.8, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: 2.0))
+  assert Main.turtle_tick(pose(10.0, 5.5, 0.5).encode()) == Driven.reply([Driven.send(CMD, turn)])
+}
+
+@test
+fn a_tick_sends_what_steer_says() {
+  p = pose(3.0, 4.0, 1.0)
+  assert Main.turtle_tick(p.encode()) == Driven.reply([Driven.send(CMD, Turtle.steer(p))])
+}
+
+@test
+fn echo_replies_in_capitals_on_chatter_upper() {
+  reply = Main.echo_upper(StringMsg(data: "Hello World: 1").encode())
+  assert reply == Driven.reply([Driven.send(UPPER, StringMsg(data: "HELLO WORLD: 1"))])
+}
+
+@test
+fn a_sample_that_does_not_decode_becomes_an_error_record() {
+  reply = Main.turtle_tick(Bytes.hex("00010000"))
+  assert Bytes.slice(reply, 0, 1) == Bytes.encode_utf8("e")
+  assert Bytes.decode_utf8(Bytes.slice(reply, 5, Bytes.size(reply)))
+    == Some("cannot decode a sample of /turtle1/pose")
+}
+
+@test
+fn a_reply_record_is_tag_then_length_prefixed_topic_and_cdr() {
+  to: Topic[StringMsg] = Topic(name: "/a")
+  # 'p', 2, "/a", 10, then the CDR of "x": header 00 01 00 00, length 2, 'x', NUL
+  assert Driven.reply([Driven.send(to, StringMsg(data: "x"))])
+    == Bytes.hex("70020000002f610a00000000010000020000007800")
+}
+
+@test
+fn an_empty_reply_publishes_nothing() {
+  assert Driven.reply([]) == Bytes.empty()
+}
