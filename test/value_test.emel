@@ -220,7 +220,7 @@ fn missing_fields_are_zero_and_misfits_name_their_field() {
 
 @test
 fn render_is_the_layout_of_ros2_topic_echo() {
-  assert Value.render(mix()) == String.join([
+  assert Value.render(mix()) == List.join([
     "flag: true",
     "small: -5",
     "count: 65535",
@@ -250,7 +250,7 @@ fn render_is_the_layout_of_ros2_topic_echo() {
 }
 
 @test
-fn floats_and_odd_strings_print_as_pyyaml_writes_them() {
+fn floats_print_as_ros2_does_and_control_characters_are_escaped() {
   reals = [0.0, 1.0, -2.5, 123.25, 0.0001, 0.00001, 1.0e-9, -2.5e-7, 1.0e15, 1.0e16, 1.5e300]
   assert List.map(reals, |x| Value.render(Real(value: x))) == [
     "0.0", "1.0", "-2.5", "123.25", "0.0001", "1.0e-05", "1.0e-09", "-2.5e-07", "1000000000000000.0", "1.0e+16", "1.5e+300",
@@ -276,7 +276,7 @@ fn a_corrupt_length_is_a_cdr_error_not_a_huge_read() {
 
 @test
 fn a_type_with_an_undescribed_nested_type_is_refused() {
-  broken = String.join(String.split(TWIST_JSON, "\"geometry_msgs/msg/Vector3\",\"fields\""), "\"geometry_msgs/msg/Other\",\"fields\"")
+  broken = List.join(String.split(TWIST_JSON, "\"geometry_msgs/msg/Vector3\",\"fields\""), "\"geometry_msgs/msg/Other\",\"fields\"")
   got = { TypeDescription.parse("geometry_msgs/msg/Twist", broken).name } escape {
     TypeError(reason:) -> reason
   }

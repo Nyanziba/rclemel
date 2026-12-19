@@ -143,7 +143,7 @@ fn interface_files(type_name: String) -> List[String] {
     [pkg, kind, name] -> {
       parts = String.split(name, "_")
       List.range(0, List.length(parts))
-        |> List.map(|i| String.join(List.take(parts, List.length(parts) - i), "_"))
+        |> List.map(|i| List.join(List.take(parts, List.length(parts) - i), "_"))
         |> List.filter(|n| n != "")
         |> List.map(|n| "#{pkg}/#{kind}/#{n}.json")
     }

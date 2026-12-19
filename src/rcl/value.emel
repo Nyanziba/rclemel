@@ -134,9 +134,9 @@ pub fn to_dynamic(v: Value) -> Dynamic {
 ## list elements as `- ` lines, lists over 128 elements cut with `- '...'`.
 pub fn render(v: Value) -> String {
   v match {
-    Record(type_name: _, fields:) -> String.join(record_lines(fields, ""), "\n")
-    Items(value: _) -> String.join(list_lines(elements(v), ""), "\n")
-    Blob(value: _) -> String.join(list_lines(elements(v), ""), "\n")
+    Record(type_name: _, fields:) -> List.join(record_lines(fields, ""), "\n")
+    Items(value: _) -> List.join(list_lines(elements(v), ""), "\n")
+    Blob(value: _) -> List.join(list_lines(elements(v), ""), "\n")
     _ -> scalar(v)
   }
 }
@@ -417,7 +417,7 @@ fn steps(path: String) -> List[Step] {
 
 ## `[i]` without its `[`; an index that is not a number reaches nothing.
 fn index_step(s: String) -> Step {
-  digits = String.trim(String.join(String.split(s, "]"), ""))
+  digits = String.trim(List.join(String.split(s, "]"), ""))
   Index(i: Int.parse(digits) escape { _ -> -1 })
 }
 
@@ -466,7 +466,7 @@ fn list_lines(xs: List[Value], indent: String) -> List[String] {
       Record(type_name: _, fields: inner) -> {
         record_lines(inner, "#{indent}  ") match {
           [] -> ["#{indent}- {}"]
-          [first, ..rest] -> ["#{indent}- #{String.join(List.drop(String.split(first, "#{indent}  "), 1), "#{indent}  ")}", ..rest]
+          [first, ..rest] -> ["#{indent}- #{List.join(List.drop(String.split(first, "#{indent}  "), 1), "#{indent}  ")}", ..rest]
         }
       }
       _ -> ["#{indent}- #{scalar(x)}"]
@@ -495,11 +495,11 @@ fn real(x: Float) -> String {
   } else if String.contains(s, "nfinity") || String.contains(s, "inf") {
     if String.starts_with(s, "-") { "-.inf" } else { ".inf" }
   } else if x == 0.0 {
-    if String.starts_with(s, "-") { "-0.0" } else { "0.0" }
+    "0.0"
   } else {
-    (sign, body) = if String.starts_with(s, "-") { ("-", String.join(List.drop(String.split(s, "-"), 1), "-")) } else { ("", s) }
+    (sign, body) = if String.starts_with(s, "-") { ("-", List.join(List.drop(String.split(s, "-"), 1), "-")) } else { ("", s) }
     (mantissa, exp10) = String.split(String.to_ascii_lowercase(body), "e") match {
-      [m, e] -> (m, Int.parse(String.join(String.split(e, "+"), "")) escape { _ -> 0 })
+      [m, e] -> (m, Int.parse(List.join(String.split(e, "+"), "")) escape { _ -> 0 })
       _ -> (body, 0)
     }
     (whole, fraction) = String.split(mantissa, ".") match {
@@ -551,12 +551,13 @@ fn quoted(s: String) -> String {
   }
 }
 
-## Double-quoted, as YAML must write a string with a line break or another control character.
+## Double-quoted with escapes. PyYAML single-quotes a string whose only control characters are line
+## breaks, folding it over several lines; this keeps one message field on one line instead.
 fn escaped(s: String) -> String {
   named = [("\\", "\\\\"), ("\"", "\\\""), ("\n", "\\n"), ("\t", "\\t"), ("\r", "\\r")]
   others = List.filter(List.append(List.range(0, 32), [127]), |c| c != 9 && c != 10 && c != 13)
     |> List.map(|c| (Option.or(String.from_code_point(c), ""), "\\x#{Bytes.to_hex(Option.or(Bytes.from_list([c]), Bytes.empty()))}"))
-  body = List.fold(List.append(named, others), from: s, f: |acc, (from, to)| String.join(String.split(acc, from), to))
+  body = List.fold(List.append(named, others), from: s, f: |acc, (from, to)| List.join(String.split(acc, from), to))
   "\"#{body}\""
 }
 
@@ -569,7 +570,7 @@ fn single_quoted(s: String) -> String {
     && !List.any(["-", "?", ":", ",", "[", "]", "{", "}", "#", "&", "*", "!", "|", ">", "'", "\"", "%", "@", "`"], |c| String.starts_with(s, c))
     && !List.any(["true", "false", "null", "yes", "no", "on", "off", "~"], |w| String.to_ascii_lowercase(s) == w)
     && (Some(Float.parse(s)) escape { _ -> None }) == None
-  if plain { s } else { "'#{String.join(String.split(s, "'"), "''")}'" }
+  if plain { s } else { "'#{List.join(String.split(s, "'"), "''")}'" }
 }
 
 ## The uint64 whose bits are `bits`, which is negative as an Int64 above 2^63 - 1.

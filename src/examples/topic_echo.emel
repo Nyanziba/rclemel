@@ -19,14 +19,14 @@ import Std.Process.{Args, Process}
 ## Prints every message on `topic` as `desc.name` until shutdown, or only the part at `field`
 ## (`pose.position.x`), each followed by `---` like `ros2 topic echo`. The subscription is best
 ## effort, so it matches reliable and best-effort publishers alike.
-pub fn echo(topic: String, desc: TypeDescription, field: Option[String]) uses { Port, Wait, NodeScope, Console } {
+pub fn echo(topic: String, desc: TypeDescription, field: Option[String]) -> () fails Shutdown | RclError uses { Port, Wait, NodeScope, Console } {
   port <- Port
   waits <- Wait
   node <- NodeScope
   console <- Console
   slot = port.open(node.id(), SubscriptionSpec(topic:, type_name: desc.name, qos: Qos.best_effort(Qos.keep_last(10))))
-  loop next() {
-    go_on = {
+  failure = loop next() {
+    outcome = {
       cdr = loop again() {
         port.take(slot, True) match {
           Some(b) -> b
@@ -43,21 +43,26 @@ pub fn echo(topic: String, desc: TypeDescription, field: Option[String]) uses { 
       }
       console.print_line(shown |> Option.map(Value.render) |> Option.or("<no #{Option.or(field, "")} in this message>"))
       console.print_line("---")
-      True
+      Some(None)
     } escape {
-      Shutdown -> False
+      Shutdown -> None
       CdrError(reason:) -> {
         console.print_error_line("a message that is not a #{desc.name}: #{reason}")
-        True
+        Some(None)
       }
-      RclError(message:) -> {
-        console.print_error_line(message)
-        False
-      }
+      RclError(message:) -> Some(Some(message))
     }
-    if go_on { next() } else { () }
+    outcome match {
+      Some(None) -> next()
+      Some(Some(message)) -> Some(message)
+      None -> None
+    }
   }
   port.close(slot)
+  failure match {
+    Some(message) -> fail RclError(message:)
+    None -> ()
+  }
 }
 
 ## One line per field, nested types after the type that uses them, the hash first.
