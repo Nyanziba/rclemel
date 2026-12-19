@@ -51,6 +51,13 @@ static const rosidl_message_type_support_t *ts(const char *type, const char *lib
   return f();
 }
 
+/* Every 4093rd payload byte and the last one: catches a torn or overwritten sample. */
+static int payload_ok(const uint8_t *data, size_t n) {
+  for (size_t i = 0; i < n; i += 4093)
+    if (data[i] != (uint8_t)(i * 31)) return 0;
+  return data[n - 1] == (uint8_t)((n - 1) * 31);
+}
+
 static int cmp(const void *a, const void *b) {
   int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
   return (x > y) - (x < y);
@@ -158,7 +165,7 @@ int main(int argc, char **argv) {
       for (;;) {
         rmw_message_info_t info = rmw_get_zero_initialized_message_info();
         int64_t stamp;
-        uint8_t check;
+        int check;
         if (!strcmp(mode, "ser")) {
           rcl_serialized_message_t msg = rmw_get_zero_initialized_serialized_message();
           CHECK(rmw_serialized_message_init(&msg, 0, &a));
@@ -169,7 +176,7 @@ int main(int argc, char **argv) {
           memcpy(emela, msg.buffer, msg.buffer_length); KEEP(emela);
           rmw_serialized_message_fini(&msg);
           memcpy(&stamp, emela + 4, 8);
-          check = emela[4 + 8 + n - 1];
+          check = payload_ok(emela + 4 + 8, n);
           free(emela);
         } else if (!strcmp(mode, "typed")) {
           rcl_ret_t r = rcl_take(&sub, typed, &info, NULL);
@@ -178,7 +185,7 @@ int main(int argc, char **argv) {
           uint8_t *emela = malloc(size); /* C struct -> Bytes for Emela */
           memcpy(emela, typed, size); KEEP(emela);
           memcpy(&stamp, emela, 8);
-          check = emela[8 + n - 1];
+          check = payload_ok(emela + 8, n);
           free(emela);
         } else {
           void *l = NULL;
@@ -189,15 +196,15 @@ int main(int argc, char **argv) {
           if (!strcmp(mode, "loan")) {
             uint8_t *emela = malloc(size); /* loan -> one Bytes (needs em_bytes_new) */
             memcpy(emela, l, size); KEEP(emela);
-            check = emela[8 + n - 1];
+            check = payload_ok(emela + 8, n);
             free(emela);
           } else {
-            check = ((uint8_t *)l)[8 + n - 1];
+            check = payload_ok((uint8_t *)l + 8, n);
           }
           CHECK(rcl_return_loaned_message_from_subscription(&sub, l));
         }
         int64_t done = now_ns();
-        if (check != (uint8_t)((n - 1) * 31)) bad++;
+        if (!check) bad++;
         if (got < count) lat[got] = done - stamp;
         got++;
       }

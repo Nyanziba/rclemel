@@ -9,8 +9,9 @@ throwaway and live under `bench/zero-copy/` so the numbers can be rerun.
 
 - **前提の訂正。** publish の境目（Emela → C）ではコピーは起きていない。`Bytes` 引数はランタイムの
   バッファをそのまま `const uint8_t *` で渡しており、シムも `msg.buffer = data` で rmw に渡す。
-  コピーは Emela 側の `Bytes.concat`（2 回）、rmw/Fast DDS の中（2 回）、受信側の
-  `em_from_host_bytes`（1 回）と `Cdr.reader` の `Bytes.slice`（2 回）で起きている。
+  コピーは Emela 側の `Bytes.concat`（2 回）、rmw/Fast DDS の中（publish で 2 回、受信で 3 回）、
+  受信側の `em_from_host_bytes`（1 回）と `Cdr.reader` の `Bytes.slice`（2 回）で起きていて、
+  1 MiB のメッセージは端から端まで約 10 回コピーされる。
 - **loaned message は Lyrical + rmw_fastrtps_cpp 9.4.11 で動く。** 固定長の型
   （`geometry_msgs/msg/Accel`、`uint8[N]` の自作型）で `can_loan` が真になり、borrow → publish →
   take_loaned → return が通り、中身も一致した。ただし購読側は `disable_loaned_message = false`
@@ -21,16 +22,20 @@ throwaway and live under `bench/zero-copy/` so the numbers can be rerun.
   共有メモリ transport が送受信で 1 回ずつコピーする。
 - **data sharing を有効にすると本当にゼロコピーになる。** `RMW_FASTRTPS_USE_QOS_FROM_XML=1` の下で、
   loan 経路の publish は「Emela の `Bytes` → loan」の 1 回だけ、購読側は loan を直接読めば 0 回。
-  1 MiB の遅延の中央値は既定の約 11〜13 ms から、今の経路のままで 1.0〜1.9 ms、loan で
-  0.4〜0.9 ms、loan を直接読むと 0.3〜0.6 ms に落ちた（騒がしい共有機での参考値）。
+  1 MiB の遅延の中央値は既定の約 12 ms から、今の経路のままで 1.6〜1.8 ms、loan で
+  0.5〜0.8 ms、loan を直接読むと 0.55〜0.6 ms に落ちた（騒がしい共有機での参考値）。
+  `RMW_FASTRTPS_USE_QOS_FROM_XML=1` は data sharing 以外の既定（同期 publish など）も変えるため、
+  対照を 2 つ取った。data sharing だけを切ると既定と同じ数字に戻り、同期 publish のまま
+  data sharing を入れると改善が残った。効いているのは data sharing である。
   `RMW_FASTRTPS_USE_QOS_FROM_XML=1` の下でも `verify.sh` は全部通った。
-- **Emela 側の符号化が支配的になりうる。** `uint8` を 1 要素ずつ `Cdr` で書くと 64 KiB で 2〜4 ms
-  （1 MiB あたり 50〜60 ms）かかり、transport の全コピーより桁違いに大きい。バイト列のフィールドは `Bytes` のまま 1 回で
+- **Emela 側の符号化が支配的になりうる。** `uint8` を 1 要素ずつ `Bytes` にして組み立てると、1 MiB あたり
+  50〜115 ms かかる。transport の全コピーより桁違いに大きい。バイト列のフィールドは `Bytes` のまま 1 回で
   書く・読む API（`write_bytes`/`read_bytes`）が先に要る。
 - **Emela 0.29.1 のままでできる最小の経路：** loan を slot 表のハンドルにし、`Port` の同期操作の中で
   borrow → `Bytes` を書き込む → publish、take_loaned → 必要な範囲だけ `Bytes` にコピー → return を
-  終える。待ち（suspend）を挟まないので寿命の問題は生じない。コピーは publish 1 回、受信 2 回
-  （C の malloc とランタイムの取り込み）。
+  終える。待ち（suspend）を挟まないので寿命の問題は生じない。ただし今の `Message` トレイトの
+  ように `encode` が 1 つの `Bytes` を組み立てるなら、得はほぼない（受信で 1 回減るだけ）。
+  フィールドを loan の位置へ直接書く形にすると publish 1 回、受信 2 回まで減る。
 - **本当のゼロコピーには Emela 本体の拡張が要る。** (1) ホストが書き込める `Bytes` を確保する
   API（受信のコピー 1 回減）、(2) `Bytes.concat` を 1 回のコピーにする、(3) 外部メモリを
   `with` の範囲だけ読み書きできる「借用ビュー」型。提案は末尾。
@@ -41,14 +46,16 @@ throwaway and live under `bench/zero-copy/` so the numbers can be rerun.
 
 The path for one message of N payload bytes, with a codec that keeps a byte array as one `Bytes`
 field. Counts are payload-sized copies, measured with an `LD_PRELOAD` interposer on `memcpy`,
-`memmove` and their `_chk` variants (`bench/zero-copy/memcount.c`), not read from code.
+`memmove`, `mempcpy` and their `_chk` variants (`bench/zero-copy/memcount.c`), not read from code.
+They are lower bounds: copies inside glibc (`realloc` moving a block), and copies the compiler
+inlines, are not seen.
 
 Publish (`Publisher.publish` -> `Rcl.publish` -> `rclem_slot_publish`):
 
 | Step | Where | Copies |
 | --- | --- | --- |
-| Encode | `Cdr.finish` calls `Bytes.concat` (`src/rcl/cdr.emel:25`); the runtime's `em_bytes_concat` grows an `em_buf` and then copies it into the result | 2 |
-| Boundary | `rclem_slot_publish(v0, em_bytes_data(v1), em_bytes_len(v1))` in the generated `main.c`; a `Bytes` parameter is borrowed (`emela.h`), and the shim sets `msg.buffer = data` (`src/rcl_shim.c:955`) | 0 |
+| Encode | `Cdr.finish` calls `Bytes.concat` (`src/rcl/cdr.emel:26`); the runtime's `em_bytes_concat` grows an `em_buf` and then copies it into the result | 2 |
+| Boundary | `rclem_slot_publish(v0, em_bytes_data(v1), em_bytes_len(v1))` in the generated `main.c`; a `Bytes` parameter is borrowed (`emela.h`), and the shim sets `msg.buffer = data` (`src/rcl_shim.c:956`) | 0 |
 | rmw + Fast DDS | `rcl_publish_serialized_message`: copy into the writer's payload, then `SharedMemTransport::send` copies into the segment (backtrace in the probe) | 2 (1 with data sharing) |
 
 Take (`rclem_slot_take` -> `Rcl.take` -> `Message.decode`):
@@ -57,7 +64,7 @@ Take (`rclem_slot_take` -> `Rcl.take` -> `Message.decode`):
 | --- | --- | --- |
 | rmw + Fast DDS | transport -> reader history -> `rcl_take_serialized_message` buffer | 3 (2 with data sharing) |
 | Boundary | `em_from_host_bytes` does `em_str_from(data, len)` and `free(data)` (runtime, `emela.h`: "The runtime copies a returned one") | 1 |
-| Decode | `Cdr.reader` slices the body (`src/rcl/cdr.emel:65`), and each field read slices again (`take`, `cdr.emel:139`) | 2 |
+| Decode | `Cdr.reader` slices the body (`src/rcl/cdr.emel:65`), and each field read slices again (`take`, `cdr.emel:143`) | 2 |
 
 So a 1 MiB message is copied about 10 times end to end today (8 with data sharing), and the C
 boundary accounts for one of them, on the take side only.
@@ -105,7 +112,7 @@ Findings:
   C struct. A shim can memcpy an Emela CDR body into a loan without introspection, and back.
 - **Data sharing is off by default.** rmw_fastrtps_cpp 9.4.11 calls `data_sharing().off()` on
   every DataWriter and DataReader unless `RMW_FASTRTPS_USE_QOS_FROM_XML=1`
-  (`publisher.cpp:244-256`, `subscription.cpp:412-417`). Without data sharing a loan saves the
+  (`publisher.cpp:245-256`; `subscription.cpp:684-689` for the static type support rclemel uses, `412-417` for dynamic type support). Without data sharing a loan saves the
   rmw serialization step only; the shared-memory transport still copies on both sides. With the
   variable set, Fast DDS' default (data sharing AUTO) applies and the loan is real zero-copy.
   The ROS QoS (history, depth, reliability, durability) is still applied on top of the XML
@@ -114,90 +121,113 @@ Findings:
 
 ## Measurements
 
-Rerun with `bench/zero-copy/run.sh`. Two processes (publisher and subscriber), reliable, keep
-last 10, volatile, 200 messages at 100 Hz per run, 3 runs per cell, under
-`flock /tmp/rclemel-heavy.lock`. Latency is from a `CLOCK_MONOTONIC` stamp taken before the
-payload is written to the moment the subscriber has its copy (or, for `view`, has read the last
-byte in place). **Noisy:** the machine is a shared WSL2 laptop with about 20 other agents; treat
-the latencies as orders of magnitude and the copy counts as exact.
+Rerun with `~/bin/rclemel-exclusive bench/zero-copy/run.sh bench 200 3` and
+`bench/zero-copy/run.sh codec`; the raw output is `bench/zero-copy/results/`. Two processes
+(publisher and subscriber), reliable, keep last 10, volatile, 200 messages at 100 Hz per cell,
+3 repetitions, run alone through the machine's exclusive lock. Latency runs from a
+`CLOCK_MONOTONIC` stamp taken just before the mode writes its payload until the subscriber
+holds its copy (for `view`, until it has checked the payload in place). Every received payload is
+checked at every 4093rd byte and the last one; no run had a bad payload. **Noisy:** the machine is
+a shared WSL2 laptop (load 3 to 7 during the runs). Treat latencies as orders of magnitude.
 
 Modes, all in C (`bench/zero-copy/bench.c`):
 
-- `ser`: rclemel today. Publish a CDR buffer with `rcl_publish_serialized_message`; take with
-  `rcl_take_serialized_message`, then one copy for `em_from_host_bytes`.
+- `ser`: rclemel today, minus the encode. Publish a CDR buffer that already exists with
+  `rcl_publish_serialized_message` (the 2 `Bytes.concat` copies of the encode are not in the
+  latency); take with `rcl_take_serialized_message`, then one copy for `em_from_host_bytes`.
 - `typed`: `rcl_publish` and `rcl_take` of the C struct, with the copy from and to a `Bytes`.
 - `loan`: borrow, one memcpy from the "Emela `Bytes`" into the loan, publish loaned;
   take_loaned, one memcpy out, return the loan.
 - `view`: as `loan`, but the subscriber reads in place and copies nothing.
 
-Copies per message (payload-sized, exact; identical in all 3 runs except where a range is given):
+QoS configurations (`run.sh`, `profiles/`):
 
-| Size | Mode | publish copies, DS off | take copies, DS off | publish copies, DS on | take copies, DS on |
+- `default`: rmw's own QoS, which turns data sharing off.
+- `xml`: `RMW_FASTRTPS_USE_QOS_FROM_XML=1`, Fast DDS defaults (data sharing AUTO).
+- `xml-ds-off`: the XML path with data sharing off, synchronous publish and
+  `PREALLOCATED_WITH_REALLOC`, which are rmw's settings.
+- `xml-ds-sync`: data sharing on, with rmw's synchronous publish and
+  `PREALLOCATED_WITH_REALLOC`.
+
+The controls isolate data sharing. `xml-ds-off` reproduces `default` in every cell, both copies
+and latency. `xml-ds-sync` reproduces `xml`. So the gain comes from data sharing and not from
+the other defaults that `RMW_FASTRTPS_USE_QOS_FROM_XML=1` drops. `PREALLOCATED` history (not
+`_WITH_REALLOC`) together with data sharing made the publisher abort with Fast CDR's
+`NotEnoughMemoryException`. That run is kept in `results/bench-aborted.txt`.
+
+Payload-sized copies per message, publish / take. They are lower bounds (see above), and the take
+side is divided by the messages actually received:
+
+| Mode | 64 KiB, DS off | 64 KiB, DS on | 1 MiB and 4 MiB, DS off | 1 MiB and 4 MiB, DS on |
+| --- | --- | --- | --- | --- |
+| ser (today) | 2 / 4 | 1 / 3 | 2.2 to 2.6 / 4.0 to 4.05 | 1 / 3 |
+| typed | 3 / 3 | 2 / 2 | 3.2 to 3.5 / 3.0 to 3.02 | 2 / 2 |
+| loan | 2 / 2 | 1 / 1 | 2.2 to 2.3 / 2.0 to 2.03 | 1 / 1 |
+| view | 2 / 1 | 1 / 0 | 2.2 to 2.3 / 1.0 to 1.05 | 1 / 0 |
+
+"DS off" is `default` and `xml-ds-off`, which agree. "DS on" is `xml` and `xml-ds-sync`, which
+agree exactly. The take copies include the one the mode itself makes into a `Bytes`.
+
+One-way latency, p50 in microseconds, the lowest and highest of the 3 repetitions:
+
+| Size | Config | ser (today) | typed | loan | view |
 | --- | --- | --- | --- | --- | --- |
-| 64 KiB | ser (today) | 2 | 4 | 1 | 3 |
-| 64 KiB | typed | 3 | 3 | 2 | 2 |
-| 64 KiB | loan | 2 | 2 | 1 | 1 |
-| 64 KiB | view | 2 | 1 | 1 | 0 |
-| 1 MiB, 4 MiB | ser (today) | 2.2 to 2.6 | 4 | 1 | 3 |
-| 1 MiB, 4 MiB | typed | 3.3 to 3.8 | 3 | 2 | 2 |
-| 1 MiB, 4 MiB | loan | 2.2 to 2.6 | 2 | 1 | 1 |
-| 1 MiB, 4 MiB | view | 2.2 to 2.6 | 1 | 1 | 0 |
+| 64 KiB | default | 282 to 405 | 389 to 428 | 354 to 443 | 361 to 412 |
+| 64 KiB | xml | 237 to 362 | 304 to 378 | 261 to 374 | 242 to 380 |
+| 1 MiB | default | 12369 to 12530 | 12024 to 12078 | 11578 to 11818 | 11485 to 11677 |
+| 1 MiB | xml-ds-off | 12236 to 12394 | 11922 to 11985 | 11612 to 11736 | 11100 to 11536 |
+| 1 MiB | xml | 1795 to 1833 | 902 to 1022 | 514 to 763 | 553 to 624 |
+| 1 MiB | xml-ds-sync | 1635 to 1741 | 979 to 1096 | 682 to 814 | 563 to 612 |
+| 4 MiB | default | 14907 to 15983 | 12922 to 19048 | 11234 to 11561 | 10714 to 11117 |
+| 4 MiB | xml-ds-off | 14704 to 16676 | 12919 to 18319 | 11339 to 11777 | 10675 to 10920 |
+| 4 MiB | xml | 3294 to 3414 | 2267 to 2338 | 1347 to 1765 | 700 to 1234 |
+| 4 MiB | xml-ds-sync | 3323 to 3359 | 2116 to 2253 | 1510 to 1562 | 795 to 1114 |
 
-"DS off" is the rmw default; "DS on" is `RMW_FASTRTPS_USE_QOS_FROM_XML=1`. The take copies
-include the one the mode itself makes (the copy into a `Bytes`); `view` makes none.
-
-One-way latency, p50 in microseconds, the lowest and highest of the 3 runs (noisy):
-
-| Size | DS | ser (today) | typed | loan | view |
-| --- | --- | --- | --- | --- | --- |
-| 64 KiB | off | 237 to 432 | 265 to 441 | 221 to 435 | 200 to 422 |
-| 64 KiB | on | 239 to 433 | 188 to 460 | 195 to 415 | 187 to 382 |
-| 1 MiB | off | 12220 to 12852 | 11516 to 11880 | 11186 to 11642 | 11076 to 11538 |
-| 1 MiB | on | 996 to 1893 | 544 to 1176 | 424 to 852 | 306 to 645 |
-| 4 MiB | off | 14633 to 19460 | 13440 to 43077 | 11045 to 11569 | 10644 to 41406 |
-| 4 MiB | on | 3403 to 4057 | 1441 to 2456 | 850 to 1695 | 619 to 1152 |
-
-Every received payload was checked (`bad=0` in all runs). Without data sharing a few runs at
-1 MiB and 4 MiB lost up to 11 of 200 messages to keep-last-10 overwrites; with data sharing none
-were lost. Raw log: `bench/zero-copy/results-2026-12-20.log` (the same programs, driven by an earlier copy of `run.sh`), 3 repetitions; the first
-repetition ran alone, the coordinator then let ordinary builds share the machine, so repetitions
-2 and 3 are slower across the board.
+With data sharing off, 4 MiB runs lost 1 to 11 of 200 messages to keep-last-10 overwrites. The
+p50 is over the messages that arrived, which flatters those cells. With data sharing on, nothing
+was lost.
 
 ### Explaining the numbers
 
-- Copy counts are the interposer's byte totals divided by messages times payload size. Values
-  slightly above an integer at 1 MiB and 4 MiB without data sharing come from retransmitted
-  fragments.
-- Without data sharing, messages above about 64 KiB are fragmented by the shared-memory
-  transport and delivered with reliable-protocol round trips, which is why the 1 MiB latency is
-  around 10 ms whatever the mode; the copies are not what limits it there.
-- With data sharing the payload is not fragmented, and at 1 MiB and 4 MiB the latency follows the
-  copy count: at 4 MiB, `ser` (4 copies) is about 2.5 to 3 ms slower than `view` (1 copy), so
-  roughly 1 ms per extra 4 MiB copy on this machine. At 64 KiB a copy is a few microseconds and
-  the cross-process wake-up (about 0.2 ms) dominates, so all modes look the same.
-- The loan cuts the publish side to the one copy out of Emela and the take side to zero
-  (`view`) or one (`loan`).
-- `ser` with data sharing still costs 1 copy on publish and 3 on take. On the publish side that
-  equals the loan path with a copy from Emela, so a publish-side loan buys nothing unless Emela
-  can write the message straight into the loan.
+- With data sharing on, latency at 1 MiB and 4 MiB follows the copy count. At 4 MiB, `ser`
+  (4 copies) is 2.1 to 2.7 ms slower than `view` (1 copy), so about 0.7 to 0.9 ms per extra
+  4 MiB copy on this machine. At 64 KiB a copy takes a few microseconds, and the cross-process
+  wake-up (0.2 to 0.4 ms) dominates, so all modes look alike.
+- With data sharing off, the 1 MiB and 4 MiB latency is about 11 to 16 ms in every mode, so copies
+  are not what limits it. The transport sends the payload through `SharedMemTransport::send`
+  (backtrace from the interposer, `ZC15_BT`). The rest is a hypothesis, not measured: large
+  samples are fragmented and delivered with reliable-protocol round trips. The same hypothesis
+  covers the fractional publish copy counts, which would then be retransmitted fragments.
+- The loan cuts the publish side to the one copy out of Emela and the take side to zero (`view`)
+  or one (`loan`). `ser` with data sharing still costs 1 copy on publish and 3 on take. On the
+  publish side that equals the loan path with a copy from Emela, so a publish-side loan buys
+  nothing unless Emela can write the message straight into the loan.
 
 ### The Emela side
 
-`bench/zero-copy/codec/` builds the CDR bytes of a Blob message in Emela 0.29.1 and decodes the
-payload back, K times (native target, whole-process time minus the K = 0 run).
+`bench/zero-copy/codec/` runs K iterations on the native target. Time per iteration is the
+whole-process time minus the K = 0 run of the same size, over 3 repetitions. Each iteration is:
+
+- `bulk`: build the CDR bytes as `Bytes.concat([header, stamp, payload])` and take the payload
+  back with one `Bytes.slice`. This is what a codec with `write_bytes`/`read_bytes` would do.
+- `reader`: the same, but slicing the body first and then the field, as `Cdr.reader` does.
+- `perbyte`: build the parts list with one 1-byte `Bytes` per payload byte, as `write_u8` would
+  without its alignment bookkeeping, then `Bytes.concat` and one `Bytes.slice`. It also calls
+  `Bytes.to_list(payload)` on every iteration.
 
 | Run | Time per iteration | Payload copies per iteration |
 | --- | --- | --- |
-| `bulk`, 1 MiB (encode with `Bytes.concat`, decode with one `Bytes.slice`) | 0.08 to 0.13 ms | 3 (2 in `concat`, 1 in `slice`) |
-| `reader`, 1 MiB (decode as `Cdr.reader` does: body slice, then field slice) | 0.11 to 0.21 ms | 4 |
-| `bulk`, 4 MiB | 0.1 to 0.9 ms (the K = 0 baseline is 0.19 s, so this is mostly noise) | 3 |
-| `perbyte`, 64 KiB (encode only, one `write_u8` per byte, as `Cdr` offers today) | 2.1 to 3.7 ms | 2 |
-| `perbyte`, 256 KiB | about 13 to 18 ms | 2 |
+| `bulk`, 1 MiB | 0.14 to 0.20 ms | 3 (2 in `concat`, 1 in `slice`) |
+| `reader`, 1 MiB | 0.16 to 0.29 ms | 4 |
+| `bulk`, 4 MiB | not resolvable (the K = 0 run alone varies by 0.15 s) | 3 |
+| `perbyte`, 64 KiB | 3.2 to 7.2 ms | 2 counted |
+| `perbyte`, 256 KiB | 14 to 24 ms | 2 counted |
 
-A per-element encoder costs about 50 to 60 ms per MiB on encode alone, two orders of magnitude
-more than all the copies of the transport put together, and the cost is allocation (one `Bytes`
-and one list cell per byte), not copying. With one `Bytes` field the Emela side is a few tenths
-of a millisecond per MiB, the same order as the transport.
+So a per-element byte codec costs about 50 to 115 ms per MiB. That is 40 to 100 times the
+transport's copies with data sharing (about 0.2 ms per MiB per copy, from the 4 MiB row above).
+With one `Bytes` field, the Emela side costs about 0.15 to 0.3 ms per MiB, the same order as the
+transport. The 1-byte appends of `perbyte` are under the interposer's 1024-byte threshold, so
+where its time goes (allocation, list traversal, copying) is not measured.
 
 ## How an Emela value can relate to a loan
 
@@ -213,11 +243,18 @@ a loan never outlives one synchronous `Port` operation:
 - Take: `take_loaned(slot)` in C does `rcl_take_loaned_message`, copies the bytes Emela asked for
   into the returned `em_bytes`, and returns the loan before it returns.
 
-Costs per message: publish 1 copy (from the Emela `Bytes`), take 2 copies (C `malloc` plus the
-runtime import), against 4 and 6 today (3 and 5 with data sharing). The catch is the message
-trait: `encode` returns one `Bytes`, so building it already costs `Bytes.concat`. A loan path
-needs either a plain-message trait whose encoder writes fields at offsets, or an external that
-takes the fields as separate `Bytes` arguments.
+Costs per message, counted the same way on both sides (with data sharing on, and with a codec
+that keeps the payload as one `Bytes` field):
+
+| | today (serialized) | loan, `encode` still builds one `Bytes` | loan, fields written at offsets |
+| --- | --- | --- | --- |
+| publish | 2 (`concat`) + 1 (rmw) = 3 | 2 (`concat`) + 1 (into the loan) = 3 | 1 (into the loan) |
+| take | 2 (rmw) + 1 (import) + 2 (`Cdr.reader`) = 5 | 1 (C `malloc`) + 1 (import) + 2 (`Cdr.reader`) = 4 | 1 + 1 = 2, fields sliced in C |
+
+So a loan only pays when the message is not first assembled into one `Bytes`: that needs either
+a plain-message trait whose encoder writes fields at offsets through the external, or an external
+that takes the fields as separate `Bytes` arguments. With the trait as it is, the gain is one
+copy on the take side.
 
 This is worth building only together with data sharing and a `Bytes`-field codec, and only for
 plain types: images and point clouds in `sensor_msgs` have a `header` with a string and
@@ -261,8 +298,10 @@ only one that makes loans worth their API cost.
 
 1. Enable data sharing for rclemel users now? It needs no code: set
    `RMW_FASTRTPS_USE_QOS_FROM_XML=1` (in `run.sh`, or documented). It cuts copies on both sides
-   and large-message latency by an order of magnitude in these runs. The cost is leaving rmw's
-   own QoS defaults behind.
+   and large-message latency by an order of magnitude in these runs, and the controls show that
+   data sharing is the cause. The cost is that every other rmw default is left behind. A narrower
+   alternative is an XML profile like `profiles/xml-ds-sync.xml`, which keeps rmw's synchronous
+   mode and history policy and only turns data sharing on.
 2. Build the 0.29.1 loan path (handles inside synchronous `Port` calls) for plain types, or wait
    for the Emela changes? My recommendation is to wait: first add `write_bytes`/`read_bytes` to
    `Cdr` (phase 4 needs them anyway), then propose items 1 and 2 to Emela, and revisit loans when
@@ -276,4 +315,6 @@ only one that makes loans worth their API cost.
   two-process benchmark and the copy counter.
 - `bench/zero-copy/zc15_msgs/`: the throwaway fixed-size interface package.
 - `bench/zero-copy/codec/`: the Emela codec timing.
-- `bench/zero-copy/results-2026-12-20.log`: the raw output behind the tables.
+- `bench/zero-copy/profiles/`: the Fast DDS XML profiles of the two controls.
+- `bench/zero-copy/results/`: the raw output behind every table (probe, bench, codec, the aborted
+  run, and the `verify.sh` run with `RMW_FASTRTPS_USE_QOS_FROM_XML=1`).

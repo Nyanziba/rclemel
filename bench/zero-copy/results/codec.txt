@@ -1,0 +1,31 @@
+######## codec rep 1 load 3.40 3.46 2.95
+bulk 1048576 0 time=0.070s calls >= 1024 B, 0 B
+bulk 1048576 200 time=0.109s calls >= 1024 B, 629148000 B
+reader 1048576 200 time=0.128s calls >= 1024 B, 838864800 B
+bulk 4194304 0 time=0.336s calls >= 1024 B, 0 B
+bulk 4194304 50 time=0.345s calls >= 1024 B, 629146200 B
+perbyte 65536 0 time=0.005s calls >= 1024 B, 0 B
+perbyte 65536 10 time=0.077s calls >= 1024 B, 1310840 B
+perbyte 262144 0 time=0.021s calls >= 1024 B, 0 B
+perbyte 262144 5 time=0.140s calls >= 1024 B, 2621500 B
+######## codec rep 2 load 7.11 4.56 3.40
+bulk 1048576 0 time=0.063s calls >= 1024 B, 0 B
+bulk 1048576 200 time=0.096s calls >= 1024 B, 629148000 B
+reader 1048576 200 time=0.108s calls >= 1024 B, 838864800 B
+bulk 4194304 0 time=0.222s calls >= 1024 B, 0 B
+bulk 4194304 50 time=0.276s calls >= 1024 B, 629146200 B
+perbyte 65536 0 time=0.005s calls >= 1024 B, 0 B
+perbyte 65536 10 time=0.062s calls >= 1024 B, 1310840 B
+perbyte 262144 0 time=0.016s calls >= 1024 B, 0 B
+perbyte 262144 5 time=0.125s calls >= 1024 B, 2621500 B
+######## codec rep 3 load 6.31 5.38 3.90
+bulk 1048576 0 time=0.038s calls >= 1024 B, 0 B
+bulk 1048576 200 time=0.066s calls >= 1024 B, 629148000 B
+reader 1048576 200 time=0.069s calls >= 1024 B, 838864800 B
+bulk 4194304 0 time=0.191s calls >= 1024 B, 0 B
+bulk 4194304 50 time=0.207s calls >= 1024 B, 629146200 B
+perbyte 65536 0 time=0.003s calls >= 1024 B, 0 B
+perbyte 65536 10 time=0.035s calls >= 1024 B, 1310840 B
+perbyte 262144 0 time=0.009s calls >= 1024 B, 0 B
+perbyte 262144 5 time=0.081s calls >= 1024 B, 2621500 B
+RERUN_DONE

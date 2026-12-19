@@ -1,0 +1,36 @@
+=== geometry_msgs/msg/Accel
+type geometry_msgs/msg/Accel sizeof 48
+publisher disable_loaned_message default 0
+subscription disable_loaned_message default 1
+can_loan publisher 1 subscription 1
+cdr len 52 (sizeof+4 = 52) body==struct 1
+borrow -> 0 loan 0x564e2e38c110
+take_loaned -> 0 ptr 0x564e2e38c110
+loaned content == sent 1
+=== geometry_msgs/msg/PoseWithCovariance
+type geometry_msgs/msg/PoseWithCovariance sizeof 344
+publisher disable_loaned_message default 0
+subscription disable_loaned_message default 1
+can_loan publisher 1 subscription 1
+cdr len 348 (sizeof+4 = 348) body==struct 1
+borrow -> 0 loan 0x5aad89f77a50
+take_loaned -> 0 ptr 0x5aad89f77a50
+loaned content == sent 1
+=== zc15_msgs/msg/Blob64K
+type zc15_msgs/msg/Blob64K sizeof 65544
+publisher disable_loaned_message default 0
+subscription disable_loaned_message default 1
+can_loan publisher 1 subscription 1
+cdr len 65548 (sizeof+4 = 65548) body==struct 1
+borrow -> 0 loan 0x6056603185d0
+take_loaned -> 0 ptr 0x6056603185d0
+loaned content == sent 1
+=== geometry_msgs/msg/Accel with ROS_DISABLE_LOANED_MESSAGES=1
+type geometry_msgs/msg/Accel sizeof 48
+publisher disable_loaned_message default 1
+subscription disable_loaned_message default 1
+can_loan publisher 0 subscription 1
+cdr len 52 (sizeof+4 = 52) body==struct 1
+borrow -> 0 loan 0x56b12199f110
+take_loaned -> 0 ptr 0x56b12199f110
+loaned content == sent 1
