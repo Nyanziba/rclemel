@@ -14,8 +14,12 @@
 #   take_floor              malloc, fill and free of n bytes in C alone
 #   slice                   Bytes.slice(b, 4, n): what Cdr.reader does to every message
 #   park_after | park_now   one suspend and wake through the event loop, or completed in place
+#   reply                   Driven.reply of one n-byte message: what a C-driven handler returns
 
+import Bench.Stamped.{RawArray}
 import GeometryMsgs.{Twist, Vector3}
+import Rcl.Driven
+import Rcl.Driven.{Topic}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message}
 import Std.Bytes.{Bytes}
@@ -38,6 +42,7 @@ fn cases(name: Option[String], n: Int, iters: Int) -> String {
     Some("slice")      -> report("slice", n, iters, slice(n, iters))
     Some("park_after") -> report("park_after", 0, iters, park(iters, True))
     Some("park_now")   -> report("park_now", 0, iters, park(iters, False))
+    Some("reply")      -> report("reply", n, iters, reply(n, iters))
     _                  -> "{\"error\":\"unknown case\"}"
   }
 }
@@ -182,6 +187,20 @@ fn slice(n: Int, iters: Int) -> (Int64, Int64) {
   t0 = now()
   check = loop next(i: 0, acc: 0) {
     if i == iters { acc } else { next(i: i + 1, acc: acc + Bytes.size(Bytes.slice(b, 4, n))) }
+  }
+  (now() - t0, Int64.from_int(check))
+}
+
+fn reply(n: Int, iters: Int) -> (Int64, Int64) {
+  to: Topic[RawArray] = Topic(name: "bench/pong")
+  m = RawArray(cdr: host_bytes(n))
+  t0 = now()
+  check = loop next(i: 0, acc: 0) {
+    if i == iters {
+      acc
+    } else {
+      next(i: i + 1, acc: acc + Bytes.size(Driven.reply([Driven.send(to, m)])))
+    }
   }
   (now() - t0, Int64.from_int(check))
 }
