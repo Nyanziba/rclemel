@@ -1,0 +1,110 @@
+# Plugin mode with no ROS and no host: calling Plugin.compute with the `@entry` fn of src/main.emel
+# is what one call from the C++ host does, bytes in and bytes out.
+
+import Examples.FollowPath
+import Examples.FollowPath.{Header, Path, Point, Pose, PoseStamped, Quaternion, SPEED}
+import GeometryMsgs.{Twist, Vector3}
+import Main
+import Rcl.Interface.{Message}
+import Rcl.Plugin
+import Std.Bytes.{Bytes}
+
+fn header() -> Header { Header(sec: 12, nanosec: 345, frame_id: "map") }
+
+## A pose at (x, y) facing yaw = 0 (identity quaternion) or yaw = pi/2 (z = w = sqrt(1/2)).
+fn at(x: Float, y: Float, facing_left: Bool) -> PoseStamped {
+  q = if facing_left {
+    Quaternion(x: 0.0, y: 0.0, z: 0.7071067811865476, w: 0.7071067811865476)
+  } else {
+    Quaternion(x: 0.0, y: 0.0, z: 0.0, w: 1.0)
+  }
+  PoseStamped(header: header(), pose: Pose(position: Point(x:, y:, z: 0.0), orientation: q))
+}
+
+## n poses from (0, 0) toward (dx, dy) per step.
+fn line(n: Int, dx: Float, dy: Float) -> Path {
+  Path(
+    header: header(),
+    poses: List.map(List.range(0, n), |i| at(Float.from_int(i) * dx, Float.from_int(i) * dy, False)),
+  )
+}
+
+fn reply(pose: PoseStamped, path: Path) -> Bytes {
+  Plugin.compute(Main.plugin_compute, pose.encode(), path.encode())
+}
+
+fn tag(b: Bytes) -> String {
+  Bytes.decode_utf8(Bytes.slice(b, 0, 1)) match {
+    Some(t) -> t
+    None    -> "?"
+  }
+}
+
+fn answer(b: Bytes) -> Twist {
+  t: Twist = Message.decode(Bytes.slice(b, 1, Bytes.size(b))) escape {
+    _ -> Twist(linear: Vector3(x: -1.0, y: -1.0, z: -1.0), angular: Vector3(x: -1.0, y: -1.0, z: -1.0))
+  }
+  t
+}
+
+@test
+fn a_straight_path_ahead_drives_straight() {
+  t = answer(reply(at(0.0, 0.0, False), line(20, 0.1, 0.0)))
+  assert t.linear.x == SPEED
+  assert t.angular.z == 0.0
+}
+
+@test
+fn a_path_to_the_left_turns_left() {
+  t = answer(reply(at(0.0, 0.0, False), line(20, 0.1, 0.1)))
+  assert t.linear.x == SPEED
+  assert t.angular.z > 0.0
+}
+
+@test
+fn facing_left_a_path_along_x_turns_right() {
+  t = answer(reply(at(0.0, 0.0, True), line(20, 0.1, 0.0)))
+  assert t.angular.z < 0.0
+}
+
+@test
+fn a_path_behind_turns_in_place() {
+  t = answer(reply(at(0.0, 0.0, False), line(20, -0.1, 0.01)))
+  assert t.linear.x == 0.0
+  assert t.angular.z == 1.0
+}
+
+@test
+fn an_empty_path_stops() {
+  t = answer(reply(at(0.0, 0.0, False), line(0, 0.1, 0.0)))
+  assert t == Twist(linear: Vector3(x: 0.0, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: 0.0))
+}
+
+@test
+fn the_reply_is_tagged_o_with_the_twist() {
+  r = reply(at(0.0, 0.0, False), line(20, 0.1, 0.0))
+  assert tag(r) == "o"
+  assert answer(r) == FollowPath.follow(at(0.0, 0.0, False), line(20, 0.1, 0.0))
+}
+
+@test
+fn a_path_survives_its_codec() {
+  path = line(3, 0.5, -0.25)
+  decoded: Option[Path] = Some(Message.decode(path.encode())) escape {
+    _ -> None
+  }
+  assert decoded == Some(path)
+}
+
+@test
+fn no_inputs_ask_for_the_types() {
+  r = Plugin.compute(Main.plugin_compute, Bytes.empty(), Bytes.empty())
+  assert Bytes.decode_utf8(r)
+    == Some("tgeometry_msgs/msg/PoseStamped nav_msgs/msg/Path geometry_msgs/msg/Twist")
+}
+
+@test
+fn bytes_that_do_not_decode_are_an_e_reply() {
+  r = Plugin.compute(Main.plugin_compute, Bytes.encode_utf8("junk"), line(1, 0.1, 0.0).encode())
+  assert tag(r) == "e"
+}

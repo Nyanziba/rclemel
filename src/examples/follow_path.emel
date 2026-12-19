@@ -1,0 +1,146 @@
+# follow_path: a path follower for a C++ host that loads this program as a shared library
+# (docs/design/pluginlib-host.md). The host serializes the robot pose and the plan with rclcpp and
+# calls `rclemel_compute`; `follow` answers with the velocity command.
+#
+# The message types are written by hand in the shape rosidl_generator_emela will generate, and only
+# with the fields the follower reads or the CDR layout needs.
+
+import GeometryMsgs.{Twist, Vector3}
+import Rcl.Cdr
+import Rcl.Cdr.{Reader, Writer}
+import Rcl.Interface.{CdrError, Message, TypeName}
+
+## std_msgs/msg/Header
+pub type Header(sec: Int, nanosec: Int, frame_id: String) derive Eq, Show
+
+## geometry_msgs/msg/Point
+pub type Point(x: Float, y: Float, z: Float) derive Eq, Show
+
+## geometry_msgs/msg/Quaternion
+pub type Quaternion(x: Float, y: Float, z: Float, w: Float) derive Eq, Show
+
+## geometry_msgs/msg/Pose
+pub type Pose(position: Point, orientation: Quaternion) derive Eq, Show
+
+## geometry_msgs/msg/PoseStamped
+pub type PoseStamped(header: Header, pose: Pose) derive Eq, Show
+
+## nav_msgs/msg/Path
+pub type Path(header: Header, poses: List[PoseStamped]) derive Eq, Show
+
+## How far ahead on the path the follower aims, in metres.
+pub const LOOKAHEAD: Float = 0.6
+
+## The forward speed, in m/s.
+pub const SPEED: Float = 0.5
+
+## Pure pursuit: aim at the first pose of the path at least LOOKAHEAD away, on the arc through it.
+## A target behind the robot turns it in place; an empty path, or one already reached, stops it.
+pub fn follow(pose: PoseStamped, path: Path) -> Twist {
+  p = pose.pose.position
+  q = pose.pose.orientation
+  cos_yaw = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+  sin_yaw = 2.0 * (q.w * q.z + q.x * q.y)
+  far = List.find(path.poses, |s| squared(s.pose.position, p) >= LOOKAHEAD * LOOKAHEAD)
+  target: Option[PoseStamped] = far match {
+    Some(s) -> Some(s)
+    None    -> List.get(path.poses, List.length(path.poses) - 1)
+  }
+  target match {
+    None -> twist(0.0, 0.0)
+    Some(s) -> {
+      dx = s.pose.position.x - p.x
+      dy = s.pose.position.y - p.y
+      ahead = cos_yaw * dx + sin_yaw * dy
+      left = cos_yaw * dy - sin_yaw * dx
+      d2 = ahead * ahead + left * left
+      if d2 < 0.0025 {
+        twist(0.0, 0.0)
+      } else if ahead <= 0.0 {
+        twist(0.0, if left >= 0.0 { 1.0 } else { -1.0 })
+      } else {
+        twist(SPEED, clamp(SPEED * 2.0 * left / d2, 1.5))
+      }
+    }
+  }
+}
+
+fn squared(a: Point, b: Point) -> Float {
+  (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)
+}
+
+fn clamp(x: Float, limit: Float) -> Float {
+  if x > limit { limit } else if x < 0.0 - limit { 0.0 - limit } else { x }
+}
+
+fn twist(forward: Float, turn: Float) -> Twist {
+  Twist(linear: Vector3(x: forward, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: turn))
+}
+
+impl PoseStamped: Message {
+  fn type_name() { TypeName(name: "geometry_msgs/msg/PoseStamped") }
+
+  fn encode(self) { write_pose_stamped(Cdr.writer(), self).finish() }
+
+  fn decode(cdr) {
+    (s, _) = read_pose_stamped(Cdr.reader(cdr))
+    s
+  }
+}
+
+impl Path: Message {
+  fn type_name() { TypeName(name: "nav_msgs/msg/Path") }
+
+  fn encode(self) {
+    w = write_header(Cdr.writer(), self.header).write_i32(List.length(self.poses))
+    List.fold(self.poses, from: w, f: |acc, s| write_pose_stamped(acc, s)).finish()
+  }
+
+  fn decode(cdr) {
+    (header, r1) = read_header(Cdr.reader(cdr))
+    (n, r2) = r1.read_i32()
+    if n < 0 { fail CdrError(reason: "sequence length #{n}") }
+    (poses, _) = read_poses(r2, n, [])
+    Path(header:, poses: List.reverse(poses))
+  }
+}
+
+fn write_header(w: Writer, h: Header) -> Writer {
+  w.write_i32(h.sec).write_i32(h.nanosec).write_string(h.frame_id)
+}
+
+fn write_pose_stamped(w: Writer, s: PoseStamped) -> Writer {
+  p = s.pose.position
+  q = s.pose.orientation
+  write_header(w, s.header).write_f64(p.x).write_f64(p.y).write_f64(p.z).write_f64(q.x).write_f64(q.y).write_f64(q.z).write_f64(q.w)
+}
+
+fn read_header(r0: Reader) -> (Header, Reader) fails CdrError {
+  (sec, r1) = r0.read_i32()
+  (nanosec, r2) = r1.read_i32()
+  (frame_id, r3) = r2.read_string()
+  (Header(sec:, nanosec:, frame_id:), r3)
+}
+
+fn read_pose_stamped(r0: Reader) -> (PoseStamped, Reader) fails CdrError {
+  (header, r1) = read_header(r0)
+  (px, r2) = r1.read_f64()
+  (py, r3) = r2.read_f64()
+  (pz, r4) = r3.read_f64()
+  (qx, r5) = r4.read_f64()
+  (qy, r6) = r5.read_f64()
+  (qz, r7) = r6.read_f64()
+  (qw, r8) = r7.read_f64()
+  pose = Pose(position: Point(x: px, y: py, z: pz), orientation: Quaternion(x: qx, y: qy, z: qz, w: qw))
+  (PoseStamped(header:, pose:), r8)
+}
+
+## The next `n` poses, newest first in `acc`.
+fn read_poses(r: Reader, n: Int, acc: List[PoseStamped]) -> (List[PoseStamped], Reader) fails CdrError {
+  if n == 0 {
+    (acc, r)
+  } else {
+    (s, next) = read_pose_stamped(r)
+    read_poses(next, n - 1, [s, ..acc])
+  }
+}
