@@ -66,7 +66,12 @@ in `~/.emela/bin/emela`.
 
 - `./verify.sh` runs `emela check`, the tests on the js and native targets, the native build, gcc
   `-Wall -Wextra` on the shim and a smoke test over Fast DDS (`ROS_DOMAIN_ID`, 57 by default, SHM).
+  It exits 1 when a check fails.
 - `./stress.sh [rounds]` loads the wake protocol: cancels racing completions, SIGINT mid-stream, a
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
+- CI (`.github/workflows/ci.yml`) runs these scripts, and `driven_smoke.sh` where it exists, on
+  every pull request (drafts too) and on pushes to main, in the `ros:lyrical-ros-base` container on
+  `ROS_DOMAIN_ID` 42. A nightly run repeats `stress.sh` on a TSan build; run it by hand from the
+  Actions tab (workflow_dispatch).

@@ -1,0 +1,29 @@
+name: setup
+description: The C toolchain, Node.js and the ROS demo packages from apt; Emela at ~/.emela/bin/emela.
+runs:
+  using: composite
+  steps:
+    - name: apt packages
+      shell: bash
+      run: |
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          gcc libc6-dev curl ca-certificates zstd nodejs \
+          ros-lyrical-demo-nodes-cpp ros-lyrical-turtlesim
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.emela
+        key: emela-${{ env.EMELA_VERSION }}-${{ hashFiles('Pome.toml') }}
+    - name: Emela ${{ env.EMELA_VERSION }}
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        tgz=emela-v$EMELA_VERSION-x86_64-unknown-linux-gnu.tar.gz
+        curl -fsSLo "/tmp/$tgz" "https://github.com/emela-lang/emela/releases/download/v$EMELA_VERSION/$tgz"
+        echo "$EMELA_SHA256  /tmp/$tgz" | sha256sum -c -
+        mkdir -p ~/.emela/bin
+        tar xzf "/tmp/$tgz" -C ~/.emela/bin emela
+    - name: emela --version
+      shell: bash
+      run: ~/.emela/bin/emela --version

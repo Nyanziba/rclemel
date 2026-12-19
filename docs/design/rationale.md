@@ -267,11 +267,6 @@ does); codecs in Emela so generated types run under `emela test` on js.
   registered; it has not hung a run without TSan (PR #1).
 - Is a single consumer per subscription acceptable, or should `take` serialize concurrent takers?
 
-## Next implementation step
-
-Add a native integration target that runs `verify.sh`'s smoke pairs, `stress.sh` and `faults.sh`
-under `ROS_DOMAIN_ID` isolation in CI.
-
 ## Verification
 
 Ran on the WSL machine (ROS 2 Lyrical, emela 0.29.1+2ab6892) in `/tmp/arena-rclemela-c/`, script
