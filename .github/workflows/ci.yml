@@ -64,4 +64,12 @@ jobs:
       - name: TSan build
         run: EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build
       - name: stress.sh on the TSan build
-        run: ./stress.sh
+        env:
+          TSAN_OPTIONS: log_path=/tmp/tsan/report
+        run: mkdir -p /tmp/tsan && ./stress.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: tsan-reports
+          path: /tmp/tsan/
+          if-no-files-found: ignore
