@@ -240,10 +240,15 @@ fn main() {
 ### once() is wait_for_message
 
 `once` is rclcpp's `wait_for_message`. It opens a `Subscription[M]` of its own in a `with`, takes one
-message and leaves the `with`, which closes the subscription. So it returns the next message after
-the call, not the stored one that `latest` returns, and the subscription closes however the wait
-ends: a message, `Shutdown`, or `Task.timeout` interrupting it. It starts no task and needs no entry
-in `State[Graph]`, so it also works inside a callback. Its timeout is `Task.timeout`, as for `call`.
+message and leaves the `with`, which closes the subscription however the wait ends: a message,
+`Shutdown`, or `Task.timeout` interrupting it. It starts no task and needs no entry in
+`State[Graph]`, so it also works inside a callback. Its timeout is `Task.timeout`, as for `call`.
+
+It returns the first message that its new subscription receives, never the one that `latest` has
+stored. On a real graph the subscription must first be discovered, so messages published in that
+moment are missed, as with rclcpp. Under transient_local QoS it returns the oldest message a
+publisher keeps. For a stream of messages, use `on`: `once` in a loop misses the messages between
+calls.
 
 ### Liveness of peers
 

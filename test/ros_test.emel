@@ -238,13 +238,14 @@ fn once_returns_the_next_message_after_the_call() {
     Ros.simulate("emela_turtle", || {
       clock <- Clock
       Ros.every(Duration.milliseconds(100), || POSE.publish(pose(now_ms() / 100)))
-      clock.sleep(250)
+      note("latest #{Float.round(POSE.latest().x)}")
+      clock.sleep(150)
       next = POSE.once()
-      note("once #{Float.round(next.x)} at #{now_ms()}")
+      note("once #{Float.round(next.x)} at #{now_ms()}, latest #{Float.round(POSE.latest().x)}")
       Ros.shutdown()
     })
   })
-  assert notes == ["once 3 at 300"]
+  assert notes == ["latest 1", "once 3 at 300, latest 3"]
 }
 
 @test
