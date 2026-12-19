@@ -1,7 +1,8 @@
 # The in-memory ROS graph behind `TestRos`: pure functions over a `World` value.
 #
 # TestRos (in `Rcl`) keeps a World in `State[World]` and time in `Clock`; this module only says what
-# each operation does to the World. Topics route a publication to every subscription with the same
+# each operation does to the World. Names are resolved before they get here (TestRos, `Rcl.Names`),
+# so entities hold fully qualified names. Topics route a publication to every subscription with the same
 # name and type, keeping at most `depth` samples (KEEP_LAST drops the oldest, as DDS does). Services
 # route a request to the server with the same name, and the response back to the calling client by
 # sequence number. Timers are due on virtual time. Nothing here suspends or has effects, so the
@@ -11,6 +12,8 @@ import Std.Bytes.{Bytes}
 import Std.Map.{Map}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message}
+import Rcl.Names
+import Rcl.Names.{InvalidName, NodeName, Rule}
 
 ## Virtual milliseconds a waiter sleeps before it looks at the World again, when nothing it waits
 ## for has a due time. Delivery inside a test therefore takes at most this long in virtual time.
@@ -47,7 +50,8 @@ pub type Sent(topic: String, type_name: String, cdr: Bytes, at_ms: Int64) derive
 pub opaque type World(
   next_id: Int,
   next_seq: Int64,
-  nodes: Map[Int, String],
+  nodes: Map[Int, NodeName],
+  rules: List[Rule],
   entities: Map[Int, Entity],
   inbox: Map[Int, List[Sample]],
   sent: List[Sent],
@@ -59,6 +63,7 @@ pub fn empty() -> World {
     next_id: 1,
     next_seq: 1,
     nodes: Map.empty(),
+    rules: [],
     entities: Map.empty(),
     inbox: Map.empty(),
     sent: [],
@@ -66,9 +71,26 @@ pub fn empty() -> World {
   )
 }
 
-pub fn add_node(w: World, name: String) -> (World, Int) {
+## The world in which nodes are renamed, moved and remapped by `rules`, as if given at launch.
+pub fn with_rules(w: World, rules: List[Rule]) -> World {
+  World(rules:, ..w)
+}
+
+## Opens the node `name` in `namespace`, renamed and moved by the world's rules.
+pub fn add_node(w: World, name: String, namespace: String) -> (World, Int) fails InvalidName {
+  node = Names.node_name(w.rules, name, namespace)
   id = w.next_id
-  (World(next_id: id + 1, nodes: Map.insert(w.nodes, id, name), ..w), id)
+  (World(next_id: id + 1, nodes: Map.insert(w.nodes, id, node), ..w), id)
+}
+
+## The name and namespace of node `id`.
+pub fn node_name(w: World, id: Int) -> NodeName {
+  Option.or(Map.get(w.nodes, id), NodeName(name: "", namespace: "/"))
+}
+
+## The fully qualified name that the topic or service `name` of node `id` resolves to.
+pub fn resolve(w: World, id: Int, name: String) -> String fails InvalidName {
+  Names.resolve(w.rules, name, node_name(w, id))
 }
 
 ## Removes the node and the entities still open in it, as C does.
@@ -259,7 +281,7 @@ pub fn is_shut_down(w: World) -> Bool {
   w.shutdown
 }
 
-## The CDR of every publication on `topic`, oldest first.
+## The CDR of every publication on `topic` (fully qualified, such as `/chatter`), oldest first.
 pub fn sent_on(w: World, topic: String) -> List[Bytes] {
   w.sent |> List.filter(|s| s.topic == topic) |> List.map(|s| s.cdr) |> List.reverse
 }

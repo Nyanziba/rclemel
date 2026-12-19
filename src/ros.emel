@@ -141,7 +141,7 @@ fn serve[E, R](
   # The node's release closes every entity still open in it (rclem_node_close, Sim.remove_node), after
   # the task group has stopped, however the run ends. Shutdown before the node is open ends the run
   # like shutdown at any other time.
-  with Node(name:) {
+  with Node(name:, namespace: "/") {
     State.run(empty(), || {
       ros <- Rcl.Ros
       with Task.Group {

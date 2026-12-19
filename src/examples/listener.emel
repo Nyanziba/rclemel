@@ -13,7 +13,7 @@ pub fn listen(chatter: use Subscribe[StringMsg]) {
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "listener") {
+  with Process, Rcl(executor: Events), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       listen(chatter)
     }

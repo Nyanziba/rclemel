@@ -32,7 +32,7 @@ const WAITS_PER_ROUND: Int = 200
 const WORK: Int = 20000
 
 pub fn flood(executor: Executor) {
-  with Process, Rcl(executor:), Node(name: "stress_pub") {
+  with Process, Rcl(executor:), Node(name: "stress_pub", namespace: "/") {
     console <- Console
     with out = Publisher[StringMsg](topic: "stress", qos: Qos.keep_last(10)) {
       sent = loop next(n: 0) {
@@ -50,7 +50,7 @@ pub fn flood(executor: Executor) {
 }
 
 pub fn churn(executor: Executor, subscribers: Int) {
-  with Process, Rcl(executor:), Node(name: "stress_sub") {
+  with Process, Rcl(executor:), Node(name: "stress_sub", namespace: "/") {
     console <- Console
     with tick = Timer(period: Duration.milliseconds(10)) {
       (counts, (ticks, late_us)) = Task.both(
@@ -100,7 +100,7 @@ fn round(sub: use Subscribe[StringMsg]) {
 }
 
 pub fn drain(executor: Executor) {
-  with Process, Rcl(executor:), Node(name: "stress_drain") {
+  with Process, Rcl(executor:), Node(name: "stress_drain", namespace: "/") {
     console <- Console
     with sub = Subscription[StringMsg](topic: "stress", qos: Qos.keep_last(1000)), tick = Timer(
       period: Duration.milliseconds(10),
@@ -147,7 +147,7 @@ fn ticking(tick: use Tick) {
 }
 
 pub fn hammer(executor: Executor, callers: Int) {
-  with Process, Rcl(executor:), Node(name: "stress_client") {
+  with Process, Rcl(executor:), Node(name: "stress_client", namespace: "/") {
     console <- Console
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](
       name: "add_two_ints",

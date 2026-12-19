@@ -47,9 +47,9 @@ fn the_node_commands_from_the_latest_pose() {
   (_, world) = Rcl.simulate(|| {
     ros <- Ros
     clock <- Clock
-    with Node(name: "turtlesim") {
+    with Node(name: "turtlesim", namespace: "/") {
       with poses = Publisher[Pose](topic: "/turtle1/pose", qos: Qos.keep_last(10)) {
-        with Node(name: "emela_turtle") {
+        with Node(name: "emela_turtle", namespace: "/") {
           with sub = Subscription[Pose](topic: "/turtle1/pose", qos: Qos.keep_last(10)), cmd = Publisher[Twist](topic: "/turtle1/cmd_vel", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(100)) {
             with tasks = Task.Group {
               tasks.start(|| Turtle.drive(sub, tick, cmd))
