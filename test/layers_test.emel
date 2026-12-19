@@ -65,8 +65,8 @@ fn the_config_stacks_the_layers_from_the_outside_in() {
   )
   ((heard, _), err) = State.run(StderrText(text: ""), || with TestStderr { Layers.simulate(config.layers, send_and_hear) })
   assert heard == ["m1", "m2", "m3", "m4"]
-  assert lines_of(err, "publish") == ["inner", "outer", "inner", "outer", "inner", "outer", "inner", "outer"]
-  assert lines_of(err, "open") == ["outer", "inner", "outer", "inner"]
+  assert tags_of(err, "publish") == ["inner", "outer", "inner", "outer", "inner", "outer", "inner", "outer"]
+  assert tags_of(err, "open") == ["outer", "inner", "outer", "inner"]
 }
 
 @test
@@ -76,7 +76,7 @@ fn a_trace_outside_a_dropping_layer_sees_only_what_reaches_the_wire() {
   })
   assert heard == ["m1", "m3"]
   assert List.length(Sim.sent_on(world, "/scan")) == 2
-  assert lines_of(err, "publish") == ["wire", "wire"]
+  assert tags_of(err, "publish") == ["wire", "wire"]
 }
 
 @test
@@ -86,10 +86,9 @@ fn a_trace_inside_a_dropping_layer_sees_everything_the_node_sends() {
   })
   assert heard == ["m1", "m3"]
   assert List.length(Sim.sent_on(world, "/scan")) == 2
-  assert lines_of(err, "publish") == ["intent", "intent", "intent", "intent"]
+  assert tags_of(err, "publish") == ["intent", "intent", "intent", "intent"]
 }
 
-## A node that publishes m1 to m4 on /scan, waits, and returns what its own subscription heard.
 fn send_and_hear() -> List[String] fails Shutdown | RclError | CdrError {
   clock <- Clock
   with Node(name: "scan") {
@@ -108,14 +107,16 @@ fn send_and_hear() -> List[String] fails Shutdown | RclError | CdrError {
   }
 }
 
-## The tags of the trace lines for `op`, in the order they were written.
-fn lines_of(err: StderrText, op: String) -> List[String] {
+fn tags_of(err: StderrText, op: String) -> List[String] {
   String.split(err.text, "\n")
     |> List.filter(|line| String.contains(line, "] #{op} "))
-    |> List.map(|line| String.split(line, "]") |> List.get(0) |> Option.or("") |> String.split("[") |> List.get(1) |> Option.or(""))
+    |> List.map(tag_of)
 }
 
-## Drops the second, fourth, ... publish: a stand-in for a fault layer, which is not a Layer yet.
+fn tag_of(line: String) -> String {
+  String.split(line, "]") |> List.get(0) |> Option.or("") |> String.split("[") |> List.get(1) |> Option.or("")
+}
+
 handler DropEverySecond: Port {
   fn publish(slot, cdr) {
     outer <- Port

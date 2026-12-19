@@ -18,8 +18,7 @@
 # stack and goes through no layer.
 #
 # The config is parsed into the closed `Config` before anything opens, so a name that names no layer
-# or executor fails at startup with a typed error. Adding a layer is one `Layer` case, its parse case
-# and its handler; `stack`'s match does not compile until the handler is wired in.
+# or executor fails at startup with a typed error.
 
 import Std.Bytes
 import Std.Clock.{Clock}
@@ -65,12 +64,13 @@ pub enum Layer {
 ## `layers` is in config order, from the outside in.
 pub type Config(base: Base, layers: List[Layer]) derive Eq, Show
 
+## The config's `executor` is none of `events`, `waitset` and `test`.
 pub error UnknownExecutor(name: String) derive Show
 
+## A layer's key names no `Layer`.
 pub error UnknownLayer(name: String) derive Show
 
-## Reads a config from JSON text: `executor` is required, `layers` defaults to none. YAML 1.2
-## contains JSON, so a config file stays valid when a YAML reader replaces `Json.parse`.
+## Reads a config from JSON text: `executor` is required, `layers` defaults to none.
 pub fn parse(text: String) -> Config fails SyntaxError | DecodeError | UnknownExecutor | UnknownLayer {
   doc = Json.parse(text)
   base = Dynamic.field(doc, "executor", Dynamic.string) match {
@@ -100,10 +100,8 @@ fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer {
 }
 
 ## Opens `config.base`, stacks `config.layers` inside it, and runs `body` inside the stack. On
-## TestRos the final world is dropped; a test that reads it calls `simulate`.
-##
-## A program that calls `run` links rcl even when its config says `test`, because the `Real` arm
-## opens `Rcl`. Tests under `emela test` (js, or native without ROS) call `simulate` instead.
+## TestRos the final world is dropped; a test that reads it calls `simulate`. Calling `run` links
+## rcl even for a `test` config, so tests under `emela test` call `simulate`.
 pub fn run[A, E, R](config: Config, body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, R }) -> A
   fails E | RclError
   uses { Args, Clock, Async, ProcessHost, Stderr, R } {
@@ -133,8 +131,6 @@ pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, 
     [Trace(tag:), ..rest] -> with Tracer(tag:) { stack(rest, body) }
   }
 }
-
-# ---- Trace ----
 
 ## The handler of `Layer.Trace`. Queries (`server_ready`, `matched`, `taken_at`) and takes that
 ## return nothing pass without a line.

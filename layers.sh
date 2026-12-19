@@ -1,5 +1,4 @@
 #!/bin/bash
-# Rcl.Layers on the rcl-linked binary: the config picks the base and the layers, the node code stays.
 #   ./layers.sh            build, then run each case
 #   ./layers.sh --no-build
 cd "$(dirname "$0")"
