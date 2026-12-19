@@ -1,0 +1,163 @@
+# Raw entities on TestRos: CDR in and out, with the type named at run time, on the same topics as
+# typed entities. Times are virtual milliseconds, so the info of a message published at 5 ms says
+# 5_000_000 ns.
+
+import Ros
+import Ros.{RawTopic, Topic}
+import Rcl.{MessageInfo, Node, Publisher, RawMessage, RawPublisher, RawSubscription, Ros, Subscription, UnknownType}
+import Rcl.Interface.{CdrError, Message}
+import Rcl.Qos
+import Rcl.Sim
+import StdMsgs.{Int32, StringMsg}
+import Std.Clock.{Clock}
+import Std.State.{State}
+import Std.Task.{Task}
+
+const STRING: String = "std_msgs/msg/String"
+
+fn note(line: String) -> () uses { State[List[String]] } {
+  st <- State[List[String]]
+  st.update(|l| List.append(l, [line]))
+}
+
+fn text(m: RawMessage) -> String fails CdrError {
+  s: StringMsg = Message.decode(m.cdr)
+  s.data
+}
+
+fn at_ms(ms: Int) -> Option[Int64] { Some(Int64.from_int(ms * 1000000)) }
+
+@test
+fn a_raw_subscription_receives_the_cdr_of_a_typed_publisher_with_its_times() {
+  (got, _) = Rcl.simulate(|| {
+    clock <- Clock
+    with Node(name: "n") {
+      with raw = RawSubscription(topic: "chatter", type_name: STRING, qos: Qos.keep_last(10)), typed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+        clock.sleep(5)
+        typed.publish(StringMsg(data: "hello"))
+        raw.take()
+      }
+    }
+  })
+  assert got == RawMessage(cdr: StringMsg(data: "hello").encode(), info: MessageInfo(source_ns: at_ms(5), received_ns: at_ms(5)))
+}
+
+@test
+fn a_typed_subscription_decodes_what_a_raw_publisher_sends() {
+  (got, world) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      with typed = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), raw = RawPublisher(topic: "chatter", type_name: STRING, qos: Qos.keep_last(10)) {
+        raw.publish(StringMsg(data: "from raw").encode())
+        typed.take()
+      }
+    }
+  })
+  assert got == StringMsg(data: "from raw")
+  sent: List[StringMsg] = Sim.messages(world, "chatter")
+  assert sent == [StringMsg(data: "from raw")]
+}
+
+@test
+fn a_raw_relay_forwards_every_message_unchanged() {
+  (_, world) = Rcl.simulate(|| {
+    ros <- Ros
+    clock <- Clock
+    with Node(name: "relay") {
+      with input = RawSubscription(topic: "in", type_name: "std_msgs/msg/Int32", qos: Qos.keep_last(10)), output = RawPublisher(topic: "out", type_name: "std_msgs/msg/Int32", qos: Qos.keep_last(10)) {
+        with tasks = Task.Group {
+          tasks.start(|| Rcl.each(input, |m| output.publish(m.cdr)))
+          with feed = Publisher[Int32](topic: "in", qos: Qos.keep_last(10)) {
+            feed.publish(Int32(data: 1))
+            feed.publish(Int32(data: 2))
+            clock.sleep(10)
+          }
+          ros.shutdown()
+        }
+      }
+    }
+  })
+  relayed: List[Int32] = Sim.messages(world, "out")
+  assert relayed == [Int32(data: 1), Int32(data: 2)]
+}
+
+@test
+fn a_raw_entity_receives_only_its_own_type() {
+  (got, _) = Rcl.simulate(|| {
+    clock <- Clock
+    with Node(name: "n") {
+      with ints = RawSubscription(topic: "chatter", type_name: "std_msgs/msg/Int32", qos: Qos.keep_last(10)), strings = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+        strings.publish(StringMsg(data: "not an int"))
+        clock.sleep(10)
+        ints.try_take()
+      }
+    }
+  })
+  assert got == None
+}
+
+@test
+fn opening_a_raw_entity_with_a_malformed_type_name_fails_with_unknown_type() {
+  (outcome, world) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      {
+        with RawPublisher(topic: "chatter", type_name: "String", qos: Qos.keep_last(10)) { "opened" }
+      } escape {
+        UnknownType(type_name:, ..) -> "unknown #{type_name}"
+      }
+    }
+  })
+  assert outcome == "unknown String"
+  assert Sim.open_entities(world) == 0
+}
+
+# ---- The Ros layer ----
+
+const CHATTER: RawTopic = Ros.raw_topic("/chatter", "std_msgs/msg/String")
+
+const TYPED: Topic[StringMsg] = Ros.topic("/chatter")
+
+@test
+fn raw_and_typed_topics_of_one_name_and_type_see_each_others_messages() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("node", || {
+      clock <- Clock
+      CHATTER.on_raw(|m| note("raw #{text(m)} at #{m.info.source_ns}"))
+      TYPED.on(|m| note("typed #{m.data}"))
+      note("received #{TYPED.last_received()}")
+      clock.sleep(5)
+      TYPED.publish(StringMsg(data: "one"))
+      clock.sleep(5)
+      CHATTER.publish_raw(StringMsg(data: "two").encode())
+      clock.sleep(5)
+      newest = CHATTER.latest_raw()
+      note("latest #{text(newest)} received #{newest.info.received_ns}")
+      Ros.shutdown()
+    })
+  })
+  assert notes == [
+    "received None",
+    "raw one at Some(5000000)",
+    "typed one",
+    "raw two at Some(10000000)",
+    "typed two",
+    "latest two received Some(10000000)",
+  ]
+}
+
+@test
+fn a_raw_topic_of_a_malformed_type_fails_with_unknown_type_on_first_use() {
+  (outcome, notes) = State.run([], || {
+    {
+      Ros.simulate("node", || {
+        bad = Ros.raw_topic("/chatter", "std_msgs/String")
+        bad.on_raw(|_| note("never"))
+        note("not reached")
+      })
+      "ran"
+    } escape {
+      UnknownType(type_name:, ..) -> "unknown #{type_name}"
+    }
+  })
+  assert outcome == "unknown std_msgs/String"
+  assert notes == []
+}
