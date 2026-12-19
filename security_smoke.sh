@@ -6,6 +6,7 @@ cd "$(dirname "$0")" || exit 2
 # shellcheck disable=SC1091
 source /opt/ros/lyrical/setup.bash
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-77} FASTDDS_BUILTIN_TRANSPORTS=SHM RCUTILS_LOGGING_USE_STDOUT=0
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 unset ROS_SECURITY_ENABLE ROS_SECURITY_STRATEGY ROS_SECURITY_KEYSTORE
 M=target/emela/native/main
 CPP=/opt/ros/lyrical/lib/demo_nodes_cpp
@@ -13,7 +14,7 @@ CPP=/opt/ros/lyrical/lib/demo_nodes_cpp
 [ -x "$CPP/listener" ] || { echo "no demo_nodes_cpp"; exit 2; }
 
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+trap 'kill $(jobs -p) 2> /dev/null; rm -rf "$WORK"' EXIT
 KS=$WORK/keystore
 FOREIGN_KS=$WORK/foreign
 ros2 security create_keystore "$KS" > /dev/null || exit 2
@@ -44,10 +45,12 @@ ros2 security create_permission "$KS" /talker_listener/denied "$WORK/denied.xml"
 
 SECURE=(env ROS_SECURITY_KEYSTORE="$KS" ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce)
 FOREIGN=(env ROS_SECURITY_KEYSTORE="$FOREIGN_KS" ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce)
-T=(timeout --preserve-status -s INT)
+T=(timeout -k 10 --preserve-status -s INT)
 fails=0
 
 # case_ <name> heard|silent|refused <listener command> -- <talker command>
+# Every case needs the talker to have published. Its exit code is only printed: the rclcpp demo
+# talker can take over 3 s to stop after SIGINT with security on.
 #   heard    the listener got at least one message
 #   silent   the listener ran until SIGINT (exit 0) and got nothing
 #   refused  the listener failed creating its subscription (access control) and got nothing
@@ -66,11 +69,13 @@ case_() {
   local le=$? heard
   heard=$(grep -c 'I heard' "$WORK/l.log")
   local ok=no
-  case $expect in
-    heard) [ "$heard" -gt 0 ] && ok=yes ;;
-    silent) [ "$heard" -eq 0 ] && [ $le -eq 0 ] && ok=yes ;;
-    refused) [ "$heard" -eq 0 ] && [ $le -ne 0 ] && grep -q 'rcl_subscription_init' "$WORK/l.log" && ok=yes ;;
-  esac
+  if grep -q Publishing "$WORK/t.log"; then
+    case $expect in
+      heard) [ "$heard" -gt 0 ] && ok=yes ;;
+      silent) [ "$heard" -eq 0 ] && [ $le -eq 0 ] && ok=yes ;;
+      refused) [ "$heard" -eq 0 ] && [ $le -ne 0 ] && grep -q 'rcl_subscription_init' "$WORK/l.log" && ok=yes ;;
+    esac
+  fi
   [ $ok = yes ] || fails=$((fails + 1))
   printf '%s %-7s %-56s heard %2d, listener exit %d, talker exit %d\n' \
     "$([ $ok = yes ] && echo PASS || echo FAIL)" "$expect" "$name" "$heard" "$le" "$t"
@@ -102,10 +107,10 @@ enc() { echo "--ros-args --enclave /talker_listener/$1"; }
     "${SECURE[@]}" "$M" listener $(enc denied) -- "${SECURE[@]}" "$CPP/talker" $(enc talker)
 }
 
-# Enforce with an enclave that has no keys: rcl_init refuses, Rcl fails with its message.
+# Enforce with an enclave that does not exist: rcl_init refuses, Rcl fails with its message.
 out=$("${SECURE[@]}" timeout 5 "$M" talker --ros-args --enclave /talker_listener/missing 2>&1)
 code=$?
-if [ $code -ne 0 ] && grep -q 'RclError(message: "rcl_init' <<< "$out" && ! grep -q Publishing <<< "$out"; then
+if [ $code -ne 0 ] && grep -q 'RclError(message: "rcl_init: SECURITY ERROR' <<< "$out" && ! grep -q Publishing <<< "$out"; then
   echo "PASS refused Emela talker with a missing enclave, exit $code"
 else
   fails=$((fails + 1))
