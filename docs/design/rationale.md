@@ -140,7 +140,7 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
    same CAS (`park_on`, `cancel_cb`, `request_shutdown` in rcl_shim.c).
 3. Only `em_complete_*` off the runtime thread: `em_after`/`em_on_cancel` are called in `park_on`
    *before* the task is published (so no foreign thread can have completed it), and in runtime
-   callbacks (`timer_due_cb`, `server_poll_cb`, `keepalive_cb`).
+   callbacks (`timer_ready_cb`, `server_poll_cb`, `keepalive_cb`).
 4. Keepalive: every park registers `em_after(2^40 ms)` before publication; completion removes it.
 5. One external call and task per wait; and no wait at all while data is there.
 6. rmw callbacks only signal: `on_rmw_event` = lock-free lookup + `notify` (clients: pick one parked
@@ -177,9 +177,9 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
 3. Completion channel: direct `em_complete_int` from foreign threads with CAS claim and keepalive.
    No per-entity pipes (the only pipe is the signal self-pipe, read by a C thread).
 4. Timers: always rcl timers (state, `rcl_timer_call_with_info` on the runtime thread). Wake-up by
-   `em_after` from `time_until_next_call` (Events, ms resolution, re-armed when rounding wakes it
-   early) or by the wait set (WaitSet, sub-ms). Priority: none promised between entities; ties
-   resolve in arrival order (Events inbox FIFO; WaitSet in membership order within one wake).
+   a timerfd armed from `time_until_next_call` (Events, ns; taken from candidate A) or by the wait
+   set (WaitSet). Priority: none promised between entities; ties resolve in arrival order (Events
+   inbox FIFO; WaitSet in membership order within one wake).
    Programs that need ordering express it (a Semaphore, one loop over several entities).
 5. Context scope: one `Rcl` handler = one context, normally one per process; nesting allowed (a
    separate context and participant), entities bind to the innermost by name. Shutdown order is the
@@ -227,8 +227,6 @@ does); codecs in Emela so generated types run under `emela test` on js.
   stored `resume` continuations are not interruptible, so a group ending would stall.)
 - We accept one task allocation per idle-to-busy transition in exchange for a single wake protocol
   and structured cancellation; under load the cost per message is one synchronous external call.
-- We accept millisecond timer resolution under `Events` in exchange for no thread; `WaitSet` is one
-  `with` item away for sub-millisecond periods.
 - We accept a second copy on the service path (typed struct <-> CDR) because rcl has no serialized
   service API.
 - We accept that `Shutdown` appears in the `fails` of entity operations in exchange for shutdown
@@ -259,15 +257,11 @@ does); codecs in Emela so generated types run under `emela test` on js.
   `self` of a generic handler (worked around by copying `self.slot` out). Report upstream?
 - The parenthesized multi-line `with (...)` of spec 8.3 is not implemented in 0.29.1; nodes with
   many entities get long lines or nested withs until it is.
-- `em_after` re-armed inside `timer_due_cb` / `server_poll_cb` while the signal relay may complete
-  the same task: spec 12.6 says a completed task makes `em_after` do nothing; confirm against
-  `emela_runtime.c` before relying on it.
 - Lock order rmw listener mutex -> `calls_lock` -> `em_inbox_lock` is believed safe; the subscriber
   listener of rmw_fastrtps_cpp was not read.
 - `simulate` writes the private `Port` in a pub signature; 0.29.1 accepts it. If a later compiler
   rejects private effects in public signatures, `Port` becomes pub and documented as an SPI.
 - Wait-thread `rcl_wait` failure path is a TODO (should complete every watched waiter with ERROR).
-- Should `Events` be the default in templates, given it gives ms timer resolution?
 - Is a single consumer per subscription acceptable, or should `take` serialize concurrent takers?
 
 ## Next implementation step

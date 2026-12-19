@@ -50,9 +50,9 @@ pub error RclError(message: String) derive Show
 ## How readiness reaches waiting tasks. Node code runs on Emela tasks either way; only the source of
 ## wake-ups differs, so switching is a change of one `with` item.
 pub enum Executor {
-  ## Event-driven: rmw on-new-data callbacks wake the waiting task directly from the DDS thread;
-  ## timers are runtime timers (`em_after`). No thread of ours, unless an entity's RMW returns
-  ## RCL_RET_UNSUPPORTED for its callback, in which case that entity alone is served by the wait set.
+  ## Event-driven: rmw on-new-data callbacks wake the waiting task directly from the DDS thread; a
+  ## timer wakes through a timerfd armed at its next call time. No thread of ours, unless an entity's
+  ## RMW returns RCL_RET_UNSUPPORTED for its callback; that entity alone is then served by the wait set.
   Events
   ## The Emela-native executor: one C thread runs `rcl_wait` over the entities that tasks are waiting
   ## on, and timers are rcl timers. Works with every RMW, wakes on sub-millisecond timers.

@@ -8,7 +8,7 @@
  *   runtime thread  the Emela runtime's one thread. Every rclem_* external runs here: entity
  *                   open/close, the synchronous data plane (take/publish/...), and the one
  *                   suspending function rclem_slot_park (plus its siblings context_park and
- *                   slot_park_server). Also em_after / em_on_cancel callbacks.
+ *                   slot_park_server). Also em_after / em_on_readable / em_on_cancel callbacks.
  *   DDS threads     Fast DDS listener threads. They call on_rmw_event (rmw on-new-data callback)
  *                   while holding an rmw mutex. It only signals: rclem_notify. No take, no setter,
  *                   no Emela, no lock but `calls_lock` of a client (taken after the rmw mutex).
@@ -31,7 +31,7 @@
  * park (runtime thread, task T):
  *   1. closed (slot closed or context shut down)   -> complete T in-call with SHUTDOWN
  *   2. xchg(pending, 0) == 1                        -> complete T in-call with OK (spurious ok)
- *   3. arming = T; em_after(KEEPALIVE, T); em_after(due, T) for an Events timer;
+ *   3. arming = T; em_after(KEEPALIVE, T); em_on_readable(timer fd, T) for an Events timer;
  *      em_on_cancel(T, cancel_cb)                   (all registrations BEFORE T is published, so no
  *                                                    other thread can have completed T yet)
  *   4. if cancel_cb ran on the spot (T already cancelled) -> complete T with CANCELLED
@@ -69,8 +69,11 @@
  *               lock held while calling rcl), files each under its sequence number, and completes
  *               the other calls whose responses arrived. A cancelled call is marked abandoned; its
  *               response is dropped when it arrives, or freed at close.
- * timer         Events: park registers em_after(ceil(time_until_next_call ms)); the callback checks
- *               rcl_timer_is_ready (re-arms when ms rounding woke it early) and claims the task.
+ * timer         Events: a timerfd (CLOCK_MONOTONIC, the clock of RCL_STEADY_TIME) armed with
+ *               rcl_timer_get_time_until_next_call in ns, or disarmed while the timer is cancelled.
+ *               park registers em_on_readable on it; the callback checks rcl_timer_is_ready
+ *               (re-arms when a reset moved the deadline) and claims the task. cancel and reset
+ *               re-arm the fd, so a parked task follows the new deadline. No thread.
  *               WaitSet: rcl timer in the wait set while watched. Data: rclem_slot_timer_fire calls
  *               rcl_timer_call_with_info on the runtime thread, never on another thread.
  * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available.
@@ -139,7 +142,7 @@ typedef enum rclem_readiness {
   RCLEM_BY_NOTHING = 0, /* publishers, nodes */
   RCLEM_BY_RMW,         /* rmw on-new-data callback (Events) */
   RCLEM_BY_WAIT_SET,    /* the wait thread (WaitSet, or Events fallback) */
-  RCLEM_BY_EM_AFTER,    /* runtime timer (Events timers) */
+  RCLEM_BY_TIMERFD,     /* the slot's timerfd, watched by the runtime (Events timers) */
 } rclem_readiness;
 
 #define RCLEM_KEEPALIVE_MS (INT64_C(1) << 40)
@@ -210,6 +213,7 @@ typedef struct rclem_slot {
   const rosidl_message_type_support_t *msg_types; /* publisher, subscription */
   rclem_srv_types srv_types;                      /* service, client */
   rcl_timer_call_info_t timer_info;               /* last fire, runtime thread only */
+  int timer_fd;                                   /* Events timers; -1 otherwise */
 } rclem_slot;
 
 struct rclem_ctx {

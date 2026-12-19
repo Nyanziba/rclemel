@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 #include <rcl/graph.h>
@@ -125,6 +126,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->calls = NULL;
     s->msg_types = NULL;
     memset(&s->srv_types, 0, sizeof s->srv_types);
+    s->timer_fd = -1;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -818,7 +820,14 @@ int64_t rclem_timer_open(int64_t node_h, int64_t period_ms) {
     return 0;
   }
   if (s->ctx->executor == RCLEM_EVENTS) {
-    s->readiness = RCLEM_BY_EM_AFTER;
+    s->timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    if (s->timer_fd < 0) {
+      fail_msg("timerfd_create: %s", strerror(errno));
+      ignore(rcl_timer_fini(&s->rcl.timer));
+      slot_free(s);
+      return 0;
+    }
+    s->readiness = RCLEM_BY_TIMERFD;
   } else {
     s->readiness = RCLEM_BY_WAIT_SET;
     ws_join(s->ctx, s);
@@ -859,7 +868,11 @@ void rclem_slot_close(int64_t h) {
       pthread_mutex_unlock(&s->calls_lock);
       break;
     }
-    case RCLEM_TIMER: ignore(rcl_timer_fini(&s->rcl.timer)); break;
+    case RCLEM_TIMER:
+      ignore(rcl_timer_fini(&s->rcl.timer));
+      if (s->timer_fd >= 0) close(s->timer_fd);
+      s->timer_fd = -1;
+      break;
     default: break;
   }
   slot_free(s);
@@ -1128,16 +1141,22 @@ int64_t rclem_slot_timer_actual(int64_t h) {
   return s ? s->timer_info.actual_call_time : 0;
 }
 
+static void timer_fd_arm(rclem_slot *s);
+
+/* A task parked on an Events timer stays registered on the fd, which follows the new deadline. */
 void rclem_slot_timer_cancel(int64_t h) {
   rclem_slot *s = lookup(h);
-  if (s && atomic_load(&s->kind) == RCLEM_TIMER) ignore(rcl_timer_cancel(&s->rcl.timer));
+  if (!s || atomic_load(&s->kind) != RCLEM_TIMER) return;
+  ignore(rcl_timer_cancel(&s->rcl.timer));
+  if (s->timer_fd >= 0) timer_fd_arm(s);
 }
 
-/* Restarts the period. A task parked on an Events timer keeps its em_after deadline; it wakes,
- * finds the timer not ready, and re-arms from the new next-call time (timer_due_cb). */
+/* Restarts the period (and undoes cancel). */
 void rclem_slot_timer_reset(int64_t h) {
   rclem_slot *s = lookup(h);
-  if (s && atomic_load(&s->kind) == RCLEM_TIMER) ignore(rcl_timer_reset(&s->rcl.timer));
+  if (!s || atomic_load(&s->kind) != RCLEM_TIMER) return;
+  ignore(rcl_timer_reset(&s->rcl.timer));
+  if (s->timer_fd >= 0) timer_fd_arm(s);
 }
 
 bool rclem_slot_server_ready(int64_t h) {
@@ -1151,32 +1170,41 @@ bool rclem_slot_server_ready(int64_t h) {
 
 /* ---- Parking (runtime thread) ---- */
 
-static int64_t ms_until_next_call(rclem_slot *s) {
-  int64_t ns = 0;
-  if (rcl_timer_get_time_until_next_call(&s->rcl.timer, &ns) != RCL_RET_OK) {
-    rcutils_reset_error();
-    return 0;
+/* Arms the timerfd at the timer's next call, or disarms it while the timer is cancelled. On any
+ * other failure it fires at once, so the waiter wakes and rclem_slot_timer_fire reports the error. */
+static void timer_fd_arm(rclem_slot *s) {
+  int64_t ns = 1;
+  struct itimerspec its;
+  memset(&its, 0, sizeof its);
+  rcl_ret_t r = rcl_timer_get_time_until_next_call(&s->rcl.timer, &ns);
+  if (r != RCL_RET_OK) rcutils_reset_error();
+  if (r != RCL_RET_TIMER_CANCELED) {
+    if (r != RCL_RET_OK || ns < 1) ns = 1; /* 0 would disarm it: due now means in 1 ns */
+    its.it_value.tv_sec = ns / 1000000000;
+    its.it_value.tv_nsec = ns % 1000000000;
   }
-  return ns <= 0 ? 0 : (ns + 999999) / 1000000; /* round up: never early by more than rounding */
+  (void)timerfd_settime(s->timer_fd, 0, &its, NULL); /* fails only for a bad fd or value */
 }
 
-static void timer_due_cb(em_task *task, void *ctx) {
+static void timer_ready_cb(em_task *task, void *ctx) {
   rclem_slot *s = ctx;
+  uint64_t expirations;
+  ssize_t n = read(s->timer_fd, &expirations, sizeof expirations); /* drains it */
+  (void)n;
   bool ready = false;
   if (rcl_timer_is_ready(&s->rcl.timer, &ready) == RCL_RET_OK && !ready) {
-    bool canceled = false;
-    ignore(rcl_timer_is_canceled(&s->rcl.timer, &canceled));
-    /* Woken early (rounding, or a reset moved the deadline): wait again. A cancelled timer only
-     * wakes on reset, which re-arms through the next park. */
-    if (!canceled) em_after(ms_until_next_call(s), task, timer_due_cb, s);
+    timer_fd_arm(s); /* a reset moved the deadline */
+    em_on_readable(s->timer_fd, task, timer_ready_cb, s);
     return;
   }
+  rcutils_reset_error();
   em_task *expected = task;
   if (atomic_compare_exchange_strong(&s->wake.task, &expected, NULL)) em_complete_int(task, RCLEM_OK);
 }
 
 static void arm_timer(rclem_slot *s, em_task *task) {
-  em_after(ms_until_next_call(s), task, timer_due_cb, s);
+  timer_fd_arm(s);
+  em_on_readable(s->timer_fd, task, timer_ready_cb, s);
 }
 
 void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
@@ -1207,7 +1235,7 @@ void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
     return;
   }
   rclem_arm_fn before = NULL, after = NULL;
-  if (s->readiness == RCLEM_BY_EM_AFTER) before = arm_timer;
+  if (s->readiness == RCLEM_BY_TIMERFD) before = arm_timer;
   if (s->readiness == RCLEM_BY_WAIT_SET) after = arm_wait_set;
   park_on(&s->wake, &s->closed, task, s, before, after);
 }

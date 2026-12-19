@@ -270,7 +270,8 @@ with Process, Rcl(executor: WaitSet), Node(name: "ticker") { ... }  # the Emela-
 ```
 
 - `Events` (event-driven): rmw on-new-data callbacks wake the waiting task directly from the DDS
-  thread (no thread of ours, lowest latency); timers are runtime timers at millisecond resolution.
+  thread (no thread of ours, lowest latency); a timer wakes through a timerfd armed at its next
+  call time (nanosecond resolution).
   An entity whose RMW answers RCL_RET_UNSUPPORTED is served by the wait set, alone.
 - `WaitSet` (Emela-native): one C thread runs `rcl_wait` over the entities that tasks are waiting
   on; timers are rcl timers. Works with every RMW, sub-millisecond timer periods.
