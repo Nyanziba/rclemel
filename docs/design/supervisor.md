@@ -70,7 +70,10 @@ Two layers, split at the process boundary.
    `Signal(pid, signal)` and `Report(exit record)`. The restart policy, the retry count, the
    stop escalation and its deadlines live here and nowhere else. Tests run on js and native with
    no processes.
-2. The shell. `Supervisor.Proc` is a small POSIX C helper (`spawn`, `signal`, `reap`, `tail`).
+2. The shell. `Supervisor.Proc` is a small POSIX C helper (`spawn`, `signal`, `reap`, `tail`),
+   reached through the `Processes` effect and its `Posix` handler: an external is callable only
+   inside a handler of its own module, and an effect whose operations all return at once keeps the
+   functions that use it free of task switches.
    `Supervisor` opens the ROS node and services, owns the process table in one `State`, and has
    one write path: `dispatch(name, event)` reads the table, runs `step`, writes the table, then
    carries out the actions. Every action is a non-suspending C call, so a dispatch runs to the end
@@ -97,6 +100,12 @@ only the supervisor), an empty signal mask and default handlers, stdout and stde
 file, every other descriptor closed, and `PR_SET_PDEATHSIG` so it gets SIGTERM if the supervisor
 dies. After the leader is reaped the supervisor sends SIGKILL to the group, so a node's leftover
 children do not outlive it.
+
+An exit goes to stderr as one line (`[supervisor] crasher: exit code 3 after 302ms; backoff`) and
+to `events.jsonl` as one JSON object: `node`, `at`, `reason`, `exit_code` or `signal`, `uptime_ms`,
+`failure`, `next` (the state after it), `retries`, and `tail` (the last 4 KiB of the node log, on a
+failure only, else null). A child that `waitpid` reports as already reaped (ECHILD) is recorded as
+exit code -1.
 
 On shutdown (SIGINT, SIGTERM) the services end, every node gets `Stop`, and the supervisor keeps
 ticking until no node is Running or Stopping. A SIGKILL of the supervisor skips that: direct
