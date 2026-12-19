@@ -34,8 +34,10 @@ import Rcl.QosEvent.{
   MessageLost,
   MessageLostKind,
   MessageLostStatus,
+  OfferedDeadlineKind,
   OfferedIncompatibleKind,
   QosStatus,
+  RequestedDeadlineKind,
   RequestedIncompatibleKind,
 }
 
@@ -77,10 +79,15 @@ type Sources(
   incompatible: Int,
   policy: Option[QosPolicy],
   lost_messages: Int,
+  seen: List[Seen],
 )
 
-## A watcher: the entity and kind it watches, and the counts at its last take.
-type Watching(parent: Int, kind: EventKind, total: Int, alive: Int, not_alive: Int)
+## The counts of one event kind at its last take. They belong to the publisher or subscription, as
+## rmw's change counts do: a watcher opened after another was closed reports only what came since.
+type Seen(kind: EventKind, total: Int, alive: Int, not_alive: Int)
+
+## A watcher: the entity and kind it watches.
+type Watching(parent: Int, kind: EventKind)
 
 ## Why a watcher cannot be opened.
 pub error Refused(message: String) derive Show
@@ -157,6 +164,7 @@ pub fn add_entity(
       incompatible: 0,
       policy: None,
       lost_messages: 0,
+      seen: [],
     ),
     watching: None,
   )
@@ -175,8 +183,7 @@ pub fn add_event(w: World, parent: Int, kind: EventKind, now: Int64) -> (World, 
     fail Refused(message: "this QoS event of the entity is already watched (one watcher per kind)")
   }
   (w2, id) = add_entity(w, p.node, WatcherKind, p.name, p.type_name, p.qos, 0, now)
-  watching = Watching(parent:, kind:, total: 0, alive: 0, not_alive: 0)
-  (with_entity(w2, id, |e| Entity(watching: Some(watching), ..e)), id)
+  (with_entity(w2, id, |e| Entity(watching: Some(Watching(parent:, kind:)), ..e)), id)
 }
 
 ## Closes an entity, and the watchers of a publisher or subscription with it.
@@ -200,18 +207,15 @@ pub fn publish(w: World, id: Int, cdr: Bytes, now: Int64) -> World {
       sample = Sample(seq: 0, header: Bytes.empty(), cdr:, at_ms: now, expires_ms: if lifespan < 0 { -1 } else { now + lifespan })
       inbox = Map.fold(readers, from: w.inbox, f: |acc, rid, e| push(acc, rid, sample, Qos.depth(e.qos)))
       sent = [Sent(topic: p.name, type_name: p.type_name, cdr:, at_ms: now), ..w.sent]
-      w2 = World(inbox:, sent:, ..assert_liveliness(w, id, now))
+      w2 = World(inbox:, sent:, ..assert_liveliness(with_entity(w, id, |e| sampled(e, now)), id, now))
       Map.fold(readers, from: w2, f: |acc, rid, _| with_entity(acc, rid, |e| sampled(e, now)))
     }
   }
 }
 
-## Restarts the lease of publisher `id` (as a publish does), and its deadline clock.
+## Restarts the lease of publisher `id`, as a publish also does.
 pub fn assert_liveliness(w: World, id: Int, now: Int64) -> World {
-  with_entity(w, id, |e| {
-    folded = sampled(e, now)
-    Entity(sources: Sources(last_assert_ms: Some(now), lost_before: lost_total(e, now), ..folded.sources), ..folded)
-  })
+  with_entity(w, id, |e| Entity(sources: Sources(last_assert_ms: Some(now), lost_before: lost_total(e, now), ..e.sources), ..e))
 }
 
 ## Every subscription on `topic` loses `count` more messages (a cause an in-memory graph lacks).
@@ -229,7 +233,12 @@ pub fn take_event(w: World, id: Int, now: Int64) -> (World, Option[QosStatus]) {
     Some(x) -> {
       status_at(w, x, now) match {
         None -> (w, None)
-        Some((status, seen)) -> (with_entity(w, id, |e| Entity(watching: Some(seen), ..e)), Some(status))
+        Some((status, seen)) -> {
+          read = |p: Entity| {
+            Entity(sources: Sources(seen: [seen, ..List.filter(p.sources.seen, |s| s.kind != x.kind)], ..p.sources), ..p)
+          }
+          (with_entity(w, x.parent, read), Some(status))
+        }
       }
     }
   }
@@ -358,13 +367,7 @@ pub fn ready(w: World, id: Int, key: Int64, now: Int64) -> Bool {
 pub fn sleep_ms(w: World, id: Int, now: Int64) -> Int {
   Map.get(w.entities, id) match {
     Some(e) where e.kind == TimerKind && e.active -> Int.max(1, Int64.to_int(e.next_due_ms - now))
-    Some(e) where e.kind == WatcherKind -> {
-      due = e.watching |> Option.and_then(|x| Map.get(w.entities, x.parent)) |> Option.and_then(|p| {
-        d = Qos.deadline_ms(p.qos)
-        p.sources.last_sample_ms |> Option.and_then(|t| if d > 0 { Some(d - (now - t) % d) } else { None })
-      })
-      Option.or(due |> Option.map(|ms| Int.max(1, Int64.to_int(ms))), POLL_MS)
-    }
+    Some(e) where e.kind == WatcherKind -> Option.or(Option.and_then(e.watching, |x| next_deadline(w, x, now)), POLL_MS)
     _ -> POLL_MS
   }
 }
@@ -486,17 +489,27 @@ fn liveliness_of(w: World, id: Int, now: Int64) -> (Int, Int) {
   (List.length(writers) - not_alive, not_alive)
 }
 
+## Milliseconds until the next deadline of a deadline watcher's entity, once its clock runs.
+fn next_deadline(w: World, x: Watching, now: Int64) -> Option[Int] {
+  parent = if x.kind == OfferedDeadlineKind || x.kind == RequestedDeadlineKind { Map.get(w.entities, x.parent) } else { None }
+  parent |> Option.and_then(|p| {
+    d = Qos.deadline_ms(p.qos)
+    p.sources.last_sample_ms |> Option.and_then(|t| if d > 0 { Some(Int.max(1, Int64.to_int(d - (now - t) % d))) } else { None })
+  })
+}
+
 ## The status of watcher `x` at `now` and the counts it has then seen, if anything changed since its
 ## last take.
-fn status_at(w: World, x: Watching, now: Int64) -> Option[(QosStatus, Watching)] {
+fn status_at(w: World, x: Watching, now: Int64) -> Option[(QosStatus, Seen)] {
   Map.get(w.entities, x.parent) |> Option.and_then(|p| {
+    before = p.sources.seen |> List.find(|s| s.kind == x.kind) |> Option.or(Seen(kind: x.kind, total: 0, alive: 0, not_alive: 0))
     if x.kind == LivelinessChangedKind {
       (alive, not_alive) = liveliness_of(w, x.parent, now)
-      if alive == x.alive && not_alive == x.not_alive {
+      if alive == before.alive && not_alive == before.not_alive {
         None
       } else {
-        status = LivelinessChanged(alive:, not_alive:, alive_change: alive - x.alive, not_alive_change: not_alive - x.not_alive)
-        Some((LivelinessChangedStatus(status:), Watching(alive:, not_alive:, ..x)))
+        status = LivelinessChanged(alive:, not_alive:, alive_change: alive - before.alive, not_alive_change: not_alive - before.not_alive)
+        Some((LivelinessChangedStatus(status:), Seen(alive:, not_alive:, ..before)))
       }
     } else {
       total = x.kind match {
@@ -506,7 +519,7 @@ fn status_at(w: World, x: Watching, now: Int64) -> Option[(QosStatus, Watching)]
         MessageLostKind -> p.sources.lost_messages
         _ -> missed_total(p, now)
       }
-      change = total - x.total
+      change = total - before.total
       if change <= 0 {
         None
       } else {
@@ -517,7 +530,7 @@ fn status_at(w: World, x: Watching, now: Int64) -> Option[(QosStatus, Watching)]
           MessageLostKind -> MessageLostStatus(status: MessageLost(total:, change:))
           _ -> DeadlineStatus(status: DeadlineMissed(total:, change:))
         }
-        Some((status, Watching(total:, ..x)))
+        Some((status, Seen(total:, ..before)))
       }
     }
   })

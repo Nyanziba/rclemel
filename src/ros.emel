@@ -15,7 +15,8 @@
 # shutdown (Ctrl-C, `Ros.shutdown()`). The node's entities are opened lazily, on first use, and kept
 # in `State[Graph]`: per topic one reader (`latest`, `last_received` and `publishers` drain it) and
 # one writer (`publish`, `subscribers`); per callback its own subscription or timer and the task
-# that waits on it. `close` and `cancel` close them early; everything left is closed when `Ros.run`
+# that waits on it; per QoS event callback (`on_deadline_missed`, ...) a watcher on the topic's
+# reader or writer. `close` and `cancel` close them early; everything left is closed when `Ros.run`
 # ends. `Ros.simulate` runs the same body on TestRos, without ROS.
 
 import Std.Bytes.{Bytes}
@@ -29,8 +30,10 @@ import Std.Process.{Args}
 import Std.State.{State}
 import Std.Task.{TaskGroup}
 import Rcl.{
+  EventSpec,
   Events,
   Executor,
+  Faults,
   NO_KEY,
   Node,
   NodeScope,
@@ -47,6 +50,18 @@ import Rcl.{
 import Rcl.Interface.{CdrError, Message, TypeName}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
+import Rcl.QosEvent.{
+  DeadlineMissed,
+  EventKind,
+  IncompatibleQos,
+  KindOf,
+  LivelinessChanged,
+  LivelinessLost,
+  MessageLost,
+  OfferedEvent,
+  QosStatus,
+  RequestedEvent,
+}
 import Rcl.Sim.{World}
 
 ## A topic: its name, its QoS and the type of its messages. A plain value: bind it, keep it in a
@@ -56,7 +71,8 @@ pub type Topic[M](name: String, qos: Qos) derive Eq, Show
 ## The topic `name` with `Qos.keep_last(10)`. For another QoS: `Topic(name, qos: q)`.
 pub fn topic[M](name: String) -> Topic[M] { Topic(name:, qos: Qos.keep_last(10)) }
 
-## A callback registered by `on`, `every`, `on_lost` or `on_found`. `cancel` removes it.
+## A callback registered by `on`, `every`, `on_lost`, `on_found` or a QoS event `on_*`. `cancel`
+## removes it.
 pub opaque type Callback(id: Int)
 
 # ---- Running a node ----
@@ -100,8 +116,8 @@ pub fn run_on[E, R](
 }
 
 ## `run` on TestRos: an in-memory graph on virtual time, for tests without ROS. The body is the
-## node's code plus the test's own inputs; it ends the run with `Ros.shutdown()`. Returns the world
-## (`Rcl.Sim.messages` reads what was published).
+## node's code plus the test's own inputs (`Faults` among them); it ends the run with
+## `Ros.shutdown()`. Returns the world (`Rcl.Sim.messages` reads what was published).
 pub fn simulate[E, R](
   name: String,
   body: fn() -> () fails E uses {
@@ -110,7 +126,8 @@ pub fn simulate[E, R](
     NodeScope,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Faults, Clock, R }],
+    Faults,
     Clock,
     R,
   },
@@ -232,6 +249,54 @@ pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback {
   watch(topic, |before, now| before == 0 && now > 0, f)
 }
 
+# ---- QoS events (rmw's, as Fast DDS reports them) ----
+#
+# Each calls `f` in a task of its own until `cancel`, `close` or shutdown. The reader-side ones watch
+# the topic's reader (opened on first use, as for `latest`), the writer-side ones its writer (as for
+# `publish`). One callback per topic and kind: a second is an RclError.
+
+## Each deadline (`topic.qos.deadline`) that passes with no message, from the first message on.
+pub fn on_deadline_missed[M: Message](topic: Topic[M], f: fn(DeadlineMissed) -> ()) -> Callback fails Shutdown | RclError {
+  on_requested(topic, f)
+}
+
+## Each change in how many matched publishers are alive. Reported only when the topic's QoS has a
+## liveliness lease: Fast DDS judges publishers by the subscription's own lease.
+pub fn on_liveliness_changed[M: Message](topic: Topic[M], f: fn(LivelinessChanged) -> ()) -> Callback fails Shutdown | RclError {
+  on_requested(topic, f)
+}
+
+## Each publisher found whose QoS does not satisfy the topic's.
+pub fn on_incompatible_qos[M: Message](topic: Topic[M], f: fn(IncompatibleQos) -> ()) -> Callback fails Shutdown | RclError {
+  on_requested(topic, f)
+}
+
+## Each loss of messages the middleware reports before the reader saw them.
+pub fn on_message_lost[M: Message](topic: Topic[M], f: fn(MessageLost) -> ()) -> Callback fails Shutdown | RclError {
+  on_requested(topic, f)
+}
+
+## Each deadline that passes without a `publish` on the topic, from the first one on.
+pub fn on_offered_deadline_missed[M: Message](topic: Topic[M], f: fn(DeadlineMissed) -> ()) -> Callback fails Shutdown | RclError {
+  on_offered(topic, f)
+}
+
+## Each lease the writer let pass without a `publish` or `assert_liveliness` (ManualByTopic).
+pub fn on_liveliness_lost[M: Message](topic: Topic[M], f: fn(LivelinessLost) -> ()) -> Callback fails Shutdown | RclError {
+  on_offered(topic, f)
+}
+
+## Each subscription found whose QoS the topic's does not satisfy.
+pub fn on_offered_incompatible_qos[M: Message](topic: Topic[M], f: fn(IncompatibleQos) -> ()) -> Callback fails Shutdown | RclError {
+  on_offered(topic, f)
+}
+
+## Shows the node's writer of the topic is alive without publishing (opens it on first use).
+pub fn assert_liveliness[M: Message](topic: Topic[M]) -> () fails Shutdown | RclError {
+  port <- Port
+  port.assert_liveliness(writer(topic))
+}
+
 ## Closes the node's entities for this topic: its reader, its writer and the callbacks registered
 ## on it. Using the topic again opens them anew.
 pub fn close[M: Message](topic: Topic[M]) -> () {
@@ -301,6 +366,8 @@ enum Registered {
   Ticks(slot: Slot)
   ## `on_lost`, `on_found`: polls the publisher count of the topic `key`.
   Peers(key: String)
+  ## A QoS event `on_*`: its watcher on the reader or writer of the topic `key`.
+  QosEvents(key: String, slot: Slot)
 }
 
 fn empty() -> Graph { Graph(next_id: 1, topics: Map.empty(), callbacks: Map.empty()) }
@@ -315,6 +382,7 @@ fn key_of(c: Registered) -> Option[String] {
     Messages(key:, ..) -> Some(key)
     Ticks(_)           -> None
     Peers(key:)        -> Some(key)
+    QosEvents(key:, ..) -> Some(key)
   }
 }
 
@@ -323,6 +391,7 @@ fn slot_of(c: Registered) -> Option[Slot] {
     Messages(slot:, ..) -> Some(slot)
     Ticks(slot:)        -> Some(slot)
     Peers(_)            -> None
+    QosEvents(slot:, ..) -> Some(slot)
   }
 }
 
@@ -443,6 +512,59 @@ fn tick(id: Int, slot: Slot, f: fn() -> ()) {
         port.fire(slot) match {
           Some(_) -> f()
           None    -> waits.wait(slot, NO_KEY)
+        }
+        True
+      } escape {
+        Shutdown -> False
+      }
+      if go_on { next() } else { () }
+    }
+  }
+}
+
+fn on_requested[M: Message, S: RequestedEvent](topic: Topic[M], f: fn(S) -> ()) -> Callback fails Shutdown | RclError {
+  k: KindOf[S] = RequestedEvent.requested_kind()
+  on_event(key(topic), reader(topic), k.kind, |status| {
+    RequestedEvent.from_requested(status) match {
+      Some(s) -> f(s)
+      None -> ()
+    }
+  })
+}
+
+fn on_offered[M: Message, S: OfferedEvent](topic: Topic[M], f: fn(S) -> ()) -> Callback fails Shutdown | RclError {
+  k: KindOf[S] = OfferedEvent.offered_kind()
+  on_event(key(topic), writer(topic), k.kind, |status| {
+    OfferedEvent.from_offered(status) match {
+      Some(s) -> f(s)
+      None -> ()
+    }
+  })
+}
+
+## Opens a watcher of `kind` on `parent` and starts the task that calls `f` with each status.
+fn on_event(key: String, parent: Slot, kind: EventKind, f: fn(QosStatus) -> ()) -> Callback fails Shutdown | RclError {
+  port <- Port
+  node <- NodeScope
+  tasks <- TaskGroup
+  slot = port.open(node.id(), EventSpec(of: parent, kind:))
+  id = register(QosEvents(key:, slot:))
+  tasks.start(|| notice(id, slot, f))
+  Callback(id:)
+}
+
+## The task of a QoS event callback: as `listen`, with `take_event`.
+fn notice(id: Int, slot: Slot, f: fn(QosStatus) -> ()) {
+  port <- Port
+  waits <- Wait
+  loop next() {
+    if !registered(id) {
+      ()
+    } else {
+      go_on = {
+        port.take_event(slot) match {
+          Some(status) -> f(status)
+          None         -> waits.wait(slot, NO_KEY)
         }
         True
       } escape {

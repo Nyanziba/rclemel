@@ -1,0 +1,101 @@
+# QoS event callbacks of the Ros layer on TestRos. Times are virtual milliseconds.
+
+import Ros
+import Ros.{Topic}
+import Rcl.{Faults, Node, Publisher, RclError}
+import Rcl.Qos
+import Rcl.Qos.{AtMost, ManualByTopic, Qos}
+import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
+import Std.Duration
+import Std.Instant
+import Std.State.{State}
+
+fn ms(n: Int) -> Qos.Limit { AtMost(duration: Duration.milliseconds(Int64.from_int(n))) }
+
+const SCAN: Topic[StringMsg] = Topic("scan", qos: Qos(deadline: ms(100), ..Qos.keep_last(10)))
+
+fn now_ms() -> Int uses { Clock } {
+  clock <- Clock
+  Int64.to_int(Instant.to_unix_milliseconds(clock.now()))
+}
+
+fn note(line: String) -> () uses { State[List[String]] } {
+  st <- State[List[String]]
+  st.update(|l| List.append(l, [line]))
+}
+
+@test
+fn a_late_lidar_misses_the_deadline_a_cheap_one_is_incompatible_and_losses_are_reported() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("guard", || {
+      clock <- Clock
+      faults <- Faults
+      SCAN.on_deadline_missed(|e| note("missed #{e.total} +#{e.change} at #{now_ms()}"))
+      SCAN.on_incompatible_qos(|e| note("incompatible #{e.policy}"))
+      SCAN.on_message_lost(|e| note("lost #{e.change}"))
+      with Node(name: "lidar") {
+        with lidar = Publisher[StringMsg](topic: SCAN.name, qos: SCAN.qos) {
+          clock.sleep(50)
+          lidar.publish(StringMsg(data: "a"))
+          clock.sleep(210)
+        }
+      }
+      clock.sleep(30)
+      with Node(name: "cheap") {
+        with cheap = Publisher[StringMsg](topic: SCAN.name, qos: Qos.best_effort(SCAN.qos)) {
+          clock.sleep(5)
+        }
+      }
+      faults.lose_messages(SCAN.name, 3)
+      clock.sleep(5)
+      Ros.shutdown()
+    })
+  })
+  assert List.take(notes, 2) == ["missed 1 +1 at 150", "missed 2 +1 at 250"]
+  assert List.filter(notes, |n| !String.starts_with(n, "missed")) == ["incompatible ReliabilityPolicy", "lost 3"]
+}
+
+@test
+fn the_writer_side_reports_its_own_misses_and_lease_and_assert_liveliness_renews_it() {
+  beat: Topic[StringMsg] = Topic("beat", qos: Qos(deadline: ms(100), liveliness: ManualByTopic(lease: ms(100)), ..Qos.keep_last(1)))
+  (_, notes) = State.run([], || {
+    Ros.simulate("beat", || {
+      clock <- Clock
+      beat.on_offered_deadline_missed(|e| note("#{now_ms()} missed #{e.total}"))
+      beat.on_liveliness_lost(|e| note("#{now_ms()} lost #{e.total}"))
+      beat.publish(StringMsg(data: "hi"))
+      clock.sleep(150)
+      beat.assert_liveliness()
+      clock.sleep(120)
+      Ros.shutdown()
+    })
+  })
+  assert List.sort(notes) == List.sort(["100 missed 1", "100 lost 1", "200 missed 2", "250 lost 2"])
+}
+
+@test
+fn a_second_callback_of_a_kind_fails_and_cancel_or_close_ends_one() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("guard", || {
+      clock <- Clock
+      first = SCAN.on_deadline_missed(|e| note("first #{e.total}"))
+      second = {
+        SCAN.on_deadline_missed(|_| ())
+        "opened"
+      } escape {
+        RclError(message:) -> message
+      }
+      note(second)
+      SCAN.publish(StringMsg(data: "a"))
+      clock.sleep(150)
+      first.cancel()
+      SCAN.on_deadline_missed(|e| note("again #{e.total}"))
+      clock.sleep(100)
+      SCAN.close()
+      clock.sleep(200)
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["this QoS event of the entity is already watched (one watcher per kind)", "first 1", "again 2"]
+}
