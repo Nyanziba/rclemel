@@ -9,9 +9,9 @@ step "emela test --target native (no ROS headers or libraries)"; env -u EMELA_CC
 step "native build with rcl"; ./run.sh build > build.log 2>&1; echo "exit $?"
 grep -E "error|rcl_shim\.c" build.log | head -30
 ls -la target/emela/native/main 2>&1
-step "gcc -fsyntax-only -Wall -Wextra on the shim"
+step "gcc -fsyntax-only -Wall -Wextra on the shim and the C driver"
 INC=""; for d in /opt/ros/lyrical/include/*/; do INC+=" -I$d"; done
-gcc -std=c11 -fsyntax-only -Wall -Wextra $INC -Itarget/emela/native src/rcl_shim.c 2>&1 | head -40
+gcc -std=c11 -fsyntax-only -Wall -Wextra $INC -Itarget/emela/native src/rcl_shim.c src/driven/rclemel_driven.c 2>&1 | head -40
 echo "exit ${PIPESTATUS[0]}"
 
 step "smoke on ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57}: Events and WaitSet; SIGINT stops; exit codes are the program's"
