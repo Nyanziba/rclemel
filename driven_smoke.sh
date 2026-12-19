@@ -11,9 +11,12 @@ D=src/driven/rclemel_driven.c
 LOG=${LOG:-/tmp/rclemel-driven-smoke}
 mkdir -p "$LOG"
 failed=0
-check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; failed=1; fi; }
+checks=0
+check() { checks=$((checks + 1)); if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; failed=1; fi; }
 want() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
 stop() { kill -INT "$@" 2>/dev/null; }
+quiet() { ! grep -v '^rclemel: driven node ' "$1" | grep -q '^rclemel: '; }
+trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
 if want lint; then
   echo "=== exports run on the loop thread only (structure of $D)"
@@ -22,8 +25,8 @@ if want lint; then
     "[ \$(grep -c 'pthread_create(' $D) = 1 ] && grep -q 'pthread_create(&d->signal_thread, NULL, rcld_signal_main' $D"
   check "the signal waiter calls no export" \
     "! sed -n '/^static void \*rcld_signal_main/,/^}/p' $D | grep -qE 'rcld_call|table_of|->call'"
-  check "both export call sites are guarded by rcld_enter" \
-    "[ \$(grep -c 'rcld_enter(' $D) = 3 ] && grep -B1 'em_bytes reply = f(cdr, len)' $D | grep -q rcld_enter && grep -B1 'table_of(argv\[0\])' $D | grep -q rcld_enter"
+  check "exports are called at two sites, each right after rcld_enter" \
+    "! grep -q -- '->call(' $D && [ \$(grep -cE '\\b(f|table_of)\\(' $D) = 2 ] && grep -B1 'em_bytes reply = f(cdr, len)' $D | grep -q rcld_enter && grep -B1 'table_of(argv\[0\])' $D | grep -q rcld_enter"
 fi
 
 if want cli; then
@@ -57,7 +60,7 @@ if want echo; then
   echo "     talker sent $sent, listener heard $heard in capitals: $(grep -m1 'I heard' "$LOG/listener")"
   check "the listener heard the talker in capitals" "[ $heard -ge 5 ] && [ $heard -ge \$(( $sent - 2 )) ]"
   check "echo exits 0 on SIGINT (got $e)" "[ $e = 0 ]"
-  check "echo printed no error" "! grep -qE 'rclemel: .*(error|cannot|malformed|no publisher)' $LOG/echo"
+  check "echo printed nothing but its start line" "quiet $LOG/echo"
 fi
 
 if want turtle; then
@@ -104,18 +107,22 @@ PY
   w=$(tail -1 "$LOG/watch")
   echo "     $w"
   field() { python3 -c "import json,sys; print(json.loads(sys.argv[1])['$1'])" "$w" 2>/dev/null || echo 0; }
-  cmd=$(field cmd); turning=$(field turning); path=$(field path)
+  cmd=$(field cmd); turning=$(field turning); path=$(field path); poses=$(field pose)
   min_x=$(field min_x); max_x=$(field max_x); min_y=$(field min_y); max_y=$(field max_y)
   secs=${SECONDS_TURTLE:-20}
   check "commands flow at about 10 Hz ($cmd in ${secs} s)" "[ $cmd -ge \$(( (secs - 3) * 9 )) ]"
   check "some commands turn ($turning)" "[ $turning -ge 1 ]"
   check "the turtle moved ($path)" "python3 -c 'import sys; sys.exit(not $path > 10)'"
   check "no wall hit in the turtlesim log" "! grep -qi 'hit the wall' $LOG/turtlesim"
-  check "stayed off the walls (x $min_x..$max_x, y $min_y..$max_y)" \
-    "python3 -c 'import sys; sys.exit(not (min($min_x, $min_y) > 0.2 and max($max_x, $max_y) < 10.9))'"
+  check "stayed off the walls ($poses poses, x $min_x..$max_x, y $min_y..$max_y)" \
+    "[ $poses -gt 0 ] && python3 -c 'import sys; sys.exit(not (min($min_x, $min_y) > 0.2 and max($max_x, $max_y) < 10.9))'"
   check "turtle exits 0 on SIGINT (got $u)" "[ $u = 0 ]"
-  check "turtle printed no error" "! grep -qE 'rclemel: .*(error|cannot|malformed|no publisher)' $LOG/turtle"
+  check "turtle printed nothing but its start line" "quiet $LOG/turtle"
 fi
 
-[ $failed = 0 ] && echo "all passed" || echo "some checks failed (logs in $LOG)"
+if [ $checks = 0 ]; then
+  echo "no checks ran: ONLY=$ONLY is not one of lint, cli, echo, turtle"
+  exit 2
+fi
+[ $failed = 0 ] && echo "all $checks passed" || echo "some checks failed (logs in $LOG)"
 exit $failed

@@ -95,6 +95,7 @@ typedef struct rcld {
 /* ---- Signals: blocked everywhere, waited for by one thread ---- */
 
 static atomic_int rcld_stop;             /* the signal that stopped the loop, 0 while it runs */
+static atomic_bool rcld_triggered;       /* the signal thread is done with rcld_wake */
 static rcl_guard_condition_t rcld_wake;  /* wakes rcl_wait for that signal */
 static sigset_t rcld_signals;
 
@@ -106,6 +107,7 @@ static void *rcld_signal_main(void *arg) {
   pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old);
   atomic_store(&rcld_stop, sig);
   (void)rcl_trigger_guard_condition(&rcld_wake);
+  atomic_store(&rcld_triggered, true);
   pthread_setcancelstate(old, NULL);
   if (sigwait(&rcld_signals, &sig) == 0) _exit(128 + sig); /* a second signal while shutting down */
   return NULL;
@@ -159,15 +161,19 @@ static rcld_publisher *rcld_publisher_named(rcld *d, const uint8_t *topic, size_
 static void rcld_route(rcld *d, const char *name, const uint8_t *p, size_t len) {
   size_t at = 0;
   while (at < len) {
+    size_t start = at;
     uint8_t tag = p[at++];
     const uint8_t *a, *cdr;
     size_t alen, cdr_len;
-    if (!rcld_field(p, len, &at, &a, &alen)) break;
-    if (tag == 'e') {
+    bool whole = rcld_field(p, len, &at, &a, &alen);
+    if (whole && tag == 'e') {
       fprintf(stderr, "rclemel: %s: %.*s\n", name, (int)alen, (const char *)a);
       continue;
     }
-    if (tag != 'p' || !rcld_field(p, len, &at, &cdr, &cdr_len)) break;
+    if (!whole || tag != 'p' || !rcld_field(p, len, &at, &cdr, &cdr_len)) {
+      fprintf(stderr, "rclemel: %s returned a malformed reply (record at byte %zu)\n", name, start);
+      return;
+    }
     rcld_publisher *pub = rcld_publisher_named(d, a, alen);
     if (!pub) {
       fprintf(stderr, "rclemel: %s sent to %.*s, which the table has no publisher for\n", name,
@@ -183,7 +189,6 @@ static void rcld_route(rcld *d, const char *name, const uint8_t *p, size_t len) 
     if (rcl_publish_serialized_message(&pub->rcl, &m, NULL) != RCL_RET_OK)
       rcld_rcl_error("rcl_publish_serialized_message");
   }
-  if (at < len) fprintf(stderr, "rclemel: %s returned a malformed reply (byte %zu)\n", name, at);
 }
 
 static void rcld_call(rcld *d, const char *name, rcld_export f, const uint8_t *cdr, size_t len) {
@@ -307,10 +312,17 @@ static bool rcld_parse(const char *text, rcld *d, char *err, size_t cap) {
   return ok;
 }
 
+/* A name of the table, looked up among the program's own symbols: with -rdynamic, dlsym would also
+ * find libc's, and calling `free` as an export would crash instead of failing here. */
 static rcld_export rcld_export_named(const char *name, char *err, size_t cap) {
-  rcld_export f = (rcld_export)dlsym(RTLD_DEFAULT, name);
-  if (!f) snprintf(err, cap, "no export `%s` (an @export(c, \"%s\") fn in src/main.emel)", name, name);
-  return f;
+  void *f = dlsym(RTLD_DEFAULT, name);
+  Dl_info in_f, in_main;
+  if (!f || !dladdr(f, &in_f) || !dladdr((void *)__real_main, &in_main) ||
+      in_f.dli_fbase != in_main.dli_fbase) {
+    snprintf(err, cap, "no export `%s` (an @export(c, \"%s\") fn in src/main.emel)", name, name);
+    return NULL;
+  }
+  return (rcld_export)f;
 }
 
 /* Binds the export names of the table to functions and each `every` to its subscription. */
@@ -433,14 +445,15 @@ static bool rcld_setup(rcld *d, int argc, char **argv) {
   return true;
 }
 
-static void rcld_take(rcld *d, rcld_subscription *s) {
-  for (int k = 0; k < RCLD_BURST; k++) {
+/* False when the take fails: the subscription would stay ready and fail again on every wake. */
+static bool rcld_take(rcld *d, rcld_subscription *s) {
+  for (int k = 0; k < RCLD_BURST && !atomic_load(&rcld_stop); k++) {
     rmw_message_info_t info = rmw_get_zero_initialized_message_info();
     rcl_ret_t r = rcl_take_serialized_message(&s->rcl, &s->buf, &info, NULL);
-    if (r == RCL_RET_SUBSCRIPTION_TAKE_FAILED) return;
+    if (r == RCL_RET_SUBSCRIPTION_TAKE_FAILED) return true;
     if (r != RCL_RET_OK) {
       rcld_rcl_error("rcl_take_serialized_message");
-      return;
+      return false;
     }
     if (s->keep_latest) {
       uint8_t *copy = realloc(s->latest, s->buf.buffer_length ? s->buf.buffer_length : 1);
@@ -452,10 +465,11 @@ static void rcld_take(rcld *d, rcld_subscription *s) {
     }
     if (s->call) rcld_call(d, s->call_name, s->call, s->buf.buffer, s->buf.buffer_length);
   }
+  return true;
 }
 
-/* Until a signal arrives: 0, or 1 when rcl_wait fails. Subscriptions before timers, so a tick
- * that was ready together with a sample reads that sample. */
+/* Until a signal arrives: 0, or 1 when rcl fails. Subscriptions before timers, so a tick that was
+ * ready together with a sample reads that sample. */
 static int rcld_loop(rcld *d) {
   while (!atomic_load(&rcld_stop)) {
     rcl_ret_t r = rcl_wait_set_clear(&d->ws);
@@ -469,8 +483,8 @@ static int rcld_loop(rcld *d) {
     if (r != RCL_RET_OK) return rcld_rcl_error("rcl_wait"), 1;
     if (atomic_load(&rcld_stop)) break;
     for (size_t i = 0; i < d->nsubs; i++)
-      if (d->ws.subscriptions[i]) rcld_take(d, &d->subs[i]);
-    for (size_t i = 0; i < d->ntimers; i++) {
+      if (d->ws.subscriptions[i] && !rcld_take(d, &d->subs[i])) return 1;
+    for (size_t i = 0; i < d->ntimers && !atomic_load(&rcld_stop); i++) {
       rcld_timer *t = &d->timers[i];
       if (!d->ws.timers[i]) continue;
       r = rcl_timer_call(&t->rcl);
@@ -482,12 +496,18 @@ static int rcld_loop(rcld *d) {
   return 0;
 }
 
-/* Finalizes whatever setup made, in reverse; safe after a setup that failed anywhere. */
+static void rcld_signals_stop(rcld *d) {
+  pthread_cancel(d->signal_thread);
+  pthread_join(d->signal_thread, NULL);
+  d->signals_live = false;
+}
+
+/* Finalizes whatever setup made, in reverse; safe after a setup that failed anywhere. A signal
+ * thread that has triggered rcld_wake no longer touches it, so it keeps waiting through the rcl
+ * shutdown, which can block, and a second Ctrl-C still ends the process. Any other signal thread
+ * is joined before rcld_wake goes away. */
 static void rcld_teardown(rcld *d) {
-  if (d->signals_live) {
-    pthread_cancel(d->signal_thread);
-    pthread_join(d->signal_thread, NULL);
-  }
+  if (d->signals_live && !atomic_load(&rcld_triggered)) rcld_signals_stop(d);
   if (d->ws_live) (void)rcl_wait_set_fini(&d->ws);
   if (d->wake_live) (void)rcl_guard_condition_fini(&rcld_wake);
   for (size_t i = 0; i < d->ntimers; i++)
@@ -508,6 +528,7 @@ static void rcld_teardown(rcld *d) {
   }
   if (d->options_live) (void)rcl_init_options_fini(&d->options);
   rcutils_reset_error();
+  if (d->signals_live) rcld_signals_stop(d);
 }
 
 static void rcld_free(rcld *d) {
@@ -527,11 +548,15 @@ static int rcld_main(int argc, char **argv) {
     fprintf(stderr, "usage: main driven <node> [--ros-args ...]\n");
     return 2;
   }
-  /* Before rcl_init, so every thread rcl and Fast DDS start inherits the mask. */
+  /* Before rcl_init, so every thread rcl and Fast DDS start inherits the mask. A shell starts a
+   * background job with SIGINT ignored, and sigwait on an ignored signal is unspecified, so both go
+   * back to the default. */
   sigemptyset(&rcld_signals);
   sigaddset(&rcld_signals, SIGINT);
   sigaddset(&rcld_signals, SIGTERM);
   pthread_sigmask(SIG_BLOCK, &rcld_signals, NULL);
+  signal(SIGINT, SIG_DFL);
+  signal(SIGTERM, SIG_DFL);
   rcld_loop_thread = pthread_self();
 
   rcld_table_export table_of = (rcld_table_export)dlsym(RTLD_DEFAULT, "rclemel_node");
