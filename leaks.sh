@@ -20,21 +20,21 @@ export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM EMELA_L
 M=${M:-target/emela/native/main}
 SECS=${SECS:-40}
 GROW_KB=${GROW_KB:-1536}
-SO=/tmp/rclem_fault_inject.so
+LOG=$(mktemp -d)
+SO=$LOG/fault_inject.so
 INC=""
 for d in /opt/ros/lyrical/include/*/; do INC+=" -I$d"; done
 # shellcheck disable=SC2086
 gcc -std=c11 -Wall -Wextra -shared -fPIC -O2 -o "$SO" tools/fault_inject.c $INC \
   -L/opt/ros/lyrical/lib -Wl,-rpath,/opt/ros/lyrical/lib -lrcutils -ldl || exit 1
-LOG=$(mktemp -d)
 fails=0
 
 check() {
   if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi
 }
 
-# interrupt SECS SAMPLE ARGS...: runs ARGS, SIGINTs it after SECS s and waits at most 30 s more
-# (then KILL, code 137). With SAMPLE=1 records VmRSS each 5 s in rss. Sets out and code.
+# interrupt SECS SAMPLE ARGS...: runs ARGS, SIGINTs it after SECS s and waits at most grace s more
+# (30 by default; then KILL, code 137). With SAMPLE=1 records VmRSS each 5 s in rss. Sets out and code.
 interrupt() {
   local secs=$1 sample=$2 p
   shift 2
@@ -49,12 +49,21 @@ interrupt() {
   else
     sleep "$secs"
   fi
+  local t=$SECONDS
   kill -INT $p
-  for _ in $(seq 300); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
+  for _ in $(seq $((${grace:-30} * 10))); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
   kill -0 $p 2>/dev/null && kill -KILL $p
   wait $p
   code=$?
+  stop_s=$((SECONDS - t))
   out=$(grep -v '^fault:' "$LOG/run")
+  refused=$(grep -c '^fault: unsupported' "$LOG/run")
+}
+
+# fallback_check LABEL FAULTENV: with the fault, the setters were refused.
+fallback_check() {
+  [ -n "$2" ] && check "$1: the setters were refused" "[ $refused -gt 0 ]"
+  return 0
 }
 
 # with_peer PEER: starts the process the cycling mode talks to (stress_pub or add_server).
@@ -102,6 +111,7 @@ growth() {
   warm=$(printf '%s\n' "${rss[@]:$((n / 3)):$((2 * n / 3 - n / 3))}" | sort -n | head -1)
   last=$(printf '%s\n' "${rss[@]:$((2 * n / 3))}" | sort -n | head -1)
   echo "  $label: exit $code, VmRSS kB every 5 s: ${rss[*]} [$(tail -1 <<< "$out")]"
+  fallback_check "$label" "$fault"
   check "$label exits 0 (not 99: no Emela object live at exit)" "[ $code = 0 ]"
   check "$label grows $((last - warm)) kB from the middle to the last third (< $GROW_KB)" "[ $((last - warm)) -lt $GROW_KB ]"
 }
@@ -113,18 +123,22 @@ lsan() {
   [ -n "$fault" ] && pre="LD_PRELOAD=$(gcc -print-file-name=libasan.so):$SO"
   interrupt 10 0 env ASAN_OPTIONS=detect_leaks=1 $fault $pre "$A" "$@"
   echo "  $label: exit $code [$(grep -v '^  ' <<< "$out" | grep -m1 -E 'SUMMARY|^[a-z]+:')]"
+  fallback_check "$label" "$fault"
   check "$label: no sanitizer report, exit 0" "[ $code = 0 ] && ! grep -q 'ERROR: .*Sanitizer' <<< \"\$out\""
   [ $code = 0 ] || grep -A14 -m3 -E 'Direct leak|ERROR: Address' <<< "$out" | head -60
 }
 
-# memcheck LABEL FAULTENV ARGS...: the plain build under valgrind, 20 s (it runs ~30x slower).
+# memcheck LABEL FAULTENV ARGS...: the plain build under valgrind, 30 s (it runs ~30x slower, and
+# its shutdown and leak scan take minutes).
 memcheck() {
-  local label=$1 fault=$2 pre=""
+  local label=$1 fault=$2 pre="" grace=300
   shift 2
   [ -n "$fault" ] && pre="LD_PRELOAD=$SO"
-  interrupt 20 0 env $fault $pre "$VALGRIND" -q --leak-check=full --errors-for-leak-kinds=definite \
-    --error-exitcode=42 ${VALGRIND_DEBUG:+"--extra-debuginfo-path=$VALGRIND_DEBUG"} "$M" "$@"
-  echo "  $label: exit $code [$(tail -1 <<< "$out")]"
+  interrupt 30 0 env $fault $pre "$VALGRIND" -q --leak-check=full --errors-for-leak-kinds=definite \
+    --error-exitcode=42 --suppressions=tools/valgrind.supp \
+    ${VALGRIND_DEBUG:+"--extra-debuginfo-path=$VALGRIND_DEBUG"} "$M" "$@"
+  echo "  $label: exit $code ${stop_s} s after SIGINT [$(grep -v '^==' <<< "$out" | tail -1)]"
+  fallback_check "$label" "$fault"
   check "$label: no definite leak, exit 0" "[ $code = 0 ]"
   [ $code = 0 ] || grep -A14 -m3 'definitely lost' <<< "$out" | head -60
 }

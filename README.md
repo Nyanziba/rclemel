@@ -70,3 +70,6 @@ in `~/.emela/bin/emela`.
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
+  It also refuses the on-new-data setters, so Events falls back to the wait thread.
+- `./leaks.sh` checks for leaks over open/close cycles and at shutdown: `EMELA_LEAK_CHECK` and
+  memory growth, plus LeakSanitizer with `A=` (an ASan build) and memcheck with `VALGRIND=`.

@@ -1,0 +1,10 @@
+# memcheck suppressions for leaks.sh. Only allocations rclemel cannot free.
+{
+   rmw_fastrtps: type support allocated once per process inside the first rcl_node_init
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:_Znwm
+   obj:*/librosidl_typesupport_cpp.so*
+   ...
+   fun:rcl_node_init
+}
