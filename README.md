@@ -62,6 +62,29 @@ in `~/.emela/bin/emela`.
 ./run.sh test                   # node logic on TestRos: no ROS graph needed
 ```
 
+## Security (SROS2)
+
+`Rcl` hands the program's arguments to `rcl_init`, so SROS2 works the same way as for an rclcpp node.
+Create a keystore and one enclave per node with `ros2 security`. Then set the security variables
+and give each process its enclave:
+
+```sh
+ros2 security create_keystore ~/keystore
+ros2 security create_enclave ~/keystore /talker_listener/talker
+export ROS_SECURITY_KEYSTORE=$HOME/keystore ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce
+./run.sh run -- talker --ros-args --enclave /talker_listener/talker
+```
+
+Under `Enforce`, these mistakes make `Rcl` or the entity fail with an `RclError`:
+
+- An enclave that does not exist fails in init with `rcl_init: SECURITY ERROR: ...`.
+- No `--enclave` means enclave `/`, which has no keys. It fails with
+  `rcl_node_init: couldn't find all security files!`.
+- A topic that the enclave's permissions do not allow fails when the entity opens, for example
+  `rcl_subscription_init: create_datareader() could not create data reader ...`. Fast DDS, the
+  default RMW, checks local permissions when it creates a reader or writer. The program ends with
+  that error instead of running and receiving nothing.
+
 ## Checks
 
 - `./verify.sh` runs `emela check`, the tests on the js and native targets, the native build, gcc
@@ -70,3 +93,7 @@ in `~/.emela/bin/emela`.
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
+- `./security_smoke.sh` runs Emela and rclcpp demo nodes under SROS2 `Enforce` (`ROS_DOMAIN_ID`, 77
+  by default). It checks that secured nodes talk in both directions. It also checks that an
+  unsecured listener gets nothing, that a secured listener gets nothing from a talker signed by
+  another CA, and that the three errors above happen.
