@@ -2,6 +2,8 @@
 # the same node code on `Rcl(executor: WaitSet)`: only the `with` item differs. `main driven <node>`
 # never reaches `main`: the C driver takes it and calls the `@entry` fns at the end of this file.
 
+import Bench
+import Bench.Stamped.{RawArray, Stamped}
 import Examples.AddTwoInts
 import Examples.EchoDriven
 import Examples.Fusion
@@ -56,11 +58,12 @@ fn main() {
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
+      Some("bench") -> Bench.main()
       Some("driven") -> console.print_error_line(
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]|driven echo|turtle",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]|bench ...|driven echo|turtle|bench_echo|bench_echo_raw",
       )
     }
   }
@@ -83,7 +86,9 @@ fn listener_on_wait_set() {
 
 fn ticker_on_wait_set() {
   with Process, Rcl(executor: WaitSet), Node(name: "ticker") {
-    with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
+    with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(
+      period: Duration.milliseconds(500),
+    ) {
       Ticker.tick_talk(chatter, tick)
     }
   }
@@ -91,7 +96,10 @@ fn ticker_on_wait_set() {
 
 fn add_server_on_wait_set() {
   with Process, Rcl(executor: WaitSet), Node(name: "add_two_ints_server") {
-    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](
+      name: "add_two_ints",
+      qos: Qos.services(),
+    ) {
       AddTwoInts.serve_adds(add)
     }
   }
@@ -101,7 +109,10 @@ fn add_server_on_wait_set() {
 fn client_waiting_forever() {
   with Process, Rcl(executor: Events), Node(name: "patient_client") {
     console <- Console
-    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "nobody_serves_this", qos: Qos.services()) {
+    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](
+      name: "nobody_serves_this",
+      qos: Qos.services(),
+    ) {
       add.wait_for_service() escape {
         Shutdown -> console.print_line("shut down while waiting for the service")
       }
@@ -115,9 +126,11 @@ fn client_waiting_forever() {
 @entry(Driven.on_start)
 pub fn driven_node(name: String) -> Option[Table] {
   name match {
-    "echo"   -> Some(EchoDriven.table())
-    "turtle" -> Some(TurtleDriven.table())
-    _        -> None
+    "echo"           -> Some(EchoDriven.table())
+    "turtle"         -> Some(TurtleDriven.table())
+    "bench_echo"     -> Some(Bench.driven_table(False))
+    "bench_echo_raw" -> Some(Bench.driven_table(True))
+    _                -> None
   }
 }
 
@@ -126,3 +139,9 @@ pub fn driven_message(m: StringMsg) -> List[Out] { EchoDriven.upper(m) }
 
 @entry(Driven.on_tick)
 pub fn driven_tick(pose: Pose) -> List[Out] { TurtleDriven.tick(pose) }
+
+@entry(Bench.on_stamped)
+pub fn driven_bench_stamped(m: Stamped) -> List[Out] { Bench.echo_stamped(m) }
+
+@entry(Bench.on_raw)
+pub fn driven_bench_raw(m: RawArray) -> List[Out] { Bench.echo_raw(m) }

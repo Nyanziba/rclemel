@@ -1,0 +1,328 @@
+# The rclemel side of the benchmark (bench/README.md): `main bench <role> ...`. bench/run.py starts
+# these programs and reads the one JSON line each prints. Every role uses the topics and QoS below,
+# as the rclcpp and rclpy programs in bench/ do.
+#
+#   main bench echo events|ws                                  bench/ping -> bench/pong, decoded and re-encoded
+#   main bench pub events|ws <size> <rate_hz> <count> <warmup>  bench/oneway; rate 0 publishes as fast as it can
+#   main bench sub events|ws <size> <count> <warmup> <idle_ms>  latency of each message from bench/oneway
+#   main bench codec <size> <iters>                             encode and decode in a loop, no ROS
+#   main bench publish_cost <size> <iters>                      encode, then publish, in a loop
+#   main driven bench_echo | bench_echo_raw                     the echo in C-driven mode (see `driven_table`)
+
+import Bench.Stamped.{RawArray, STAMP, Stamped}
+import Bench.Stamped
+import Rcl.{
+  Events,
+  Executor,
+  Node,
+  Publish,
+  Publisher,
+  Rcl,
+  Subscribe,
+  Subscription,
+  Timer,
+  WaitSet,
+}
+import Rcl.Driven
+import Rcl.Driven.{Out, Table, Topic}
+import Rcl.Interface.{CdrError, Message}
+import Rcl.Qos
+import Rcl.Qos.{Qos}
+import Std.Bytes.{Bytes}
+import Std.Clock.{Clock}
+import Std.Console.{Console}
+import Std.Duration
+import Std.Process.{Args, Process}
+import Std.Task.{Task}
+
+pub const PING: Topic[Stamped] = Topic(name: "bench/ping")
+pub const PONG: Topic[Stamped] = Topic(name: "bench/pong")
+pub const RAW_PING: Topic[RawArray] = Topic(name: "bench/ping")
+pub const RAW_PONG: Topic[RawArray] = Topic(name: "bench/pong")
+const ONEWAY: String = "bench/oneway"
+
+## Reliable, volatile, the last 16: the same profile in every program of the benchmark.
+pub fn qos() -> Qos { Qos.keep_last(16) }
+
+## Time for discovery before a publisher starts, and for the last samples to arrive before it ends.
+const SETTLE_MS: Int = 2000
+
+pub fn main() {
+  with Process, Monotonic {
+    args <- Args
+    console <- Console
+    ex = executor_named(args.get(2))
+    (args.get(1), ex) match {
+      (Some("echo"), Some(e)) -> echo(e)
+      (Some("pub"), Some(e)) -> publish(e, int_arg(3), int_arg(4), int_arg(5), int_arg(6))
+      (Some("sub"), Some(e)) -> receive(e, int_arg(3), int_arg(4), int_arg(5), int_arg(6))
+      (Some("codec"), _) -> console.print_line(codec(int_arg(2), int_arg(3)))
+      (Some("publish_cost"), _) -> publish_cost(int_arg(2), int_arg(3))
+      _ -> console.print_error_line(
+        "usage: main bench echo|pub|sub events|ws ... | codec <size> <iters> | publish_cost <size> <iters>",
+      )
+    }
+  }
+}
+
+fn executor_named(name: Option[String]) -> Option[Executor] {
+  name match {
+    Some("events") -> Some(Events)
+    Some("ws")     -> Some(WaitSet)
+    _              -> None
+  }
+}
+
+## The `i`th argument as an Int, or -1.
+fn int_arg(i: Int) -> Int {
+  args <- Args
+  args.get(i) match {
+    Some(s) -> Int.parse(s) escape {
+      _ -> -1
+    }
+    None -> -1
+  }
+}
+
+## CLOCK_MONOTONIC in nanoseconds, the clock the rclcpp and rclpy programs stamp with.
+effect Stopwatch {
+  fn now_ns() -> Int64
+}
+
+handler Monotonic: Stopwatch {
+  fn now_ns() { monotonic_ns() }
+}
+
+@external(c, "./bench/clock.c", "rclemel_bench_now_ns")
+fn monotonic_ns() -> Int64
+
+fn now_ns() -> Int64 {
+  watch <- Stopwatch
+  watch.now_ns()
+}
+
+## Echoes every message of bench/ping to bench/pong. `take` decodes and `publish` encodes, as in a
+## node that reads and writes its messages.
+fn echo(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "bench_echo") {
+    with ping = Subscription[Stamped](topic: PING.name, qos: qos()), pong = Publisher[Stamped](
+      topic: PONG.name,
+      qos: qos(),
+    ) {
+      Rcl.each(ping, |m| pong.publish(m))
+    }
+  }
+}
+
+## Publishes `warmup + count` messages of `size` data bytes, at `rate` per second on a Timer or
+## back to back when `rate` is 0. Prints `begin` after the warmup and `end` after the last.
+fn publish(executor: Executor, size: Int, rate: Int, count: Int, warmup: Int) {
+  with Process, Rcl(executor:), Node(name: "bench_pub") {
+    console <- Console
+    clock <- Clock
+    fill = Stamped.zeros(size - STAMP)
+    with out = Publisher[Stamped](topic: ONEWAY, qos: qos()) {
+      clock.sleep(SETTLE_MS)
+      if rate <= 0 {
+        loop next(i: 0) {
+          if i < warmup + count {
+            send(out, fill, i, warmup)
+            next(i: i + 1)
+          } else {
+            ()
+          }
+        }
+      } else {
+        with tick = Timer(period: Duration.milliseconds(Int64.from_int(Int.max(1, 1000 / rate)))) {
+          loop next(i: 0) {
+            if i < warmup + count {
+              tick.tick()
+              send(out, fill, i, warmup)
+              next(i: i + 1)
+            } else {
+              ()
+            }
+          }
+        }
+      }
+      console.print_line("end")
+      clock.sleep(SETTLE_MS)
+    }
+  }
+}
+
+fn send(out: use Publish[Stamped], fill: Bytes, i: Int, warmup: Int) {
+  console <- Console
+  if i == warmup { console.print_line("begin") }
+  out.publish(Stamped(seq: Int64.from_int(i), sent_ns: now_ns(), fill:))
+}
+
+## What one wait for a sample gave.
+enum Step {
+  Got(m: Stamped)
+  Undecodable
+  Over
+}
+
+## What a subscriber counted. `lat_ns` is newest first.
+type Tally(got: Int, bad: Int, max_seq: Int64, first_ns: Int64, last_ns: Int64, lat_ns: List[Int64])
+
+## Takes `count` messages after the first `warmup` sequence numbers, or until nothing arrives for
+## `idle_ms`, and prints each one's latency (receive time after decoding minus send time).
+fn receive(executor: Executor, size: Int, count: Int, warmup: Int, idle_ms: Int) {
+  with Process, Rcl(executor:), Node(name: "bench_sub") {
+    console <- Console
+    with input = Subscription[Stamped](topic: ONEWAY, qos: qos()) {
+      zero = Int64.from_int(0)
+      t = loop next(
+        t: Tally(
+          got: 0,
+          bad: 0,
+          max_seq: Int64.from_int(-1),
+          first_ns: zero,
+          last_ns: zero,
+          lat_ns: [],
+        ),
+      ) {
+        if t.got == count {
+          t
+        } else {
+          wait_step(input, idle_ms) match {
+            Over        -> t
+            Undecodable -> next(t: Tally(bad: t.bad + 1, ..t))
+            Got(m) -> {
+              now = now_ns()
+              if Int64.to_int(m.seq) < warmup {
+                next(t:)
+              } else {
+                wrong = if Bytes.size(m.fill) + STAMP == size { 0 } else { 1 }
+                next(
+                  t: Tally(
+                    got: t.got + 1,
+                    bad: t.bad + wrong,
+                    max_seq: Int64.max(t.max_seq, m.seq),
+                    first_ns: if t.got == 0 { now } else { t.first_ns },
+                    last_ns: now,
+                    lat_ns: [now - m.sent_ns, ..t.lat_ns],
+                  ),
+                )
+              }
+            }
+          }
+        }
+      }
+      lats = List.join(List.map(List.reverse(t.lat_ns), Int64.to_string), ",")
+      console.print_line(
+        "{\"role\":\"sub\",\"got\":#{t.got},\"bad\":#{t.bad},\"max_seq\":#{Int64.to_string(t.max_seq)},\"first_ns\":#{Int64.to_string(t.first_ns)},\"last_ns\":#{Int64.to_string(t.last_ns)},\"lat_ns\":[#{lats}]}",
+      )
+    }
+  }
+}
+
+fn wait_step(input: use Subscribe[Stamped], idle_ms: Int) -> Step {
+  {
+    Task.timeout(idle_ms, || input.take()) match {
+      Some(m) -> Got(m:)
+      None    -> Over
+    }
+  } escape {
+    CdrError(..) -> Undecodable
+    _            -> Over
+  }
+}
+
+## Encodes `iters` messages of `size` data bytes, then decodes one encoding `iters` times. The JSON
+## carries a checksum of what the loops produced, so neither loop is work nobody used.
+fn codec(size: Int, iters: Int) -> String {
+  msg = Stamped(
+    seq: Int64.from_int(1),
+    sent_ns: Int64.from_int(2),
+    fill: Stamped.zeros(size - STAMP),
+  )
+  t0 = now_ns()
+  encoded = loop next(i: 0, acc: Int64.from_int(0)) {
+    if i == iters {
+      acc
+    } else {
+      cdr = Message.encode(Stamped(seq: Int64.from_int(i), ..msg))
+      next(i: i + 1, acc: acc + Int64.from_int(Bytes.size(cdr)))
+    }
+  }
+  t1 = now_ns()
+  cdr = Message.encode(msg)
+  decoded = loop next(i: 0, acc: Int64.from_int(0)) {
+    if i == iters {
+      acc
+    } else {
+      back: Stamped = Message.decode(cdr) escape {
+        CdrError(..) -> panic("the codec cannot decode its own encoding")
+      }
+      next(i: i + 1, acc: acc + back.seq + Int64.from_int(Bytes.size(back.fill)))
+    }
+  }
+  t2 = now_ns()
+  n = Int64.from_int(iters)
+  "{\"role\":\"codec\",\"size\":#{size},\"iters\":#{iters},\"encode_ns\":#{Int64.to_string((t1 - t0) / n)},\"decode_ns\":#{Int64.to_string((t2 - t1) / n)},\"check\":#{Int64.to_string(encoded + decoded)}}"
+}
+
+## The cost of `publish` on the Events executor with a subscriber matched (bench/run.py starts one),
+## next to the cost of encoding alone in the same process.
+fn publish_cost(size: Int, iters: Int) {
+  with Process, Rcl(executor: Events), Node(name: "bench_publish_cost") {
+    console <- Console
+    clock <- Clock
+    fill = Stamped.zeros(size - STAMP)
+    with out = Publisher[Stamped](topic: ONEWAY, qos: qos()) {
+      clock.sleep(SETTLE_MS)
+      t0 = now_ns()
+      loop next(i: 0) {
+        if i < iters {
+          out.publish(Stamped(seq: Int64.from_int(i), sent_ns: now_ns(), fill:))
+          next(i: i + 1)
+        } else {
+          ()
+        }
+      }
+      t1 = now_ns()
+      enc = codec(size, iters)
+      console.print_line(
+        "{\"role\":\"publish_cost\",\"size\":#{size},\"iters\":#{iters},\"publish_ns\":#{Int64.to_string((t1 - t0) / Int64.from_int(iters))},\"codec\":#{enc}}",
+      )
+    }
+  }
+}
+
+# ---- The echo in C-driven mode (docs/design/c-driven.md) ----
+#
+# `main.emel` binds `echo_stamped` and `echo_raw` with `@entry` to the two adapters below. They are
+# separate from `Driven.on_message`, which the echo example already binds: a program has one fn per
+# adapter.
+
+## The table of `main driven bench_echo` (decode and re-encode) or `bench_echo_raw` (pass the CDR).
+pub fn driven_table(raw: Bool) -> Table {
+  if raw {
+    Driven.table(
+      "bench_echo",
+      [Driven.each_to(RAW_PING, qos(), "rclemel_bench_on_raw"), Driven.publisher(RAW_PONG, qos())],
+    )
+  } else {
+    Driven.table(
+      "bench_echo",
+      [Driven.each_to(PING, qos(), "rclemel_bench_on_stamped"), Driven.publisher(PONG, qos())],
+    )
+  }
+}
+
+pub fn echo_stamped(m: Stamped) -> List[Out] { [Driven.send(PONG, m)] }
+
+pub fn echo_raw(m: RawArray) -> List[Out] { [Driven.send(RAW_PONG, m)] }
+
+@export(c, "rclemel_bench_on_stamped")
+pub fn on_stamped[M: Message, E](app: fn(M) -> List[Out] fails E uses {}, cdr: Bytes) -> Bytes {
+  Driven.handle(app, cdr)
+}
+
+@export(c, "rclemel_bench_on_raw")
+pub fn on_raw[M: Message, E](app: fn(M) -> List[Out] fails E uses {}, cdr: Bytes) -> Bytes {
+  Driven.handle(app, cdr)
+}
