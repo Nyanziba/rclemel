@@ -1,0 +1,66 @@
+# Which QoS values an entity refuses, and the DDS rule that makes two of them incompatible.
+
+import Rcl.Qos
+import Rcl.Qos.{
+  AtMost,
+  DeadlinePolicy,
+  DurabilityPolicy,
+  LeaseDurationPolicy,
+  LivelinessPolicy,
+  ManualByTopic,
+  OtherPolicy,
+  Qos,
+  ReliabilityPolicy,
+  Unlimited,
+}
+import Std.Duration
+
+fn ms(n: Int) -> Qos.Limit { AtMost(duration: Duration.milliseconds(Int64.from_int(n))) }
+
+@test
+fn every_profile_sets_every_field_and_passes_the_check() {
+  q = Qos.keep_last(10)
+  assert (q.deadline, q.lifespan, q.liveliness) == (Unlimited, Unlimited, Qos.Automatic(lease: Unlimited))
+  assert List.map([q, Qos.sensor_data(), Qos.services(), Qos.transient_local(1)], Qos.check) == [None, None, None, None]
+}
+
+@test
+fn a_zero_or_negative_time_is_refused_because_rmw_reads_0_as_its_default() {
+  q = Qos.keep_last(10)
+  assert Qos.check(Qos(deadline: ms(0), ..q)) != None
+  assert Qos.check(Qos(lifespan: ms(-5), ..q)) != None
+  assert Qos.check(Qos(liveliness: ManualByTopic(lease: ms(0)), ..q)) != None
+  assert Qos.check(Qos(deadline: ms(100), lifespan: ms(1), liveliness: ManualByTopic(lease: ms(1)), ..q)) == None
+}
+
+@test
+fn a_writer_that_offers_less_than_the_reader_requests_is_incompatible() {
+  q = Qos.keep_last(10)
+  assert Qos.incompatible(Qos.sensor_data(), q) == Some(ReliabilityPolicy)
+  assert Qos.incompatible(q, Qos.sensor_data()) == None
+  assert Qos.incompatible(q, Qos.transient_local(10)) == Some(DurabilityPolicy)
+  assert Qos.incompatible(Qos.transient_local(10), q) == None
+  assert Qos.incompatible(Qos(deadline: ms(200), ..q), Qos(deadline: ms(100), ..q)) == Some(DeadlinePolicy)
+  assert Qos.incompatible(Qos(deadline: ms(100), ..q), Qos(deadline: ms(200), ..q)) == None
+  assert Qos.incompatible(q, Qos(deadline: ms(100), ..q)) == Some(DeadlinePolicy)
+  assert Qos.incompatible(Qos(deadline: ms(100), ..q), q) == None
+  manual = Qos(liveliness: ManualByTopic(lease: Unlimited), ..q)
+  assert Qos.incompatible(q, manual) == Some(LivelinessPolicy)
+  assert Qos.incompatible(manual, q) == None
+  short = Qos(liveliness: Qos.Automatic(lease: ms(100)), ..q)
+  assert Qos.incompatible(q, short) == Some(LeaseDurationPolicy)
+  assert Qos.incompatible(short, q) == None
+}
+
+@test
+fn policies_come_from_rmw_bits() {
+  assert List.map([16, 2, 4, 8, 256, 1024], Qos.policy_of) == [
+    ReliabilityPolicy, DurabilityPolicy, DeadlinePolicy, LivelinessPolicy, LeaseDurationPolicy, OtherPolicy(code: 1024),
+  ]
+}
+
+@test
+fn the_c_encoding_uses_minus_one_for_unlimited() {
+  q = Qos(deadline: ms(250), liveliness: ManualByTopic(lease: ms(1500)), ..Qos.keep_last(1))
+  assert (Qos.deadline_ms(q), Qos.lifespan_ms(q), Qos.liveliness_code(q), Qos.lease_ms(q)) == (250, -1, 3, 1500)
+}

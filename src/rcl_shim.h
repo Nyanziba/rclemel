@@ -285,14 +285,21 @@ int64_t rclem_node_open(void *ctx, const char *name);
 void rclem_node_close(int64_t node);
 
 int64_t rclem_publisher_open(int64_t node, const char *topic, const char *type_name, int32_t history,
-                             int32_t depth, int32_t reliability, int32_t durability);
+                             int32_t depth, int32_t reliability, int32_t durability,
+                             int64_t deadline_ms, int64_t lifespan_ms, int32_t liveliness,
+                             int64_t lease_ms);
 int64_t rclem_subscription_open(int64_t node, const char *topic, const char *type_name,
                                 int32_t history, int32_t depth, int32_t reliability,
-                                int32_t durability);
+                                int32_t durability, int64_t deadline_ms, int64_t lifespan_ms,
+                                int32_t liveliness, int64_t lease_ms);
 int64_t rclem_service_open(int64_t node, const char *name, const char *type_name, int32_t history,
-                           int32_t depth, int32_t reliability, int32_t durability);
+                           int32_t depth, int32_t reliability, int32_t durability,
+                           int64_t deadline_ms, int64_t lifespan_ms, int32_t liveliness,
+                           int64_t lease_ms);
 int64_t rclem_client_open(int64_t node, const char *name, const char *type_name, int32_t history,
-                          int32_t depth, int32_t reliability, int32_t durability);
+                          int32_t depth, int32_t reliability, int32_t durability,
+                          int64_t deadline_ms, int64_t lifespan_ms, int32_t liveliness,
+                          int64_t lease_ms);
 int64_t rclem_timer_open(int64_t node, int64_t period_ms);
 void rclem_slot_close(int64_t slot);
 

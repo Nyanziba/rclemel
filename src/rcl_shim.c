@@ -722,16 +722,33 @@ static bool service_types(const char *type_name, rclem_srv_types *out) {
   return true;
 }
 
-static rmw_qos_profile_t qos_of(int32_t history, int32_t depth, int32_t reliability,
-                                int32_t durability, rmw_qos_profile_t base) {
-  rmw_qos_profile_t q = base; /* deadline, lifespan, liveliness: rmw defaults (phase 1) */
-  q.history = history ? RMW_QOS_POLICY_HISTORY_KEEP_ALL : RMW_QOS_POLICY_HISTORY_KEEP_LAST;
-  q.depth = (size_t)(depth > 0 ? depth : 0);
-  q.reliability =
+/* ms < 0 is infinite. */
+static rmw_time_t time_of(int64_t ms) {
+  if (ms < 0) return (rmw_time_t)RMW_DURATION_INFINITE;
+  return (rmw_time_t){(uint64_t)(ms / 1000), (uint64_t)(ms % 1000) * 1000000u};
+}
+
+/* The whole profile from the arguments: no field is left to an rmw default. A time of 0 is
+ * refused here too (Qos.check refuses it first), because rmw would read it as its default. */
+static bool qos_of(int32_t history, int32_t depth, int32_t reliability, int32_t durability,
+                   int64_t deadline_ms, int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms,
+                   rmw_qos_profile_t *q) {
+  if (deadline_ms == 0 || lifespan_ms == 0 || lease_ms == 0)
+    return fail_msg("a QoS time of 0 means the rmw default; use a positive time or infinite"), false;
+  memset(q, 0, sizeof *q);
+  q->history = history ? RMW_QOS_POLICY_HISTORY_KEEP_ALL : RMW_QOS_POLICY_HISTORY_KEEP_LAST;
+  q->depth = (size_t)(depth > 0 ? depth : 0);
+  q->reliability =
     reliability ? RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT : RMW_QOS_POLICY_RELIABILITY_RELIABLE;
-  q.durability =
+  q->durability =
     durability ? RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL : RMW_QOS_POLICY_DURABILITY_VOLATILE;
-  return q;
+  q->deadline = time_of(deadline_ms);
+  q->lifespan = time_of(lifespan_ms);
+  q->liveliness = liveliness == 3 ? RMW_QOS_POLICY_LIVELINESS_MANUAL_BY_TOPIC
+                                  : RMW_QOS_POLICY_LIVELINESS_AUTOMATIC;
+  q->liveliness_lease_duration = time_of(lease_ms);
+  q->avoid_ros_namespace_conventions = false;
+  return true;
 }
 
 static rclem_slot *entity_slot(int64_t node_h, rclem_kind kind) {
@@ -777,13 +794,16 @@ static rcl_ret_t set_cli_cb(const void *e, rcl_event_callback_t cb, const void *
 
 int64_t rclem_publisher_open(int64_t node_h, const char *topic, const char *type_name,
                              int32_t history, int32_t depth, int32_t reliability,
-                             int32_t durability) {
+                             int32_t durability, int64_t deadline_ms,
+                             int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms) {
   rclem_slot *s = entity_slot(node_h, RCLEM_PUBLISHER);
   if (!s) return 0;
   if (!(s->msg_types = message_types(type_name, ""))) return slot_free(s), 0;
   s->rcl.publisher = rcl_get_zero_initialized_publisher();
   rcl_publisher_options_t opts = rcl_publisher_get_default_options();
-  opts.qos = qos_of(history, depth, reliability, durability, opts.qos);
+  if (!qos_of(history, depth, reliability, durability, deadline_ms, lifespan_ms, liveliness,
+              lease_ms, &opts.qos))
+    return slot_free(s), 0;
   if (rcl_publisher_init(&s->rcl.publisher, &s->node->rcl.node, s->msg_types, topic, &opts) !=
       RCL_RET_OK) {
     fail_rcl("rcl_publisher_init");
@@ -795,13 +815,16 @@ int64_t rclem_publisher_open(int64_t node_h, const char *topic, const char *type
 
 int64_t rclem_subscription_open(int64_t node_h, const char *topic, const char *type_name,
                                 int32_t history, int32_t depth, int32_t reliability,
-                                int32_t durability) {
+                                int32_t durability, int64_t deadline_ms,
+                                int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms) {
   rclem_slot *s = entity_slot(node_h, RCLEM_SUBSCRIPTION);
   if (!s) return 0;
   if (!(s->msg_types = message_types(type_name, ""))) return slot_free(s), 0;
   s->rcl.subscription = rcl_get_zero_initialized_subscription();
   rcl_subscription_options_t opts = rcl_subscription_get_default_options();
-  opts.qos = qos_of(history, depth, reliability, durability, opts.qos);
+  if (!qos_of(history, depth, reliability, durability, deadline_ms, lifespan_ms, liveliness,
+              lease_ms, &opts.qos))
+    return slot_free(s), 0;
   if (rcl_subscription_init(&s->rcl.subscription, &s->node->rcl.node, s->msg_types, topic,
                             &opts) != RCL_RET_OK) {
     fail_rcl("rcl_subscription_init");
@@ -818,13 +841,16 @@ int64_t rclem_subscription_open(int64_t node_h, const char *topic, const char *t
 
 int64_t rclem_service_open(int64_t node_h, const char *name, const char *type_name,
                            int32_t history, int32_t depth, int32_t reliability,
-                           int32_t durability) {
+                           int32_t durability, int64_t deadline_ms,
+                           int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms) {
   rclem_slot *s = entity_slot(node_h, RCLEM_SERVICE);
   if (!s) return 0;
   if (!service_types(type_name, &s->srv_types)) return slot_free(s), 0;
   s->rcl.service = rcl_get_zero_initialized_service();
   rcl_service_options_t opts = rcl_service_get_default_options();
-  opts.qos = qos_of(history, depth, reliability, durability, opts.qos);
+  if (!qos_of(history, depth, reliability, durability, deadline_ms, lifespan_ms, liveliness,
+              lease_ms, &opts.qos))
+    return slot_free(s), 0;
   if (rcl_service_init(&s->rcl.service, &s->node->rcl.node, s->srv_types.service, name, &opts) !=
       RCL_RET_OK) {
     fail_rcl("rcl_service_init");
@@ -841,13 +867,16 @@ int64_t rclem_service_open(int64_t node_h, const char *name, const char *type_na
 
 int64_t rclem_client_open(int64_t node_h, const char *name, const char *type_name,
                           int32_t history, int32_t depth, int32_t reliability,
-                          int32_t durability) {
+                          int32_t durability, int64_t deadline_ms,
+                          int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms) {
   rclem_slot *s = entity_slot(node_h, RCLEM_CLIENT);
   if (!s) return 0;
   if (!service_types(type_name, &s->srv_types)) return slot_free(s), 0;
   s->rcl.client = rcl_get_zero_initialized_client();
   rcl_client_options_t opts = rcl_client_get_default_options();
-  opts.qos = qos_of(history, depth, reliability, durability, opts.qos);
+  if (!qos_of(history, depth, reliability, durability, deadline_ms, lifespan_ms, liveliness,
+              lease_ms, &opts.qos))
+    return slot_free(s), 0;
   if (rcl_client_init(&s->rcl.client, &s->node->rcl.node, s->srv_types.service, name, &opts) !=
       RCL_RET_OK) {
     fail_rcl("rcl_client_init");

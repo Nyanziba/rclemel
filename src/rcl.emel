@@ -480,18 +480,19 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
   fn close_node(node) { node_close(node.raw) }
 
   fn open(node, spec) {
+    refuse_qos(spec)
     raw = spec match {
       PublisherSpec(topic:, type_name:, qos:) -> {
-        publisher_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        publisher_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos), Qos.deadline_ms(qos), Qos.lifespan_ms(qos), Qos.liveliness_code(qos), Qos.lease_ms(qos))
       }
       SubscriptionSpec(topic:, type_name:, qos:) -> {
-        subscription_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        subscription_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos), Qos.deadline_ms(qos), Qos.lifespan_ms(qos), Qos.liveliness_code(qos), Qos.lease_ms(qos))
       }
       ServiceSpec(name:, type_name:, qos:) -> {
-        service_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        service_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos), Qos.deadline_ms(qos), Qos.lifespan_ms(qos), Qos.liveliness_code(qos), Qos.lease_ms(qos))
       }
       ClientSpec(name:, type_name:, qos:) -> {
-        client_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        client_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos), Qos.deadline_ms(qos), Qos.lifespan_ms(qos), Qos.liveliness_code(qos), Qos.lease_ms(qos))
       }
       TimerSpec(period_ms:) -> timer_open(node.raw, period_ms)
     }
@@ -573,6 +574,21 @@ fn reliability(q: Qos) -> Int { Qos.reliability_code(q) }
 
 fn durability(q: Qos) -> Int { Qos.durability_code(q) }
 
+## Fails with what `Qos.check` finds wrong in the QoS of `spec`.
+fn refuse_qos(spec: Spec) -> () fails RclError {
+  qos = spec match {
+    PublisherSpec(qos:, ..) -> Some(qos)
+    SubscriptionSpec(qos:, ..) -> Some(qos)
+    ServiceSpec(qos:, ..) -> Some(qos)
+    ClientSpec(qos:, ..) -> Some(qos)
+    TimerSpec(_) -> None
+  }
+  Option.and_then(qos, Qos.check) match {
+    Some(message) -> fail RclError(message:)
+    None -> ()
+  }
+}
+
 ## Raises the failure that `status` reports.
 fn raise(status: Int) -> Never fails Shutdown | RclError {
   if status == SHUTDOWN { fail Shutdown } else { fail RclError(message: last_error()) }
@@ -639,6 +655,10 @@ fn publisher_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+  deadline_ms: Int64,
+  lifespan_ms: Int64,
+  liveliness: Int,
+  lease_ms: Int64,
 ) -> Int64
 
 @external(c, "./rcl_shim.c", "rclem_subscription_open")
@@ -650,6 +670,10 @@ fn subscription_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+  deadline_ms: Int64,
+  lifespan_ms: Int64,
+  liveliness: Int,
+  lease_ms: Int64,
 ) -> Int64
 
 @external(c, "./rcl_shim.c", "rclem_service_open")
@@ -661,6 +685,10 @@ fn service_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+  deadline_ms: Int64,
+  lifespan_ms: Int64,
+  liveliness: Int,
+  lease_ms: Int64,
 ) -> Int64
 
 @external(c, "./rcl_shim.c", "rclem_client_open")
@@ -672,6 +700,10 @@ fn client_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+  deadline_ms: Int64,
+  lifespan_ms: Int64,
+  liveliness: Int,
+  lease_ms: Int64,
 ) -> Int64
 
 @external(c, "./rcl_shim.c", "rclem_timer_open")
@@ -795,6 +827,7 @@ pub handler TestRos: Ros + Port + Wait {
     clock <- Clock
     now = Instant.to_unix_milliseconds(clock.now())
     w = live()
+    refuse_qos(spec)
     (kind, name, type_name, depth, period) = spec match {
       PublisherSpec(topic:, type_name:, qos:) -> (PublisherKind, topic, type_name, Qos.depth(qos), 0)
       SubscriptionSpec(topic:, type_name:, qos:) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
