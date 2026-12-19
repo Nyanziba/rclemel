@@ -82,3 +82,15 @@ pub fn durability_code(qos: Qos) -> Int {
     TransientLocal -> 1
   }
 }
+
+## The profile with these codes; None when one of them is not a code above (-1 from C: a policy
+## that `Qos` cannot hold).
+pub fn from_codes(history: Int, depth: Int, reliability: Int, durability: Int) -> Option[Qos] {
+  h = if history == 0 { Some(KeepLast(depth:)) } else if history == 1 { Some(KeepAll) } else { None }
+  r = if reliability == 0 { Some(Reliable) } else if reliability == 1 { Some(BestEffort) } else { None }
+  d = if durability == 0 { Some(Volatile) } else if durability == 1 { Some(TransientLocal) } else { None }
+  (h, r, d) match {
+    (Some(history), Some(reliability), Some(durability)) -> Some(Qos(history:, reliability:, durability:))
+    _ -> None
+  }
+}

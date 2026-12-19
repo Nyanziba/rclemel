@@ -377,6 +377,11 @@ static void ws_fail_members(rclem_ctx *ctx) {
   }
 }
 
+/* The guard condition rcl triggers when the graph seen by the slot's node changes. */
+static const rcl_guard_condition_t *graph_condition(rclem_slot *s) {
+  return s->node ? rcl_node_get_graph_guard_condition(&s->node->rcl.node) : NULL;
+}
+
 static void *wait_main(void *arg) {
   rclem_ctx *ctx = arg;
   rcl_allocator_t alloc = rcl_get_default_allocator();
@@ -385,7 +390,7 @@ static void *wait_main(void *arg) {
   pthread_mutex_lock(&ctx->ws_lock);
   while (!atomic_load(&ctx->shutdown)) {
     /* Snapshot the watched members (a slot is watched only while a task is parked on it). */
-    size_t n = 0, nsub = 0, nsrv = 0, ncli = 0, ntim = 0;
+    size_t n = 0, nsub = 0, nsrv = 0, ncli = 0, ntim = 0, ngraph = 0;
     for (rclem_slot *s = ctx->ws_members; s; s = s->ws_next) {
       if (!s->watched) continue;
       if (n == cap) {
@@ -398,13 +403,14 @@ static void *wait_main(void *arg) {
         case RCLEM_SERVICE: nsrv++; break;
         case RCLEM_CLIENT: ncli++; break;
         case RCLEM_TIMER: ntim++; break;
+        case RCLEM_GRAPH: ngraph++; break;
         default: break;
       }
     }
     ctx->ws_in_wait = true;
     /* Build the wait set while still holding ws_lock: closers wait for ws_in_wait to clear before
      * finalizing a member, so every pointer added here stays valid through rcl_wait. */
-    rcl_ret_t r = rcl_wait_set_resize(&ctx->ws, nsub, 1, ntim, ncli, nsrv, 0);
+    rcl_ret_t r = rcl_wait_set_resize(&ctx->ws, nsub, 1 + ngraph, ntim, ncli, nsrv, 0);
     if (r == RCL_RET_OK) r = rcl_wait_set_clear(&ctx->ws);
     if (r == RCL_RET_OK) r = rcl_wait_set_add_guard_condition(&ctx->ws, &ctx->ws_wake, NULL);
     for (size_t i = 0; i < n && r == RCL_RET_OK; i++) {
@@ -417,6 +423,15 @@ static void *wait_main(void *arg) {
         case RCLEM_SERVICE: r = rcl_wait_set_add_service(&ctx->ws, &s->rcl.service, NULL); break;
         case RCLEM_CLIENT: r = rcl_wait_set_add_client(&ctx->ws, &s->rcl.client, NULL); break;
         case RCLEM_TIMER: r = rcl_wait_set_add_timer(&ctx->ws, &s->rcl.timer, NULL); break;
+        case RCLEM_GRAPH: {
+          const rcl_guard_condition_t *gc = graph_condition(s);
+          if (!gc) break;
+          bool added = false; /* several waiters on one node share its guard condition */
+          for (size_t k = 0; k < ctx->ws.size_of_guard_conditions && !added; k++)
+            added = ctx->ws.guard_conditions[k] == gc;
+          if (!added) r = rcl_wait_set_add_guard_condition(&ctx->ws, gc, NULL);
+          break;
+        }
         default: break;
       }
     }
@@ -450,6 +465,11 @@ static void *wait_main(void *arg) {
           ready = ctx->ws.clients[k] == &s->rcl.client;
         for (size_t k = 0; k < ctx->ws.size_of_timers && !ready; k++)
           ready = ctx->ws.timers[k] == &s->rcl.timer;
+        if (atomic_load(&s->kind) == RCLEM_GRAPH) {
+          const rcl_guard_condition_t *gc = graph_condition(s);
+          for (size_t k = 0; k < ctx->ws.size_of_guard_conditions && gc && !ready; k++)
+            ready = ctx->ws.guard_conditions[k] == gc;
+        }
         if (!ready) continue;
         s->watched = false;
         notify_ready(s);
@@ -888,6 +908,16 @@ int64_t rclem_timer_open(int64_t node_h, int64_t period_ms) {
   return handle_of(s);
 }
 
+/* A waiter on the node's graph guard condition. Nothing to finalize: the condition is the node's. */
+int64_t rclem_graph_open(int64_t node_h) {
+  rclem_slot *s = entity_slot(node_h, RCLEM_GRAPH);
+  if (!s) return 0;
+  if (wait_thread_start(s->ctx) != RCLEM_OK) return slot_free(s), 0;
+  s->readiness = RCLEM_BY_WAIT_SET;
+  ws_join(s->ctx, s);
+  return handle_of(s);
+}
+
 /* The release of an entity handler. */
 void rclem_slot_close(int64_t h) {
   rclem_slot *s = lookup(h);
@@ -1261,6 +1291,149 @@ int32_t rclem_slot_matched(int64_t h) {
 int64_t rclem_slot_taken_at(int64_t h) {
   rclem_slot *s = lookup(h);
   return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_at : 0;
+}
+
+/* ---- Graph queries (runtime thread): one rcl call, answered as text (rcl.emel, Rcl.Discovery) ---- */
+
+typedef struct rclem_text {
+  char *p;
+  size_t len, cap;
+} rclem_text;
+
+static void text_add(rclem_text *t, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  if (n < 0) return;
+  if (t->len + (size_t)n + 1 > t->cap) {
+    size_t cap = t->cap ? t->cap : 256;
+    while (cap < t->len + (size_t)n + 1) cap *= 2;
+    char *p = realloc(t->p, cap);
+    if (!p) return;
+    t->p = p;
+    t->cap = cap;
+  }
+  va_start(ap, fmt);
+  vsnprintf(t->p + t->len, (size_t)n + 1, fmt, ap);
+  va_end(ap);
+  t->len += (size_t)n;
+}
+
+/* The answer: the text with the status OK, or "" with the status of the failure. */
+static char *text_done(rclem_text *t, int32_t status) {
+  if (status != RCLEM_OK || !t->p) {
+    free(t->p);
+    if (status == RCLEM_OK) set_status(RCLEM_OK);
+    return strdup("");
+  }
+  set_status(RCLEM_OK);
+  return t->p;
+}
+
+static rcl_node_t *live_node(int64_t h, int32_t *status) {
+  rclem_slot *s = lookup(h);
+  if (!s || atomic_load(&s->kind) != RCLEM_NODE) {
+    *status = fail_msg("stale node handle");
+    return NULL;
+  }
+  if (atomic_load(&s->ctx->shutdown)) {
+    *status = set_status(RCLEM_SHUTDOWN);
+    return NULL;
+  }
+  *status = RCLEM_OK;
+  return &s->rcl.node;
+}
+
+static void add_names_and_types(rclem_text *t, const rcl_names_and_types_t *nt) {
+  for (size_t i = 0; i < nt->names.size; i++) {
+    text_add(t, "%s", nt->names.data[i]);
+    for (size_t k = 0; k < nt->types[i].size; k++) text_add(t, "\t%s", nt->types[i].data[k]);
+    text_add(t, "\n");
+  }
+}
+
+static char *names_and_types(int64_t h, bool services) {
+  int32_t st;
+  rclem_text t = {0};
+  rcl_node_t *node = live_node(h, &st);
+  if (!node) return text_done(&t, st);
+  rcl_allocator_t alloc = rcl_get_default_allocator();
+  rcl_names_and_types_t nt = rcl_get_zero_initialized_names_and_types();
+  rcl_ret_t r = services ? rcl_get_service_names_and_types(node, &alloc, &nt)
+                         : rcl_get_topic_names_and_types(node, &alloc, false, &nt);
+  if (r != RCL_RET_OK) {
+    st = fail_rcl(services ? "rcl_get_service_names_and_types" : "rcl_get_topic_names_and_types");
+  } else {
+    add_names_and_types(&t, &nt);
+  }
+  ignore(rcl_names_and_types_fini(&nt));
+  return text_done(&t, st);
+}
+
+char *rclem_node_topics(int64_t h) { return names_and_types(h, false); }
+
+char *rclem_node_services(int64_t h) { return names_and_types(h, true); }
+
+char *rclem_node_names(int64_t h) {
+  int32_t st;
+  rclem_text t = {0};
+  rcl_node_t *node = live_node(h, &st);
+  if (!node) return text_done(&t, st);
+  rcutils_string_array_t names = rcutils_get_zero_initialized_string_array();
+  rcutils_string_array_t namespaces = rcutils_get_zero_initialized_string_array();
+  if (rcl_get_node_names(node, rcl_get_default_allocator(), &names, &namespaces) != RCL_RET_OK) {
+    st = fail_rcl("rcl_get_node_names");
+  } else {
+    for (size_t i = 0; i < names.size && i < namespaces.size; i++)
+      text_add(&t, "%s\t%s\n", names.data[i], namespaces.data[i]);
+  }
+  ignore(rcutils_string_array_fini(&names));
+  ignore(rcutils_string_array_fini(&namespaces));
+  return text_done(&t, st);
+}
+
+/* QoS policies in the codes of qos.emel, -1 for one it cannot hold. */
+static int history_code(rmw_qos_history_policy_t p) {
+  return p == RMW_QOS_POLICY_HISTORY_KEEP_LAST ? 0 : p == RMW_QOS_POLICY_HISTORY_KEEP_ALL ? 1 : -1;
+}
+static int reliability_code(rmw_qos_reliability_policy_t p) {
+  return p == RMW_QOS_POLICY_RELIABILITY_RELIABLE      ? 0
+         : p == RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT ? 1
+                                                       : -1;
+}
+static int durability_code(rmw_qos_durability_policy_t p) {
+  return p == RMW_QOS_POLICY_DURABILITY_VOLATILE          ? 0
+         : p == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL ? 1
+                                                          : -1;
+}
+
+static int32_t add_endpoints(rclem_text *t, rcl_node_t *node, const char *topic, bool publishers) {
+  rcl_allocator_t alloc = rcl_get_default_allocator();
+  rcl_topic_endpoint_info_array_t info = rcl_get_zero_initialized_topic_endpoint_info_array();
+  rcl_ret_t r = publishers ? rcl_get_publishers_info_by_topic(node, &alloc, topic, false, &info)
+                           : rcl_get_subscriptions_info_by_topic(node, &alloc, topic, false, &info);
+  if (r != RCL_RET_OK)
+    return fail_rcl(publishers ? "rcl_get_publishers_info_by_topic"
+                               : "rcl_get_subscriptions_info_by_topic");
+  for (size_t i = 0; i < info.size; i++) {
+    const rmw_topic_endpoint_info_t *e = &info.info_array[i];
+    const rmw_qos_profile_t *q = &e->qos_profile;
+    text_add(t, "%s\t%s\t%s\t%s\t%d\t%zu\t%d\t%d\n", publishers ? "P" : "S", e->node_name,
+             e->node_namespace, e->topic_type, history_code(q->history), q->depth,
+             reliability_code(q->reliability), durability_code(q->durability));
+  }
+  ignore(rmw_topic_endpoint_info_array_fini(&info, &alloc));
+  return RCLEM_OK;
+}
+
+char *rclem_node_endpoints(int64_t h, const char *topic) {
+  int32_t st;
+  rclem_text t = {0};
+  rcl_node_t *node = live_node(h, &st);
+  if (node) st = add_endpoints(&t, node, topic, true);
+  if (st == RCLEM_OK) st = add_endpoints(&t, node, topic, false);
+  return text_done(&t, st);
 }
 
 /* ---- Parking (runtime thread) ---- */

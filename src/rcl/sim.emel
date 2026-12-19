@@ -10,7 +10,10 @@
 import Std.Bytes.{Bytes}
 import Std.Map.{Map}
 import Rcl.Cdr
+import Rcl.Discovery.{Endpoint, NameAndTypes, NodeName, TopicEndpoints}
 import Rcl.Interface.{CdrError, Message}
+import Rcl.Qos
+import Rcl.Qos.{Qos}
 
 ## Virtual milliseconds a waiter sleeps before it looks at the World again, when nothing it waits
 ## for has a due time. Delivery inside a test therefore takes at most this long in virtual time.
@@ -22,6 +25,8 @@ pub enum Kind {
   ServiceKind
   ClientKind
   TimerKind
+  ## A graph watcher (`GraphSpec`): ready once the graph has changed since it last woke.
+  GraphKind
 }
   derive Eq
 
@@ -30,11 +35,12 @@ type Entity(
   kind: Kind,
   name: String,
   type_name: String,
-  depth: Int,
+  qos: Qos,
   period_ms: Int64,
   next_due_ms: Int64,
   active: Bool,
   taken_at_ms: Option[Int64],
+  seen_graph: Int,
 )
 
 ## A sample waiting for an entity: a message (with the time it was published), a request (with the
@@ -52,6 +58,7 @@ pub opaque type World(
   inbox: Map[Int, List[Sample]],
   sent: List[Sent],
   shutdown: Bool,
+  graph_version: Int,
 )
 
 pub fn empty() -> World {
@@ -63,19 +70,20 @@ pub fn empty() -> World {
     inbox: Map.empty(),
     sent: [],
     shutdown: False,
+    graph_version: 0,
   )
 }
 
 pub fn add_node(w: World, name: String) -> (World, Int) {
   id = w.next_id
-  (World(next_id: id + 1, nodes: Map.insert(w.nodes, id, name), ..w), id)
+  (World(next_id: id + 1, nodes: Map.insert(w.nodes, id, name), graph_version: w.graph_version + 1, ..w), id)
 }
 
 ## Removes the node and the entities still open in it, as C does.
 pub fn remove_node(w: World, id: Int) -> World {
   left = Map.filter(w.entities, |_, e| e.node == id) |> Map.keys
   closed = List.fold(left, from: w, f: |acc, eid| remove_entity(acc, eid))
-  World(nodes: Map.remove(closed.nodes, id), ..closed)
+  World(nodes: Map.remove(closed.nodes, id), graph_version: closed.graph_version + 1, ..closed)
 }
 
 pub fn add_entity(
@@ -84,7 +92,7 @@ pub fn add_entity(
   kind: Kind,
   name: String,
   type_name: String,
-  depth: Int,
+  qos: Qos,
   period_ms: Int64,
   now: Int64,
 ) -> (World, Int) {
@@ -94,17 +102,25 @@ pub fn add_entity(
     kind:,
     name:,
     type_name:,
-    depth:,
+    qos:,
     period_ms:,
     next_due_ms: now + period_ms,
     active: True,
     taken_at_ms: None,
+    seen_graph: w.graph_version,
   )
-  (World(next_id: id + 1, entities: Map.insert(w.entities, id, e), ..w), id)
+  (World(next_id: id + 1, entities: Map.insert(w.entities, id, e), ..changed(w, kind)), id)
 }
 
 pub fn remove_entity(w: World, id: Int) -> World {
-  World(entities: Map.remove(w.entities, id), inbox: Map.remove(w.inbox, id), ..w)
+  changed_w = Map.get(w.entities, id) |> Option.map(|e| changed(w, e.kind)) |> Option.or(w)
+  World(entities: Map.remove(w.entities, id), inbox: Map.remove(w.inbox, id), ..changed_w)
+}
+
+## Bumps the graph version when an entity of `kind` comes or goes: timers and graph watchers are not
+## in the graph.
+fn changed(w: World, kind: Kind) -> World {
+  if kind == TimerKind || kind == GraphKind { w } else { World(graph_version: w.graph_version + 1, ..w) }
 }
 
 ## Delivers to every subscription on the same topic and type, and records the publication.
@@ -116,7 +132,7 @@ pub fn publish(w: World, id: Int, cdr: Bytes, now: Int64) -> World {
         e.kind == SubscriptionKind && e.name == p.name && e.type_name == p.type_name
       })
       inbox = Map.fold(readers, from: w.inbox, f: |acc, rid, e| {
-        push(acc, rid, Sample(seq: 0, header: Bytes.empty(), cdr:, at_ms: now), e.depth)
+        push(acc, rid, Sample(seq: 0, header: Bytes.empty(), cdr:, at_ms: now), Qos.depth(e.qos))
       })
       sent = [Sent(topic: p.name, type_name: p.type_name, cdr:, at_ms: now), ..w.sent]
       World(inbox:, sent:, ..w)
@@ -237,10 +253,16 @@ pub fn ready(w: World, id: Int, key: Int64, now: Int64) -> Bool {
       e.kind match {
         TimerKind -> e.active && e.next_due_ms <= now
         ClientKind -> List.any(inbox_of(w, id), |s| s.seq == key)
+        GraphKind -> w.graph_version > e.seen_graph
         _ -> !List.is_empty(inbox_of(w, id))
       }
     }
   }
+}
+
+## What a waiter on `id` has seen once it is ready: a graph watcher waits for a newer change next.
+pub fn woken(w: World, id: Int) -> World {
+  with_entity(w, id, |e| Entity(seen_graph: w.graph_version, ..e))
 }
 
 ## How long a waiter on `id` sleeps before it looks again: until the timer is due, or POLL_MS.
@@ -249,6 +271,34 @@ pub fn sleep_ms(w: World, id: Int, now: Int64) -> Int {
     Some(e) where e.kind == TimerKind && e.active -> Int.max(1, Int64.to_int(e.next_due_ms - now))
     _ -> POLL_MS
   }
+}
+
+## Topics (of publishers and subscriptions) with their types, by name. Names are fully qualified as
+## rcl shows them: TestRos nodes live in "/".
+pub fn topics(w: World) -> List[NameAndTypes] {
+  names_and_types(w, |k| k == PublisherKind || k == SubscriptionKind)
+}
+
+## Services (of servers and clients) with their types, by name.
+pub fn services(w: World) -> List[NameAndTypes] {
+  names_and_types(w, |k| k == ServiceKind || k == ClientKind)
+}
+
+pub fn node_names(w: World) -> List[NodeName] {
+  Map.values(w.nodes) |> List.map(|name| NodeName(name:, namespace: "/"))
+}
+
+## The publishers and subscriptions on `topic`, in node order.
+pub fn endpoints(w: World, topic: String) -> TopicEndpoints {
+  on = |kind| {
+    Map.values(w.entities)
+      |> List.filter(|e| e.kind == kind && qualified(e.name) == qualified(topic))
+      |> List.map(|e| {
+        node = NodeName(name: Option.or(Map.get(w.nodes, e.node), ""), namespace: "/")
+        Endpoint(node:, type_name: e.type_name, qos: Some(e.qos))
+      })
+  }
+  TopicEndpoints(publishers: on(PublisherKind), subscriptions: on(SubscriptionKind))
 }
 
 pub fn shut_down(w: World) -> World {
@@ -296,6 +346,21 @@ fn pop(w: World, id: Int, f: fn(Sample) -> Bool) -> (World, Option[Sample]) {
 
 fn count(w: World, kind: Kind, name: String, type_name: String) -> Int {
   Map.size(Map.filter(w.entities, |_, e| e.kind == kind && e.name == name && e.type_name == type_name))
+}
+
+fn names_and_types(w: World, kinds: fn(Kind) -> Bool) -> List[NameAndTypes] {
+  by_name = Map.values(w.entities)
+    |> List.filter(|e| kinds(e.kind))
+    |> List.fold(from: Map.empty(), f: |acc, e| {
+      name = qualified(e.name)
+      types = Option.or(Map.get(acc, name), [])
+      Map.insert(acc, name, if List.any(types, |t| t == e.type_name) { types } else { [e.type_name, ..types] })
+    })
+  Map.to_list(by_name) |> List.map(|(name, types)| NameAndTypes(name:, types: List.sort(types)))
+}
+
+fn qualified(name: String) -> String {
+  if String.starts_with(name, "/") { name } else { "/#{name}" }
 }
 
 fn find_server(w: World, name: String) -> Option[Int] {

@@ -32,9 +32,21 @@ import Std.Duration.{Duration}
 import Std.Instant.{Instant}
 import Std.Process.{Args}
 import Std.State.{State}
+import Rcl.Discovery
+import Rcl.Discovery.{NameAndTypes, NodeName, TopicEndpoints}
 import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Qos
 import Rcl.Qos.{Qos}
-import Rcl.Sim.{ClientKind, POLL_MS, PublisherKind, ServiceKind, SubscriptionKind, TimerKind, World}
+import Rcl.Sim.{
+  ClientKind,
+  GraphKind,
+  POLL_MS,
+  PublisherKind,
+  ServiceKind,
+  SubscriptionKind,
+  TimerKind,
+  World,
+}
 
 # ---- Errors ----
 
@@ -144,6 +156,8 @@ pub enum Spec {
   ServiceSpec(name: String, type_name: String, qos: Qos)
   ClientSpec(name: String, type_name: String, qos: Qos)
   TimerSpec(period_ms: Int64)
+  ## The node's view of the graph: `wait` on it returns when the graph may have changed.
+  GraphSpec
 }
 
 ## The key of a wait that is not a client call.
@@ -178,6 +192,11 @@ pub effect Port {
   ## When the message that the last `take` of a subscription returned arrived (rmw's
   ## received_timestamp); None if the middleware did not say.
   fn taken_at(slot: Slot) -> Option[Instant]
+  ## The graph as `node` sees it (rcl's graph API, discovery so far).
+  fn topics(node: NodeId) -> List[NameAndTypes] fails Shutdown | RclError
+  fn services(node: NodeId) -> List[NameAndTypes] fails Shutdown | RclError
+  fn nodes(node: NodeId) -> List[NodeName] fails Shutdown | RclError
+  fn endpoints(node: NodeId, topic: String) -> TopicEndpoints fails Shutdown | RclError
 }
 
 pub effect Wait {
@@ -437,6 +456,71 @@ pub fn serve[Q, A](service: use Serve[Q, A], f: fn(Q) -> A) {
   }
 }
 
+# ---- The graph: what discovery has seen, from the current node ----
+#
+# These count every endpoint on a name, whatever its type and QoS; `matched` counts only the peers
+# that an entity of this node is matched with.
+
+## Every topic with its types (`ros2 topic list -t`).
+pub fn topics() -> List[NameAndTypes] fails Shutdown | RclError uses { Port, NodeScope } {
+  port <- Port
+  node <- NodeScope
+  port.topics(node.id())
+}
+
+## Every service with its types (`ros2 service list -t`).
+pub fn services() -> List[NameAndTypes] fails Shutdown | RclError uses { Port, NodeScope } {
+  port <- Port
+  node <- NodeScope
+  port.services(node.id())
+}
+
+## Every node, this one included (`ros2 node list`).
+pub fn nodes() -> List[NodeName] fails Shutdown | RclError uses { Port, NodeScope } {
+  port <- Port
+  node <- NodeScope
+  port.nodes(node.id())
+}
+
+## The publishers and subscriptions on `topic` (`ros2 topic info -v`). A relative name is resolved
+## against the node's namespace.
+pub fn endpoints(topic: String) -> TopicEndpoints fails Shutdown | RclError uses { Port, NodeScope } {
+  port <- Port
+  node <- NodeScope
+  port.endpoints(node.id(), topic)
+}
+
+## Waits until the graph may have changed: a node, publisher, subscription, service or client came
+## or went. It may return for a change that happened before the call, so query, check, then wait,
+## in a loop. Any number of tasks may wait at once.
+pub fn wait_for_graph_change() -> () fails Shutdown | RclError uses { Port, Wait, NodeScope } {
+  with watch = GraphWatch { watch.changed() }
+}
+
+effect WatchGraph {
+  suspend fn changed() -> () fails Shutdown | RclError
+}
+
+## One `GraphSpec` entity per wait, so waiters never share one and a cancelled wait still closes it.
+handler GraphWatch(slot: Slot): WatchGraph {
+  init {
+    port <- Port
+    node <- NodeScope
+    Self(slot: port.open(node.id(), GraphSpec))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  suspend fn changed(resume) {
+    waits <- Wait
+    waits.wait(self.slot, NO_KEY)
+    resume(())
+  }
+}
+
 # ---- Rcl: the real context ----
 
 @external
@@ -494,6 +578,7 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
         client_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
       }
       TimerSpec(period_ms:) -> timer_open(node.raw, period_ms)
+      GraphSpec -> graph_open(node.raw)
     }
     if raw == 0 { raise(last_status()) }
     Slot(raw:)
@@ -544,6 +629,14 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
     if ns > 0 { Some(Instant.from_unix_milliseconds(ns / 1000000)) } else { None }
   }
 
+  fn topics(node) { Discovery.names_and_types(graph_text(node_topics(node.raw))) }
+
+  fn services(node) { Discovery.names_and_types(graph_text(node_services(node.raw))) }
+
+  fn nodes(node) { Discovery.node_names(graph_text(node_names(node.raw))) }
+
+  fn endpoints(node, topic) { Discovery.topic_endpoints(graph_text(node_endpoints(node.raw, topic))) }
+
   suspend fn wait(slot, key, resume) {
     check(slot_park(slot.raw, key))
     resume(())
@@ -590,6 +683,12 @@ fn taken(b: Bytes) -> Option[Bytes] fails Shutdown | RclError {
   } else {
     Some(b)
   }
+}
+
+## An empty answer from a graph query means an empty graph, or a failure that `last_status` names.
+fn graph_text(text: String) -> String fails Shutdown | RclError {
+  if text == "" { check(last_status()) }
+  text
 }
 
 ## A request from C is `[n][n bytes of header][CDR]`; the header is opaque here.
@@ -729,6 +828,22 @@ suspend fn slot_park(slot: Int64, key: Int64) -> Int
 @external(c, "./rcl_shim.c", "rclem_slot_park_server")
 suspend fn slot_park_server(slot: Int64) -> Int
 
+@external(c, "./rcl_shim.c", "rclem_graph_open")
+fn graph_open(node: Int64) -> Int64
+
+## Graph queries answer in the text format of `Rcl.Discovery`; "" with the status set on failure.
+@external(c, "./rcl_shim.c", "rclem_node_topics")
+fn node_topics(node: Int64) -> String
+
+@external(c, "./rcl_shim.c", "rclem_node_services")
+fn node_services(node: Int64) -> String
+
+@external(c, "./rcl_shim.c", "rclem_node_names")
+fn node_names(node: Int64) -> String
+
+@external(c, "./rcl_shim.c", "rclem_node_endpoints")
+fn node_endpoints(node: Int64, topic: String) -> String
+
 ## The status of the last call on this thread that returned "nothing" (an empty Bytes, 0, -1).
 @external(c, "./rcl_shim.c", "rclem_last_status")
 fn last_status() -> Int
@@ -795,14 +910,16 @@ pub handler TestRos: Ros + Port + Wait {
     clock <- Clock
     now = Instant.to_unix_milliseconds(clock.now())
     w = live()
-    (kind, name, type_name, depth, period) = spec match {
-      PublisherSpec(topic:, type_name:, qos:) -> (PublisherKind, topic, type_name, Qos.depth(qos), 0)
-      SubscriptionSpec(topic:, type_name:, qos:) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
-      ServiceSpec(name:, type_name:, qos:) -> (ServiceKind, name, type_name, Qos.depth(qos), 0)
-      ClientSpec(name:, type_name:, qos:) -> (ClientKind, name, type_name, Qos.depth(qos), 0)
-      TimerSpec(period_ms:) -> (TimerKind, "", "", 0, period_ms)
+    none = Qos.keep_last(0)
+    (kind, name, type_name, qos, period) = spec match {
+      PublisherSpec(topic:, type_name:, qos:) -> (PublisherKind, topic, type_name, qos, 0)
+      SubscriptionSpec(topic:, type_name:, qos:) -> (SubscriptionKind, topic, type_name, qos, 0)
+      ServiceSpec(name:, type_name:, qos:) -> (ServiceKind, name, type_name, qos, 0)
+      ClientSpec(name:, type_name:, qos:) -> (ClientKind, name, type_name, qos, 0)
+      TimerSpec(period_ms:) -> (TimerKind, "", "", none, period_ms)
+      GraphSpec -> (GraphKind, "", "", none, 0)
     }
-    (w2, id) = Sim.add_entity(w, Int64.to_int(node.raw), kind, name, type_name, depth, period, now)
+    (w2, id) = Sim.add_entity(w, Int64.to_int(node.raw), kind, name, type_name, qos, period, now)
     store(w2)
     Slot(raw: Int64.from_int(id))
   }
@@ -878,6 +995,14 @@ pub handler TestRos: Ros + Port + Wait {
     Sim.taken_at(st.get(), Int64.to_int(slot.raw)) |> Option.map(Instant.from_unix_milliseconds)
   }
 
+  fn topics(_node) { Sim.topics(live()) }
+
+  fn services(_node) { Sim.services(live()) }
+
+  fn nodes(_node) { Sim.node_names(live()) }
+
+  fn endpoints(_node, topic) { Sim.endpoints(live(), topic) }
+
   # Looks, and sleeps on virtual time until the next due time (or POLL_MS) when nothing is there.
   # Sleeping on Clock keeps the wait interruptible, so a group that ends stops it cleanly. A wait on
   # a closed entity fails with Shutdown, as in C.
@@ -891,7 +1016,7 @@ pub handler TestRos: Ros + Port + Wait {
       if Sim.is_shut_down(w) || !Sim.is_open(w, id) {
         fail Shutdown
       } else if Sim.ready(w, id, key, now) {
-        ()
+        store(Sim.woken(w, id))
       } else {
         clock.sleep(Sim.sleep_ms(w, id, now))
         again()

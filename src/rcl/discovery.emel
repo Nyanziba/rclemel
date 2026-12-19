@@ -1,0 +1,61 @@
+# What discovery reports about the ROS graph: nodes, topic and service names with their types, and
+# the publishers and subscriptions on a topic. `Rcl.topics` and the other graph queries return these;
+# the real context reads them from rcl's graph API, TestRos from its simulated world.
+
+import Rcl.Qos
+import Rcl.Qos.{Qos}
+
+## A node: its name and its namespace, as `ros2 node list` shows them joined.
+pub type NodeName(name: String, namespace: String) derive Eq, Show
+
+## A topic or service name and every type it is used with (more than one when nodes disagree).
+pub type NameAndTypes(name: String, types: List[String]) derive Eq, Show
+
+## A publisher or a subscription of some node on a topic. `qos` is None when the middleware reported
+## a policy that `Qos` cannot hold (unknown, system default, best available).
+pub type Endpoint(node: NodeName, type_name: String, qos: Option[Qos]) derive Eq, Show
+
+## Every publisher and subscription on one topic, in any node (`ros2 topic info -v`). Their counts are
+## the list lengths.
+pub type TopicEndpoints(publishers: List[Endpoint], subscriptions: List[Endpoint]) derive Eq, Show
+
+# ---- The C encoding (used by the Rcl handler only) ----
+#
+# One row per line, fields separated by tabs; ROS names and type names contain neither.
+
+## `name<TAB>type<TAB>type...` per line.
+pub fn names_and_types(text: String) -> List[NameAndTypes] {
+  rows(text) |> List.filter_map(|r| List.head(r) |> Option.map(|name| NameAndTypes(name:, types: List.tail(r))))
+}
+
+## `name<TAB>namespace` per line.
+pub fn node_names(text: String) -> List[NodeName] {
+  rows(text) |> List.filter_map(|r| r match {
+    [name, namespace] -> Some(NodeName(name:, namespace:))
+    _ -> None
+  })
+}
+
+## `P|S<TAB>node<TAB>namespace<TAB>type<TAB>history<TAB>depth<TAB>reliability<TAB>durability` per line,
+## with the codes of `Qos.history_code` and the others, -1 for a policy they cannot name.
+pub fn topic_endpoints(text: String) -> TopicEndpoints {
+  sided = rows(text) |> List.filter_map(|r| r match {
+    [side, name, namespace, type_name, h, depth, rel, dur] -> {
+      qos = Qos.from_codes(int(h), int(depth), int(rel), int(dur))
+      Some((side, Endpoint(node: NodeName(name:, namespace:), type_name:, qos:)))
+    }
+    _ -> None
+  })
+  (pubs, subs) = List.partition(sided, |(side, _)| side == "P")
+  TopicEndpoints(publishers: List.map(pubs, |(_, e)| e), subscriptions: List.map(subs, |(_, e)| e))
+}
+
+fn rows(text: String) -> List[List[String]] {
+  String.split(text, "\n") |> List.filter(|l| l != "") |> List.map(|l| String.split(l, "\t"))
+}
+
+fn int(s: String) -> Int {
+  { Int.parse(s) } escape {
+    _ -> -1
+  }
+}
