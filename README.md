@@ -5,7 +5,7 @@ the executor is the handler the program opens: `Rcl(executor: Events)`, `Rcl(exe
 `TestRos` in tests.
 
 ```emela
-with Process, Rcl(executor: Events), Node(name: "talker") {
+with Process, Rcl(executor: Events), Node(name: "talker", namespace: "/") {
   with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
     chatter.publish(StringMsg(data: "Hello"))
   }
@@ -16,7 +16,7 @@ with Process, Rcl(executor: Events), Node(name: "talker") {
 
 1. `Rcl(executor:)` is the ROS context and, being a handler, also the executor. `Events` wakes tasks
    from rmw callbacks and timerfds; `WaitSet` wakes them from one thread on `rcl_wait`.
-2. `Node(name:)` and the entities (`Publisher`, `Subscription`, `Timer`, `Service`, `Client`) are
+2. `Node(name:, namespace:)` and the entities (`Publisher`, `Subscription`, `Timer`, `Service`, `Client`) are
    `with` scopes. Leaving one destroys the entity, in the order rcl needs.
 3. There are no callbacks. A task waits with a suspend operation (`take`, `tick`, `receive`,
    `call`); concurrency is `Task.Group` and `Task.all`.

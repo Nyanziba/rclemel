@@ -11,6 +11,7 @@ rclemela/
   src/rcl/qos.emel         Rcl.Qos: Qos and the usual profiles
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
   src/rcl/sim.emel         Rcl.Sim: the in-memory graph behind TestRos, as pure functions
+  src/rcl/names.emel       Rcl.Names: node, topic and service names resolved as rcl does, for TestRos
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
   src/std_msgs.emel, src/example_interfaces.emel   hand-written messages in the generated shape
   src/examples/*.emel      the programs below
@@ -21,7 +22,8 @@ rclemela/
 
 1. `Rcl(executor: Events)` is the ROS context, and because it is a handler it is also the executor.
    Swap it for `Rcl(executor: WaitSet)` or `TestRos`; node code does not change.
-2. `Node(name:)` provides the current node by name; entities opened inside belong to it.
+2. `Node(name:, namespace:)` provides the current node by name; entities opened inside belong to it
+   and resolve their names in its namespace.
 3. Entities are handlers with lifetimes: `Publisher[M]`, `Subscription[M]`, `Timer`,
    `Service[Q, A]`, `Client[Q, A]`. Leaving the `with` destroys them, in the order rcl needs.
 4. There are no callbacks. A task waits on an entity (`take`, `tick`, `receive`, `call`); concurrency
@@ -43,7 +45,7 @@ import Std.Console.{Console}
 import Std.Process.{Process}
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "talker") {
+  with Process, Rcl(executor: Events), Node(name: "talker", namespace: "/") {
     console <- Console
     clock <- Clock
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
@@ -80,7 +82,7 @@ pub fn listen(chatter: use Subscribe[StringMsg]) {
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "listener") {
+  with Process, Rcl(executor: Events), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       listen(chatter)
     }
@@ -118,7 +120,7 @@ pub fn tick_talk(chatter: use Publish[StringMsg], tick: use Tick) {
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "ticker") {
+  with Process, Rcl(executor: Events), Node(name: "ticker", namespace: "/") {
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
       tick_talk(chatter, tick)
     }
@@ -156,7 +158,7 @@ pub fn ask(add: use Call[AddTwoIntsRequest, AddTwoIntsResponse], a: Int64, b: In
 }
 
 pub fn server_main() {
-  with Process, Rcl(executor: Events), Node(name: "add_two_ints_server") {
+  with Process, Rcl(executor: Events), Node(name: "add_two_ints_server", namespace: "/") {
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       serve_adds(add)
     }
@@ -164,7 +166,7 @@ pub fn server_main() {
 }
 
 pub fn client_main() {
-  with Process, Rcl(executor: Events), Node(name: "add_two_ints_client") {
+  with Process, Rcl(executor: Events), Node(name: "add_two_ints_client", namespace: "/") {
     console <- Console
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       ask(add, 2, 3) match {
@@ -235,7 +237,7 @@ pub fn fuse(
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "fusion") {
+  with Process, Rcl(executor: Events), Node(name: "fusion", namespace: "/") {
     sensors = Qos.sensor_data()
     with left = Subscription[Int32](topic: "range/left", qos: sensors), right = Subscription[Int32](topic: "range/right", qos: sensors) {
       with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)) {
@@ -265,8 +267,8 @@ ROS concepts map onto Emela's own tools rather than new API:
 Change one `with` item. Nothing else in the program, and nothing in node code, mentions the executor.
 
 ```emela
-with Process, Rcl(executor: Events), Node(name: "ticker") { ... }   # event-driven
-with Process, Rcl(executor: WaitSet), Node(name: "ticker") { ... }  # the Emela-native executor
+with Process, Rcl(executor: Events), Node(name: "ticker", namespace: "/") { ... }   # event-driven
+with Process, Rcl(executor: WaitSet), Node(name: "ticker", namespace: "/") { ... }  # the Emela-native executor
 ```
 
 - `Events` (event-driven): rmw on-new-data callbacks wake the waiting task directly from the DDS
@@ -278,6 +280,35 @@ with Process, Rcl(executor: WaitSet), Node(name: "ticker") { ... }  # the Emela-
 
 Both run node code the same way: the Emela scheduler is the executor; only the source of wake-ups
 differs.
+
+## Names and namespaces
+
+`Node(name:, namespace:)` opens a node in a namespace. `"/"` and `""` are the root, and a relative
+namespace such as `"robot"` is `/robot`. Topic and service names resolve as in rclcpp:
+
+| name in the node `talker` in `/robot` | resolves to |
+| --- | --- |
+| `chatter` | `/robot/chatter` |
+| `/chatter` | `/chatter` |
+| `~/state` | `/robot/talker/state` |
+| `{node}/x`, `{ns}/x` | `/robot/talker/x`, `/robot/x` |
+
+Launch arguments rename, move and remap the node, as in rclcpp:
+
+```sh
+./run.sh run -- talker --ros-args -r __ns:=/robot -r __node:=t2 -r chatter:=talk   # /robot/t2 on /robot/talk
+./run.sh run -- listener --ros-args -r listener:chatter:=talk                       # a rule for one node
+```
+
+- `node.name()` and `node.namespace()` of `NodeScope` give the name and namespace after remapping.
+  `Rcl.resolve_topic_name(name)` and `Rcl.resolve_service_name(name)` give the fully qualified name.
+- `Rcl` leaves resolution to rcl. TestRos resolves with `Rcl.Names`, and `Rcl.simulate_args(args, body)`
+  gives it the program's arguments, so tests see the same names. `Sim.messages(world, topic)` takes the
+  fully qualified name.
+- `./run.sh run -- names_check` resolves the cases in `src/examples/name_cases.emel` with rcl and with
+  `Rcl.Names`, and fails if either differs from the expected result.
+- TestRos reads only `-r` and `--remap` inside `--ros-args`. rcl also reads the deprecated bare
+  `from:=to` outside `--ros-args`; TestRos does not.
 
 ## Testing node logic without ROS
 
@@ -307,7 +338,7 @@ fn ticker_publishes_once_per_period() {
   (_, world) = Rcl.simulate(|| {
     ros <- Ros
     clock <- Clock
-    with Node(name: "ticker") {
+    with Node(name: "ticker", namespace: "/") {
       with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
         with tasks = Task.Group {
           tasks.start(|| Ticker.tick_talk(chatter, tick))
@@ -327,7 +358,7 @@ fn listener_prints_what_it_hears() {
     Rcl.simulate(|| {
       ros <- Ros
       clock <- Clock
-      with TestConsole, Node(name: "listener") {
+      with TestConsole, Node(name: "listener", namespace: "/") {
         with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
           with tasks = Task.Group {
             tasks.start(|| Listener.listen(chatter))
@@ -346,11 +377,11 @@ fn listener_prints_what_it_hears() {
 @test
 fn add_two_ints_answers_a_client() {
   (sum, _) = Rcl.simulate(|| {
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
         with tasks = Task.Group {
           tasks.start(|| AddTwoInts.serve_adds(add))
-          with Node(name: "client") {
+          with Node(name: "client", namespace: "/") {
             with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
               AddTwoInts.ask(client, 2, 3)
             }
@@ -378,7 +409,7 @@ DDS; timers are due on virtual time and skip missed periods; delivery takes at m
 
 ```sh
 ./run.sh build                    # native build with rcl (paths as ~/rclemela/run.sh)
-./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion
+./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion | names_check
 emela test                        # native, needs neither ROS headers nor libraries
 emela test --target js            # same tests on Node.js
 ```

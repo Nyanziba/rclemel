@@ -25,7 +25,7 @@ Full programs in `usage.md`. The essentials:
 
 ```emela
 fn main() {
-  with Process, Rcl(executor: Events), Node(name: "listener") {
+  with Process, Rcl(executor: Events), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       Listener.listen(chatter)          # Rcl.each(chatter, |msg| console.print_line(...))
     }
@@ -40,7 +40,7 @@ fn listener_prints_what_it_hears() {
     Rcl.simulate(|| {                   # TestRos + TestClock: no ROS, any target
       ros <- Ros
       clock <- Clock
-      with TestConsole, Node(name: "listener") {
+      with TestConsole, Node(name: "listener", namespace: "/") {
         with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
           with tasks = Task.Group {
             tasks.start(|| Listener.listen(chatter))
