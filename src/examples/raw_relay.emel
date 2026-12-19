@@ -1,0 +1,64 @@
+# Relays one topic to another as CDR, whatever its type: the type name comes from the command line,
+# so no Emela binding of the message is needed. `main` uses the entity handlers, `main_ros` the Ros
+# layer; both print each message's size and times.
+#
+#   ./run.sh run -- raw_relay sensor_msgs/msg/Imu /imu /imu_copy
+
+import Ros
+import Rcl.{Events, Node, Publish, RawMessage, RawPublisher, RawSubscription, Rcl, Subscribe, UnknownType}
+import Rcl.Qos
+import Std.Bytes.{Bytes}
+import Std.Console.{Console}
+import Std.Process.{Process}
+
+## Forwards every message of `input` to `output` unchanged.
+pub fn relay(input: use Subscribe[RawMessage], output: use Publish[Bytes]) {
+  Rcl.each(input, |m| {
+    report(m)
+    output.publish(m.cdr)
+  })
+}
+
+pub fn main(type_name: String, from: String, to: String) {
+  with Process {
+    console <- Console
+    {
+      with Rcl(executor: Events), Node(name: "raw_relay") {
+        qos = Qos.keep_last(10)
+        with input = RawSubscription(topic: from, type_name:, qos:), output = RawPublisher(topic: to, type_name:, qos:) {
+          relay(input, output)
+        }
+      }
+    } escape {
+      UnknownType(type_name:, reason:) -> console.print_error_line("unknown type #{type_name}: #{reason}")
+    }
+  }
+}
+
+pub fn main_ros(type_name: String, from: String, to: String) {
+  with Process {
+    console <- Console
+    input = Ros.raw_topic(from, type_name)
+    output = Ros.raw_topic(to, type_name)
+    {
+      Ros.run("raw_relay", || {
+        input.on_raw(|m| {
+          report(m)
+          output.publish_raw(m.cdr)
+        })
+        ()
+      })
+    } escape {
+      UnknownType(type_name:, reason:) -> console.print_error_line("unknown type #{type_name}: #{reason}")
+    }
+  }
+}
+
+fn report(m: RawMessage) -> () uses { Console } {
+  console <- Console
+  latency = (m.info.source_ns, m.info.received_ns) match {
+    (Some(s), Some(r)) -> "#{(r - s) / 1000} us after it was sent"
+    _ -> "at an unknown time"
+  }
+  console.print_line("relayed #{Bytes.size(m.cdr)} bytes, received #{latency}")
+}

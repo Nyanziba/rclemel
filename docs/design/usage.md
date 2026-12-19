@@ -260,6 +260,70 @@ ROS concepts map onto Emela's own tools rather than new API:
 | entity destruction | the end of its `with` |
 | message queue | none of ours: the QoS history is the only buffer (pull) |
 
+## Raw CDR: types named at run time
+
+A relay, a recorder or a node wired from a config file may not know its message types when it is
+compiled. `RawPublisher` and `RawSubscription` take the type name as a string and move the CDR as it
+is (encapsulation header included), so the message needs no Emela binding. They provide the same
+effects as the typed entities: `Publish[Bytes]` and `Subscribe[RawMessage]`, so `Rcl.each` works on
+them. A `RawMessage` is the CDR plus a `MessageInfo`: when the message was published (`source_ns`)
+and when it arrived (`received_ns`), in nanoseconds since the Unix epoch, or None when rmw did not
+say. From `src/examples/raw_relay.emel`:
+
+```emela
+## Forwards every message of `input` to `output` unchanged.
+pub fn relay(input: use Subscribe[RawMessage], output: use Publish[Bytes]) {
+  Rcl.each(input, |m| {
+    report(m)
+    output.publish(m.cdr)
+  })
+}
+
+pub fn main(type_name: String, from: String, to: String) {
+  with Process {
+    console <- Console
+    {
+      with Rcl(executor: Events), Node(name: "raw_relay") {
+        qos = Qos.keep_last(10)
+        with input = RawSubscription(topic: from, type_name:, qos:), output = RawPublisher(topic: to, type_name:, qos:) {
+          relay(input, output)
+        }
+      }
+    } escape {
+      UnknownType(type_name:, reason:) -> console.print_error_line("unknown type #{type_name}: #{reason}")
+    }
+  }
+}
+```
+
+The type support is found by name, as `ros2 topic` finds it. A name that is not installed, or not of
+the form `pkg/msg/Name`, fails the open with `UnknownType(type_name:, reason:)`. A raw entity and a
+typed one of the same topic and type are the same thing to the graph: a `Publisher[StringMsg]`
+reaches a `RawSubscription` of `std_msgs/msg/String`, and the other way round. That holds over DDS
+with any ROS 2 node, and in `TestRos`, where the raw entities route with the typed ones and
+`MessageInfo` carries the virtual publish time (TestRos accepts any well-formed name, since it has no
+type support to look up).
+
+In the `Ros` layer a raw topic is a value too. Its functions end in `_raw`, because a method call
+finds the function of `Ros` by name, and `publish`, `on` and `latest` are the typed ones:
+
+```emela
+input = Ros.raw_topic(from, type_name)
+output = Ros.raw_topic(to, type_name)
+Ros.run("raw_relay", || {
+  input.on_raw(|m| {
+    report(m)
+    output.publish_raw(m.cdr)
+  })
+  ()
+})
+```
+
+`publish_raw(topic, cdr)`, `on_raw(topic, f)`, `latest_raw(topic)` and `close_raw(topic)` behave as
+their typed counterparts. A `RawTopic` and a `Topic[M]` of the same name, type and QoS share the
+node's reader and writer. The first use of a raw topic fails with `UnknownType` if its type is not
+installed.
+
 ## Switching executors
 
 Change one `with` item. Nothing else in the program, and nothing in node code, mentions the executor.
@@ -379,6 +443,7 @@ DDS; timers are due on virtual time and skip missed periods; delivery takes at m
 ```sh
 ./run.sh build                    # native build with rcl (paths as ~/rclemela/run.sh)
 ./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion
+./run.sh run -- raw_relay std_msgs/msg/String /in /out   # or raw_relay_ros: the Ros layer
 emela test                        # native, needs neither ROS headers nor libraries
 emela test --target js            # same tests on Node.js
 ```
