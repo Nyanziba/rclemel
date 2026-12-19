@@ -413,23 +413,26 @@ static void *wait_main(void *arg) {
        * rclem_last_error reports when tl_error is empty) and stop serving. */
       continue;
     }
-    /* Ready entities: stop watching and notify. Entries are re-checked by handle, so a member that
-     * was closed meanwhile is skipped. */
-    for (size_t i = 0; i < n; i++) {
-      rclem_slot *s = lookup(handles[i]);
-      if (!s || !s->ws_member) continue;
-      bool ready = false;
-      for (size_t k = 0; k < ctx->ws.size_of_subscriptions && !ready; k++)
-        ready = ctx->ws.subscriptions[k] == &s->rcl.subscription;
-      for (size_t k = 0; k < ctx->ws.size_of_services && !ready; k++)
-        ready = ctx->ws.services[k] == &s->rcl.service;
-      for (size_t k = 0; k < ctx->ws.size_of_clients && !ready; k++)
-        ready = ctx->ws.clients[k] == &s->rcl.client;
-      for (size_t k = 0; k < ctx->ws.size_of_timers && !ready; k++)
-        ready = ctx->ws.timers[k] == &s->rcl.timer;
-      if (!ready) continue;
-      s->watched = false;
-      notify_ready(s);
+    /* Ready entities: stop watching and notify, timers first. The runtime resumes tasks in the order
+     * of their completions, so a timer runs before the subscriptions that were ready with it.
+     * Entries are re-checked by handle, so a member that was closed meanwhile is skipped. */
+    for (int timers = 1; timers >= 0; timers--) {
+      for (size_t i = 0; i < n; i++) {
+        rclem_slot *s = lookup(handles[i]);
+        if (!s || !s->ws_member || (atomic_load(&s->kind) == RCLEM_TIMER) != timers) continue;
+        bool ready = false;
+        for (size_t k = 0; k < ctx->ws.size_of_subscriptions && !ready; k++)
+          ready = ctx->ws.subscriptions[k] == &s->rcl.subscription;
+        for (size_t k = 0; k < ctx->ws.size_of_services && !ready; k++)
+          ready = ctx->ws.services[k] == &s->rcl.service;
+        for (size_t k = 0; k < ctx->ws.size_of_clients && !ready; k++)
+          ready = ctx->ws.clients[k] == &s->rcl.client;
+        for (size_t k = 0; k < ctx->ws.size_of_timers && !ready; k++)
+          ready = ctx->ws.timers[k] == &s->rcl.timer;
+        if (!ready) continue;
+        s->watched = false;
+        notify_ready(s);
+      }
     }
   }
   pthread_mutex_unlock(&ctx->ws_lock);

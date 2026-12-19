@@ -179,9 +179,9 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
 4. Timers: always rcl timers (state, `rcl_timer_call_with_info` on the runtime thread). Wake-up by
    a timerfd armed from `time_until_next_call` (Events, ns; taken from candidate A) or by the wait
    set (WaitSet). Priority: none promised between entities; ties resolve in arrival order (Events
-   inbox FIFO; WaitSet in membership order within one wake). A busy subscription or service yields
-   once every 32 takes (burst cap, taken from candidate A).
-   Programs that need ordering express it (a Semaphore, one loop over several entities).
+   inbox FIFO; WaitSet completes timers first within one wake, taken from candidate B). A busy
+   subscription or service yields once every 32 takes (burst cap, taken from candidate A). Programs
+   that need ordering express it (a Semaphore, one loop over several entities).
 5. Context scope: one `Rcl` handler = one context, normally one per process; nesting allowed (a
    separate context and participant), entities bind to the innermost by name. Shutdown order is the
    with nesting: entities (callback cleared, wait set left, fini), nodes, then the context (signals
