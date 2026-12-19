@@ -299,8 +299,9 @@ to the `Port` outside it, so it sees every publish, take, request and timer of e
 - `executor` is `events`, `waitset` (`Rcl(executor:)`) or `test` (TestRos on virtual time).
 - `layers` lists the layers from the outside in. The node's operations reach the last one first.
   It defaults to none, which is the production setting.
-- The one layer so far is `trace`. It forwards each operation, then writes it to stderr as
-  `[tag] ...`. The tag defaults to `trace`.
+- `trace` forwards each operation, then writes it to stderr as `[tag] ...`. The tag defaults to
+  `trace`.
+- `faults` drops, duplicates and delays what the process receives. See the next section.
 - An unknown executor, layer or key fails with `UnknownExecutor(name:)`, `UnknownLayer(name:)` or
   `UnknownField(name:, of:)` before the context opens. A layer that is not an object with one key
   fails with `DecodeError`.
@@ -336,6 +337,33 @@ Rcl.simulate(|| with DropEverySecond { Layers.stack([Trace(tag: "intent")], send
 A program that calls `Layers.run` links rcl even when its config says `test`, because the `events`
 and `waitset` arms open `Rcl`. Under `emela test` (js, or native without ROS), call
 `Layers.simulate(layers, body)` instead. It is the `test` arm of `run` and also returns the world.
+
+### Faults
+
+The `faults` layer runs a node under a broken network with no change to its code
+(`config/faults.json`):
+
+```json
+{"faults": {
+  "seed": 4,
+  "topics": {"chatter": {"drop": 0.2, "duplicate": 0.2, "delay_ms": [0, 1500]}},
+  "services": {"add_two_ints": {"no_response": 0.1, "delay_ms": [50, 300]}}
+}}
+```
+
+- A topic rule applies to every subscription of that topic opened inside the layer. `drop` and
+  `duplicate` are probabilities per message. `delay_ms` is `[min, max]`, drawn uniformly, or one
+  number.
+- A service rule applies to every client of that service. `no_response` loses the response, so the
+  call waits until the node's own timeout or shutdown. `delay_ms` delays the response.
+- A delay never reorders messages. A message is released at the later of its own time and the
+  release of the message before it, so a long delay holds back the messages behind it.
+- The same seed gives the same faults: each subscription and client draws from its own stream, so the
+  n-th message it receives gets the same fate whatever else the process does. Changing a
+  probability does not shift the stream either.
+- Names match as the node wrote them, before namespaces and remapping. A leading `/` is ignored.
+- Faults act where this process receives. Publishes, requests to a server, and timers pass
+  through. To fault what a node sends, run the faults layer in the receiving process.
 
 ## Testing node logic without ROS
 

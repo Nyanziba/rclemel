@@ -391,8 +391,9 @@ fn describe(spec: Spec) -> String {
 # Faults act where this process receives: on the messages a subscription takes and on the responses
 # a client takes. Each watched entity has a line: the messages that arrived and wait for their
 # release time, oldest first. An arrival is drained from the outer `Port` at the next take, given
-# its fate by the entity's generator, and released at `max(release of the one before, now + delay)`,
-# so a delay holds back the messages behind it and never reorders them.
+# its fate by the entity's generator, and released at `max(release of the one before, arrival +
+# delay)`, so a delay holds back the messages behind it and never reorders them. A message's arrival
+# is its `taken_at` when the outer `Port` knows it, otherwise the time of the take.
 
 type Held(key: Int64, release: Int64, cdr: Bytes)
 
@@ -406,7 +407,8 @@ type Line(rule: Rule, rng: Int64, last: Int64, held: List[Held])
 ## `opened` lists the name of every entity a line was made for, to number entities of one name.
 type Book(lines: List[(Slot, Line)], opened: List[String])
 
-## The handler of `Layer.Faults`. Every other operation forwards untouched.
+## The handler of `Layer.Faults`. Only `open`, `close`, `take`, `take_response` and `wait` do more than
+## forward.
 handler FaultInjector(seed: Int, topics: List[(String, TopicFault)], services: List[(String, ServiceFault)]): Port + Wait {
   init(seed: Int, topics: List[(String, TopicFault)], services: List[(String, ServiceFault)]) {
     Self(seed:, topics:, services:)
@@ -459,7 +461,8 @@ handler FaultInjector(seed: Int, topics: List[(String, TopicFault)], services: L
       loop drain() {
         outer.take(slot, capped) match {
           Some(cdr) -> {
-            arrive(slot, NO_KEY, cdr, now)
+            arrived = outer.taken_at(slot) |> Option.map(Instant.to_unix_milliseconds) |> Option.or(now)
+            arrive(slot, NO_KEY, cdr, Int64.min(arrived, now))
             drain()
           }
           None -> ()

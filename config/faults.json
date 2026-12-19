@@ -1,0 +1,10 @@
+{
+  "executor": "events",
+  "layers": [
+    {"faults": {
+      "seed": 4,
+      "topics": {"chatter": {"drop": 0.2, "duplicate": 0.2, "delay_ms": [0, 1500]}},
+      "services": {"add_two_ints": {"no_response": 0.1, "delay_ms": [50, 300]}}
+    }}
+  ]
+}
