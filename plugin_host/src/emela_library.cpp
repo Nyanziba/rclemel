@@ -34,6 +34,7 @@ std::shared_ptr<EmelaLibrary> EmelaLibrary::open(const std::string & path)
   }
   auto compute = reinterpret_cast<ComputeFn>(dlsym(handle, "rclemel_compute"));
   if (!compute) {
+    dlclose(handle);
     throw std::runtime_error(std::string(resolved) + " has no rclemel_compute");
   }
   std::shared_ptr<EmelaLibrary> library(new EmelaLibrary(compute));
@@ -47,16 +48,16 @@ EmelaLibrary::EmelaLibrary(ComputeFn compute)
 
 Cdr EmelaLibrary::compute(const Cdr & a, const Cdr & b)
 {
-  std::packaged_task<Cdr()> job([&] {
+  auto job = std::make_shared<std::packaged_task<Cdr()>>([&] {
       Bytes r = compute_(a.data(), a.size(), b.data(), b.size());
       Cdr reply(r.data, r.data + r.len);
       free(r.data);
       return reply;
     });
-  auto reply = job.get_future();
+  auto reply = job->get_future();
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    jobs_.emplace_back([&job] {job();});
+    jobs_.emplace_back([job] {(*job)();});
   }
   ready_.notify_one();
   return reply.get();

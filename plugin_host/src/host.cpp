@@ -6,6 +6,7 @@
 //   race   two threads call the bare export with no lock (what EmelaLibrary prevents); prints
 //          how many replies were wrong, if the process survives
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -105,6 +106,10 @@ int run_check(const std::string & library)
   check("a plan to the left: forward, turning left (" + show(l) + ")",
     l.twist.linear.x == 0.5 && l.twist.angular.z > 0.0);
 
+  TwistStamped partway = first->computeVelocityCommands(at(1.0, 0.0), ahead);
+  check("partway along the plan: forward, no turn (" + show(partway) + ")",
+    partway.twist.linear.x == 0.5 && partway.twist.angular.z == 0.0);
+
   TwistStamped from_thread;
   std::thread([&] {from_thread = first->computeVelocityCommands(origin, ahead);}).join();
   check("the same command from another thread", from_thread.twist == s.twist);
@@ -118,9 +123,11 @@ int run_check(const std::string & library)
   check("two threads, two instances of one library (calls take turns), " +
     std::to_string(calls) + " calls each: " + std::to_string(wrong.load()) + " wrong", wrong == 0);
 
-  auto copy = std::filesystem::temp_directory_path() / "rclemel_plugin_host_copy.so";
+  auto copy = std::filesystem::temp_directory_path() /
+    ("rclemel_plugin_host_copy_" + std::to_string(getpid()) + ".so");
   std::filesystem::copy_file(library, copy, std::filesystem::copy_options::overwrite_existing);
   auto other = controller(copy.string());
+  std::filesystem::remove(copy);
   wrong = 0;
   std::thread c([&] {wrong += wrong_of(*first, origin, ahead, s, calls);});
   std::thread d([&] {wrong += wrong_of(*other, origin, to_left, l, calls);});
@@ -219,9 +226,11 @@ long rss_kb()
 // thread owns.
 int run_bench(const std::string & library)
 {
-  auto copy = std::filesystem::temp_directory_path() / "rclemel_plugin_host_bench.so";
+  auto copy = std::filesystem::temp_directory_path() /
+    ("rclemel_plugin_host_bench_" + std::to_string(getpid()) + ".so");
   std::filesystem::copy_file(library, copy, std::filesystem::copy_options::overwrite_existing);
   ComputeFn bare = bare_export(copy.string());
+  std::filesystem::remove(copy);
   const auto origin = at(0.0, 0.0);
   auto pose = cdr(origin);
   auto t0 = Clock::now();

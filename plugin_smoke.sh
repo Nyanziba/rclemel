@@ -22,7 +22,7 @@ if [ -z "$ONLY" ] || [ "$ONLY" = build ]; then
   cp "$OUT/main" "$LIB"
   nm -D --defined-only "$LIB" | grep -E ' T ' | sed 's/^/     /'
   echo "=== plugin_host"
-  cmake -S plugin_host -B "$PKG/build" -DCMAKE_INSTALL_PREFIX="$PKG/install" -DCMAKE_BUILD_TYPE=Release > "$PKG.cmake.log"
+  cmake -S plugin_host -B "$PKG/build" -DCMAKE_INSTALL_PREFIX="$PKG/install" -DCMAKE_BUILD_TYPE=Release > "$PKG.cmake.log" 2>&1 || { tail -40 "$PKG.cmake.log"; exit 1; }
   cmake --build "$PKG/build" -j4 > "$PKG.build.log" || { tail -40 "$PKG.build.log"; exit 1; }
   cmake --install "$PKG/build" > /dev/null
 fi

@@ -34,19 +34,23 @@ class EmelaController : public Controller
 public:
   void configure(const std::string & emela_library) override
   {
-    library_ = EmelaLibrary::open(emela_library);
-    Cdr reply = library_->compute({}, {});
+    auto library = EmelaLibrary::open(emela_library);
+    Cdr reply = library->compute({}, {});
     std::string types(reply.begin(), reply.end());
     if (types != std::string("t") + kTypes) {
       throw std::runtime_error(
-              emela_library + ": @entry(Plugin.compute) takes and returns `" + types.substr(1) +
-              "`, not `" + kTypes + "`");
+              emela_library + ": `rclemel_compute` answered `" + types + "` to the type query, not `t" +
+              kTypes + "`");
     }
+    library_ = library;
   }
 
   geometry_msgs::msg::TwistStamped computeVelocityCommands(
     const geometry_msgs::msg::PoseStamped & pose, const nav_msgs::msg::Path & plan) override
   {
+    if (!library_) {
+      throw std::runtime_error("the Emela controller is not configured");
+    }
     Cdr reply = library_->compute(serialize(pose), serialize(plan));
     if (reply.empty() || reply[0] != 'o') {
       std::string text(reply.begin() + (reply.empty() ? 0 : 1), reply.end());

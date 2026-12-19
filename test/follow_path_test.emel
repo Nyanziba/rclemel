@@ -68,6 +68,13 @@ fn facing_left_a_path_along_x_turns_right() {
 }
 
 @test
+fn partway_along_it_aims_ahead_not_at_the_start() {
+  t = answer(reply(at(1.0, 0.0, False), line(20, 0.1, 0.0)))
+  assert t.linear.x == SPEED
+  assert t.angular.z == 0.0
+}
+
+@test
 fn a_path_behind_turns_in_place() {
   t = answer(reply(at(0.0, 0.0, False), line(20, -0.1, 0.01)))
   assert t.linear.x == 0.0

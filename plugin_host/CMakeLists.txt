@@ -14,11 +14,15 @@ target_include_directories(emela_controller PUBLIC
 target_compile_options(emela_controller PRIVATE -Wall -Wextra)
 target_link_libraries(emela_controller PUBLIC
   ${geometry_msgs_TARGETS} ${nav_msgs_TARGETS} pluginlib::pluginlib rclcpp::rclcpp dl)
+# The library holds the thread that calls the Emela runtime, which outlives every instance.
+target_link_options(emela_controller PRIVATE -Wl,-z,nodelete)
 pluginlib_export_plugin_description_file(rclemel_plugin_host plugins.xml)
 
 add_executable(emela_plugin_host src/host.cpp)
 target_compile_options(emela_plugin_host PRIVATE -Wall -Wextra)
-target_link_libraries(emela_plugin_host emela_controller)
+target_include_directories(emela_plugin_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(emela_plugin_host
+  ${geometry_msgs_TARGETS} ${nav_msgs_TARGETS} pluginlib::pluginlib rclcpp::rclcpp dl)
 
 install(TARGETS emela_controller emela_plugin_host
   LIBRARY DESTINATION lib RUNTIME DESTINATION lib/${PROJECT_NAME})

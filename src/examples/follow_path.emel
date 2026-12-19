@@ -34,17 +34,19 @@ pub const LOOKAHEAD: Float = 0.6
 ## The forward speed, in m/s.
 pub const SPEED: Float = 0.5
 
-## Pure pursuit: aim at the first pose of the path at least LOOKAHEAD away, on the arc through it.
-## A target behind the robot turns it in place; an empty path, or one already reached, stops it.
+## Pure pursuit: from the pose of the path nearest the robot, aim at the first one at least
+## LOOKAHEAD away, on the arc through it. A target behind the robot turns it in place; an empty
+## path, or one already reached, stops it.
 pub fn follow(pose: PoseStamped, path: Path) -> Twist {
   p = pose.pose.position
   q = pose.pose.orientation
   cos_yaw = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
   sin_yaw = 2.0 * (q.w * q.z + q.x * q.y)
-  far = List.find(path.poses, |s| squared(s.pose.position, p) >= LOOKAHEAD * LOOKAHEAD)
+  ahead_of_robot = List.drop(path.poses, nearest(path.poses, p))
+  far = List.find(ahead_of_robot, |s| squared(s.pose.position, p) >= LOOKAHEAD * LOOKAHEAD)
   target: Option[PoseStamped] = far match {
     Some(s) -> Some(s)
-    None    -> List.get(path.poses, List.length(path.poses) - 1)
+    None    -> List.get(ahead_of_robot, List.length(ahead_of_robot) - 1)
   }
   target match {
     None -> twist(0.0, 0.0)
@@ -63,6 +65,16 @@ pub fn follow(pose: PoseStamped, path: Path) -> Twist {
       }
     }
   }
+}
+
+## The index of the pose nearest `p`, 0 for an empty list.
+fn nearest(poses: List[PoseStamped], p: Point) -> Int {
+  (_, best, _) = List.fold(poses, from: (0, 0, -1.0), f: |acc, s| {
+    (i, best, best_d) = acc
+    d = squared(s.pose.position, p)
+    if best_d < 0.0 || d < best_d { (i + 1, i, d) } else { (i + 1, best, best_d) }
+  })
+  best
 }
 
 fn squared(a: Point, b: Point) -> Float {
@@ -99,7 +111,6 @@ impl Path: Message {
   fn decode(cdr) {
     (header, r1) = read_header(Cdr.reader(cdr))
     (n, r2) = r1.read_i32()
-    if n < 0 { fail CdrError(reason: "sequence length #{n}") }
     (poses, _) = read_poses(r2, n, [])
     Path(header:, poses: List.reverse(poses))
   }
