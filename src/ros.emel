@@ -1,0 +1,502 @@
+# Ros: bring a topic and use it. A convenience layer on Rcl's effects.
+#
+#   pose: Topic[Pose] = Ros.topic("/turtle1/pose")
+#   cmd: Topic[Twist] = Ros.topic("/turtle1/cmd_vel")
+#
+#   with Process {
+#     Ros.run("emela_turtle", || {
+#       Ros.every(Duration.milliseconds(100), || cmd.publish(steer(pose.latest())))
+#       ()
+#     })
+#   }
+#
+# A `Topic[M]` is a value (name and QoS); nothing is opened until a call uses it inside `Ros.run`.
+# `Ros.run` opens the context, one node and a task group, runs the body, and keeps going until
+# shutdown (Ctrl-C, `Ros.shutdown()`). The node's entities are opened lazily, on first use, and kept
+# in `State[Graph]`: per topic one reader (`latest`, `last_received` and `publishers` drain it) and
+# one writer (`publish`, `subscribers`); per callback its own subscription or timer and the task
+# that waits on it. `close` and `cancel` close them early; everything left is closed when `Ros.run`
+# ends. `Ros.simulate` runs the same body on TestRos, without ROS.
+
+import Std.Bytes.{Bytes}
+import Std.Cause
+import Std.Clock.{Clock}
+import Std.Duration
+import Std.Duration.{Duration}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Instant
+import Std.Instant.{Instant}
+import Std.Map.{Map}
+import Std.Process.{Args}
+import Std.State.{State}
+import Std.Task.{TaskGroup}
+import Rcl.{
+  Events,
+  Executor,
+  NO_KEY,
+  Node,
+  NodeScope,
+  Port,
+  PublisherSpec,
+  Rcl,
+  RclError,
+  Shutdown,
+  Slot,
+  SubscriptionSpec,
+  TimerSpec,
+}
+import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Qos
+import Rcl.Qos.{Qos}
+import Rcl.Sim.{World}
+
+## A topic: its name, its QoS and the type of its messages. A plain value: bind it, keep it in a
+## const, give it another QoS with `Topic(qos: q, ..t)`. Two equal topics share the node's entities.
+pub type Topic[M](name: String, qos: Qos) derive Eq, Show
+
+## The topic `name` with `Qos.keep_last(10)`. For another QoS: `Topic(name, qos: q)`.
+pub fn topic[M](name: String) -> Topic[M] { Topic(name:, qos: Qos.keep_last(10)) }
+
+## A callback registered by `on`, `every`, `on_lost` or `on_found`. `cancel` removes it.
+pub opaque type Callback(id: Int)
+
+# ---- Running a node ----
+
+## Runs a node named `name` on the real ROS 2 context (`Events` executor): runs `body`, then keeps
+## going until shutdown (SIGINT, SIGTERM, `Ros.shutdown()`), then closes what the node opened and
+## returns normally. Needs `Process` (or `Args` and `Clock`) around it.
+pub fn run[E, R](
+  name: String,
+  body: fn() -> () fails E uses {
+    Port,
+    NodeScope,
+    Rcl.Ros,
+    State[Graph],
+    TaskGroup[E, { Port, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    Clock,
+    R,
+  },
+) -> () fails E | RclError uses { Args, Clock, Async, ProcessHost, R } {
+  run_on(Events, name, body)
+}
+
+## `run` on the given executor.
+pub fn run_on[E, R](
+  executor: Executor,
+  name: String,
+  body: fn() -> () fails E uses {
+    Port,
+    NodeScope,
+    Rcl.Ros,
+    State[Graph],
+    TaskGroup[E, { Port, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    Clock,
+    R,
+  },
+) -> () fails E | RclError uses { Args, Clock, Async, ProcessHost, R } {
+  with Rcl(executor:) { serve(name, body) }
+}
+
+## `run` on TestRos: an in-memory graph on virtual time, for tests without ROS. The body is the
+## node's code plus the test's own inputs; it ends the run with `Ros.shutdown()`. Returns the world
+## (`Rcl.Sim.messages` reads what was published).
+pub fn simulate[E, R](
+  name: String,
+  body: fn() -> () fails E uses {
+    Port,
+    NodeScope,
+    Rcl.Ros,
+    State[Graph],
+    TaskGroup[E, { Port, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    Clock,
+    R,
+  },
+) -> World fails E | RclError uses { Async, R } {
+  (_, world) = Rcl.simulate(|| serve(name, body))
+  world
+}
+
+## Requests shutdown: `Ros.run` returns once its tasks have stopped.
+pub fn shutdown() -> () uses { Rcl.Ros } {
+  ros <- Rcl.Ros
+  ros.shutdown()
+}
+
+fn serve[E, R](
+  name: String,
+  body: fn() -> () fails E uses {
+    Port,
+    NodeScope,
+    Rcl.Ros,
+    State[Graph],
+    TaskGroup[E, { Port, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    Clock,
+    R,
+  },
+) {
+  # Shutdown before the node is open, or while it closes, ends the run like shutdown at any other time.
+  with Node(name:) {
+    (outcome, _) = State.run(empty(), || {
+      ros <- Rcl.Ros
+      outcome = Exit.attempt(|| {
+        with Task.Group {
+          {
+            body()
+            ros.wait_for_shutdown()
+          } escape {
+            Shutdown -> ()
+          }
+        }
+      })
+      close_all()
+      outcome
+    })
+    outcome match {
+      Success(_)     -> ()
+      Failure(cause) -> Cause.raise(cause)
+    }
+  } escape {
+    Shutdown -> ()
+  }
+}
+
+# ---- Topics ----
+
+## Publishes `message` (opens the node's publisher on first use).
+pub fn publish[M: Message](topic: Topic[M], message: M) -> () fails Shutdown | RclError {
+  port <- Port
+  port.publish(writer(topic), message.encode())
+}
+
+## The newest message. Before the first one has arrived it waits for it.
+pub fn latest[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclError {
+  ros <- Rcl.Ros
+  clock <- Clock
+  cdr = loop again() {
+    drain(topic) match {
+      Some(r) -> r.cdr
+      None -> {
+        if ros.is_shutdown() { fail Shutdown }
+        clock.sleep(LATEST_POLL_MS)
+        again()
+      }
+    }
+  }
+  Message.decode(cdr)
+}
+
+## How long ago the newest message arrived (by the middleware's receive time); None before the first
+## one since the node's reader of this topic opened.
+pub fn last_received[M: Message](topic: Topic[M]) -> Option[Duration] fails Shutdown | RclError {
+  clock <- Clock
+  drain(topic) |> Option.map(|r| {
+    ago = Instant.since(clock.now(), r.at)
+    if Duration.to_milliseconds(ago) < 0 { Duration.milliseconds(0) } else { ago }
+  })
+}
+
+## How many publishers the node's reader of this topic is matched with (theirs and its own).
+pub fn publishers[M: Message](topic: Topic[M]) -> Int fails Shutdown | RclError {
+  port <- Port
+  port.matched(reader(topic))
+}
+
+## How many subscriptions the node's publisher of this topic is matched with.
+pub fn subscribers[M: Message](topic: Topic[M]) -> Int fails Shutdown | RclError {
+  port <- Port
+  port.matched(writer(topic))
+}
+
+## Calls `f` with each message, in a task of its own, until `cancel`, `close` or shutdown. The
+## callback has its own subscription, so it sees every message its QoS keeps.
+pub fn on[M: Message](topic: Topic[M], f: fn(M) -> ()) -> Callback fails Shutdown | RclError {
+  port <- Port
+  node <- NodeScope
+  tasks <- TaskGroup
+  t: TypeName[M] = Message.type_name()
+  slot = port.open(
+    node.id(),
+    SubscriptionSpec(topic: topic.name, type_name: t.name, qos: topic.qos),
+  )
+  id = register(Messages(key: key(topic), slot:))
+  tasks.start(|| listen(id, slot, f))
+  Callback(id:)
+}
+
+## Calls `f` when the publisher count drops to 0, each time it does (polled every 100 ms).
+pub fn on_lost[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback {
+  watch(topic, |before, now| before > 0 && now == 0, f)
+}
+
+## Calls `f` when the publisher count rises from 0, each time it does (polled every 100 ms).
+pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback {
+  watch(topic, |before, now| before == 0 && now > 0, f)
+}
+
+## Closes the node's entities for this topic: its reader, its writer and the callbacks registered
+## on it. Using the topic again opens them anew.
+pub fn close[M: Message](topic: Topic[M]) -> () {
+  port <- Port
+  st <- State[Graph]
+  k = key(topic)
+  g = st.get()
+  gone = Map.filter(g.callbacks, |_, c| key_of(c) == Some(k))
+  Map.each(gone, |_, c| Option.map(slot_of(c), |s| port.close(s)) |> ignore)
+  Map.get(g.topics, k) |> Option.map(|o| close_opened(o)) |> ignore
+  st.set(
+    Graph(
+      topics: Map.remove(g.topics, k),
+      callbacks: Map.filter(g.callbacks, |_, c| key_of(c) != Some(k)),
+      ..g,
+    ),
+  )
+}
+
+# ---- Callbacks ----
+
+## Calls `f` every `period`, in a task of its own, until `cancel` or shutdown.
+pub fn every(period: Duration, f: fn() -> ()) -> Callback fails Shutdown | RclError {
+  port <- Port
+  node <- NodeScope
+  tasks <- TaskGroup
+  slot = port.open(node.id(), TimerSpec(period_ms: Duration.to_milliseconds(period)))
+  id = register(Ticks(slot:))
+  tasks.start(|| tick(id, slot, f))
+  Callback(id:)
+}
+
+## Removes the callback: its task stops, and its subscription or timer is closed. Idempotent.
+pub fn cancel(callback: Callback) -> () {
+  port <- Port
+  st <- State[Graph]
+  g = st.get()
+  Map.get(g.callbacks, callback.id) match {
+    Some(c) -> {
+      Option.map(slot_of(c), |s| port.close(s)) |> ignore
+      st.set(Graph(callbacks: Map.remove(g.callbacks, callback.id), ..g))
+    }
+    None -> ()
+  }
+}
+
+# ---- The node's entities (State[Graph]) ----
+
+## Before the first message, `latest` looks this often (milliseconds of `Clock`).
+const LATEST_POLL_MS: Int = 5
+
+## `on_lost` and `on_found` read the publisher count this often.
+const PEERS_POLL_MS: Int = 100
+
+## What the node has opened. `Ros.run` owns it and closes all of it when it ends.
+pub opaque type Graph(next_id: Int, topics: Map[String, Opened], callbacks: Map[Int, Registered])
+
+## The node's entities for one topic (by `key`).
+type Opened(reader: Option[Reader], writer: Option[Slot])
+
+## A subscription that `latest`, `last_received` and `publishers` drain, keeping the newest message.
+type Reader(slot: Slot, newest: Option[Received])
+
+type Received(cdr: Bytes, at: Instant)
+
+## A registered callback and what its task waits on.
+enum Registered {
+  ## `on`: its own subscription on the topic `key`.
+  Messages(key: String, slot: Slot)
+  ## `every`: its timer.
+  Ticks(slot: Slot)
+  ## `on_lost`, `on_found`: polls the publisher count of the topic `key`.
+  Peers(key: String)
+}
+
+fn empty() -> Graph { Graph(next_id: 1, topics: Map.empty(), callbacks: Map.empty()) }
+
+fn key[M: Message](topic: Topic[M]) -> String {
+  t: TypeName[M] = Message.type_name()
+  "#{topic.name} #{t.name} #{topic.qos}"
+}
+
+fn key_of(c: Registered) -> Option[String] {
+  c match {
+    Messages(key:, ..) -> Some(key)
+    Ticks(_)           -> None
+    Peers(key:)        -> Some(key)
+  }
+}
+
+fn slot_of(c: Registered) -> Option[Slot] {
+  c match {
+    Messages(slot:, ..) -> Some(slot)
+    Ticks(slot:)        -> Some(slot)
+    Peers(_)            -> None
+  }
+}
+
+fn register(c: Registered) -> Int uses { State[Graph] } {
+  st <- State[Graph]
+  g = st.get()
+  st.set(Graph(next_id: g.next_id + 1, callbacks: Map.insert(g.callbacks, g.next_id, c), ..g))
+  g.next_id
+}
+
+fn registered(id: Int) -> Bool uses { State[Graph] } {
+  st <- State[Graph]
+  Map.contains(st.get().callbacks, id)
+}
+
+fn opened(k: String) -> Opened uses { State[Graph] } {
+  st <- State[Graph]
+  Option.or(Map.get(st.get().topics, k), Opened(reader: None, writer: None))
+}
+
+fn set_opened(k: String, o: Opened) -> () uses { State[Graph] } {
+  st <- State[Graph]
+  st.update(|g| Graph(topics: Map.insert(g.topics, k, o), ..g))
+}
+
+## The node's publisher of `topic`, opened on first use.
+fn writer[M: Message](topic: Topic[M]) -> Slot fails Shutdown | RclError {
+  port <- Port
+  node <- NodeScope
+  k = key(topic)
+  o = opened(k)
+  o.writer match {
+    Some(s) -> s
+    None -> {
+      t: TypeName[M] = Message.type_name()
+      s = port.open(node.id(), PublisherSpec(topic: topic.name, type_name: t.name, qos: topic.qos))
+      set_opened(k, Opened(writer: Some(s), ..o))
+      s
+    }
+  }
+}
+
+## The node's reader of `topic`, opened on first use.
+fn reader[M: Message](topic: Topic[M]) -> Slot fails Shutdown | RclError {
+  port <- Port
+  node <- NodeScope
+  k = key(topic)
+  o = opened(k)
+  o.reader match {
+    Some(r) -> r.slot
+    None -> {
+      t: TypeName[M] = Message.type_name()
+      s = port.open(
+        node.id(),
+        SubscriptionSpec(topic: topic.name, type_name: t.name, qos: topic.qos),
+      )
+      set_opened(k, Opened(reader: Some(Reader(slot: s, newest: None)), ..o))
+      s
+    }
+  }
+}
+
+## Takes everything that has arrived on the node's reader of `topic` and returns the newest message
+## it has ever taken. Never waits, and starts no task (a task that starts tasks of its own group
+## from inside a callback does not type-check in emela 0.29.1).
+fn drain[M: Message](topic: Topic[M]) -> Option[Received] fails Shutdown | RclError {
+  port <- Port
+  clock <- Clock
+  slot = reader(topic)
+  k = key(topic)
+  loop next() {
+    port.take(slot, False) match {
+      Some(cdr) -> {
+        ns = port.taken_at(slot)
+        at = if ns > 0 { Instant.from_unix_milliseconds(ns / 1000000) } else { clock.now() }
+        o = opened(k)
+        set_opened(k, Opened(reader: Some(Reader(slot:, newest: Some(Received(cdr:, at:)))), ..o))
+        next()
+      }
+      None -> ()
+    }
+  }
+  opened(k).reader |> Option.and_then(|r| r.newest)
+}
+
+## The task of an `on` callback: takes from its subscription and calls `f`, until it is cancelled,
+## its topic closed (the subscription's close wakes a pending wait with Shutdown) or shutdown.
+fn listen[M: Message](id: Int, slot: Slot, f: fn(M) -> ()) {
+  port <- Port
+  loop next() {
+    if !registered(id) {
+      ()
+    } else {
+      go_on = {
+        port.take(slot, True) match {
+          Some(cdr) -> f(Message.decode(cdr))
+          None      -> port.wait(slot, NO_KEY)
+        }
+        True
+      } escape {
+        Shutdown -> False
+      }
+      if go_on { next() } else { () }
+    }
+  }
+}
+
+## The task of an `every` callback.
+fn tick(id: Int, slot: Slot, f: fn() -> ()) {
+  port <- Port
+  loop next() {
+    if !registered(id) {
+      ()
+    } else {
+      go_on = {
+        port.fire(slot) match {
+          Some(_) -> f()
+          None    -> port.wait(slot, NO_KEY)
+        }
+        True
+      } escape {
+        Shutdown -> False
+      }
+      if go_on { next() } else { () }
+    }
+  }
+}
+
+## Starts the task of `on_lost` / `on_found`: calls `f` on each change of the publisher count for
+## which `edge(before, now)` holds.
+fn watch[M: Message](topic: Topic[M], edge: fn(Int, Int) -> Bool, f: fn() -> ()) -> Callback {
+  tasks <- TaskGroup
+  id = register(Peers(key: key(topic)))
+  tasks.start(|| {
+    clock <- Clock
+    loop next(before: 0) {
+      if !registered(id) {
+        ()
+      } else {
+        now = { publishers(topic) } escape {
+          Shutdown -> -1
+        }
+        if now < 0 {
+          ()
+        } else {
+          if edge(before, now) { f() }
+          clock.sleep(PEERS_POLL_MS)
+          next(now)
+        }
+      }
+    }
+  })
+  Callback(id:)
+}
+
+fn close_opened(o: Opened) -> () uses { Port } {
+  port <- Port
+  Option.map(o.reader, |r| port.close(r.slot)) |> ignore
+  Option.map(o.writer, |s| port.close(s)) |> ignore
+}
+
+## Closes every entity the node still has open.
+fn close_all() -> () uses { Port, State[Graph] } {
+  port <- Port
+  st <- State[Graph]
+  g = st.get()
+  Map.each(g.callbacks, |_, c| Option.map(slot_of(c), |s| port.close(s)) |> ignore)
+  Map.each(g.topics, |_, o| close_opened(o))
+  st.set(empty())
+}
+
+fn ignore[A](_x: A) -> () { () }
