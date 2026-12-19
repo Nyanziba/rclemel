@@ -188,8 +188,9 @@ pub fn latest[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclE
 ## one since the node's reader of this topic opened.
 pub fn last_received[M: Message](topic: Topic[M]) -> Option[Duration] fails Shutdown | RclError {
   clock <- Clock
-  drain(raw(topic)) |> Option.map(|r| {
-    ago = Instant.since(clock.now(), r.at)
+  now = clock.now()
+  drain(raw(topic), now) |> Option.map(|r| {
+    ago = Instant.since(now, r.at)
     if Duration.to_milliseconds(ago) < 0 { Duration.milliseconds(0) } else { ago }
   })
 }
@@ -418,12 +419,16 @@ fn reader(topic: RawTopic) -> Slot fails Shutdown | RclError {
   }
 }
 
-## Takes everything that has arrived on the node's reader of `topic` and returns the newest message it
-## has ever taken. Never waits, and starts no task (a task that starts tasks of its own group from
-## inside a callback does not type-check in emela 0.29.1).
-fn drain(topic: RawTopic) -> Option[Received] fails Shutdown | RclError {
+## Takes everything that has arrived on the node's reader of `topic` and returns the newest message
+## it has ever taken; a message without the middleware's receive time arrived `now`. Immediate, so
+## no `close` comes between finding the reader and taking from it. Never waits, and starts no task
+## (a task that starts tasks of its own group from inside a callback does not type-check in emela
+## 0.29.1).
+fn drain(
+  topic: RawTopic,
+  now: Instant,
+) -> Option[Received] fails Shutdown | RclError uses { Port, NodeScope, State[Graph] } {
   port <- Port
-  clock <- Clock
   slot = reader(topic)
   k = key(topic)
   loop next() {
@@ -431,7 +436,7 @@ fn drain(topic: RawTopic) -> Option[Received] fails Shutdown | RclError {
       Some(cdr) -> {
         message = RawMessage(cdr:, info: port.taken_info(slot))
         arrived = Option.map(message.info.received_ns, |ns| Instant.from_unix_milliseconds(ns / 1000000))
-        at = Option.or(arrived, clock.now())
+        at = Option.or(arrived, now)
         o = opened(k)
         set_opened(k, Opened(reader: Some(Reader(slot:, newest: Some(Received(message:, at:)))), ..o))
         next()
@@ -447,7 +452,7 @@ fn newest(topic: RawTopic) -> Received fails Shutdown | RclError {
   ros <- Rcl.Ros
   clock <- Clock
   loop again() {
-    drain(topic) match {
+    drain(topic, clock.now()) match {
       Some(r) -> r
       None -> {
         if ros.is_shutdown() { fail Shutdown }

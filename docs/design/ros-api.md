@@ -208,7 +208,9 @@ the node has closed its entities.
 
 Each topic has one reader, opened on the first `latest`, `last_received` or `publishers`. These
 calls drain it: they take everything that has arrived, without waiting, and store the newest
-message with its arrival time. `latest` returns the stored message. Before the first one, it looks
+message with its arrival time. The drain uses only Immediate effects. `latest` and `last_received`
+read `Clock` before it and pass the time in, so no `close` comes between finding the reader and
+taking from it. `latest` returns the stored message. Before the first one, it looks
 again every 5 ms (of `Clock`), and it fails with `Shutdown` if the context shuts down meanwhile. No
 task ever waits on the reader, so any number of tasks can call `latest` at once without breaking
 the shim's rule of one waiting task per entity.
