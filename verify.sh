@@ -20,6 +20,8 @@ if [ -x target/emela/native/main ]; then
   export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM
   M=target/emela/native/main
   T="timeout --preserve-status -s INT"
+  echo "names: rcl and Rcl.Names on the cases of Examples.NameCases"
+  $M names_check 2>/dev/null | tail -1; echo "exit ${PIPESTATUS[0]}"
   for pair in "listener ticker" "listener_ws ticker_ws" "listener_ws ticker" "listener ticker_ws"; do
     set -- $pair
     $T 5 $M $1 > l.log 2>&1 & L=$!

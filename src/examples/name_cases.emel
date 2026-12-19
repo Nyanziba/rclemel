@@ -1,0 +1,131 @@
+# The cases on which `Rcl.Names` (TestRos) and rcl (`Rcl`) must agree. `test/names_test.emel` checks
+# Names against them on every target; `./run.sh run -- names_check` checks rcl and Names against
+# them on ROS.
+
+import Rcl.Names
+import Rcl.Names.{InvalidName}
+
+## The topic `input` of a node opened as `node` in `namespace`, with the program's arguments `args`,
+## resolves to `expected`; None means that rcl refuses it.
+pub type NameCase(args: List[String], node: String, namespace: String, input: String, expected: Option[String])
+  derive Eq, Show
+
+## A node opened as `node` in `namespace` with the program's arguments `args` gets the name and
+## namespace `expected`; None means that rcl refuses to open it.
+pub type NodeCase(args: List[String], node: String, namespace: String, expected: Option[(String, String)])
+  derive Eq, Show
+
+fn at(namespace: String, input: String, expected: String) -> NameCase {
+  NameCase(args: [], node: "talker", namespace:, input:, expected: Some(expected))
+}
+
+fn refused(input: String) -> NameCase {
+  NameCase(args: [], node: "talker", namespace: "/robot", input:, expected: None)
+}
+
+fn remapped(rules: List[String], node: String, namespace: String, input: String, expected: String) -> NameCase {
+  NameCase(args: ["--ros-args", ..rules], node:, namespace:, input:, expected: Some(expected))
+}
+
+pub fn names() -> List[NameCase] {
+  [
+    at("/", "chatter", "/chatter"),
+    at("/", "/chatter", "/chatter"),
+    at("/", "a/b", "/a/b"),
+    at("/", "~", "/talker"),
+    at("/", "~/state", "/talker/state"),
+    at("/", "{node}/x", "/talker/x"),
+    at("", "chatter", "/chatter"),
+    at("robot", "chatter", "/robot/chatter"),
+    at("/robot", "chatter", "/robot/chatter"),
+    at("/robot", "/chatter", "/chatter"),
+    at("/robot", "~", "/robot/talker"),
+    at("/robot", "~/state", "/robot/talker/state"),
+    at("/robot", "{node}", "/robot/talker"),
+    at("/robot", "{ns}/x", "/robot/x"),
+    at("/robot", "{namespace}/x", "/robot/x"),
+    at("/a/b", "c/d", "/a/b/c/d"),
+    refused(""),
+    refused("foo//bar"),
+    refused("foo/"),
+    refused("1foo"),
+    refused("a/1b"),
+    refused("~foo"),
+    refused("a/~"),
+    refused("fo o"),
+    refused("a-b"),
+    refused("{unknown}"),
+    refused("{node"),
+    remapped(["-r", "chatter:=talk"], "talker", "/", "chatter", "/talk"),
+    remapped(["--remap", "chatter:=talk"], "talker", "/", "chatter", "/talk"),
+    remapped(["-r", "chatter:=talk"], "talker", "/robot", "chatter", "/robot/talk"),
+    remapped(["-r", "chatter:=talk"], "talker", "/robot", "/chatter", "/chatter"),
+    remapped(["-r", "chatter:=/talk"], "talker", "/robot", "chatter", "/talk"),
+    remapped(["-r", "/chatter:=talk"], "talker", "/robot", "chatter", "/robot/chatter"),
+    remapped(["-r", "/robot/chatter:=talk"], "talker", "/robot", "chatter", "/robot/talk"),
+    remapped(["-r", "talker:chatter:=talk"], "talker", "/", "chatter", "/talk"),
+    remapped(["-r", "listener:chatter:=talk"], "talker", "/", "chatter", "/chatter"),
+    remapped(["-r", "chatter:=a", "-r", "chatter:=b"], "talker", "/", "chatter", "/a"),
+    remapped(["-r", "~/state:=s"], "talker", "/robot", "~/state", "/robot/s"),
+    remapped(["-r", "chatter:=~/c"], "talker", "/robot", "chatter", "/robot/talker/c"),
+    NameCase(args: ["--ros-args", "-r", "chatter:={node}/c"], node: "talker", namespace: "/", input: "chatter", expected: None),
+    remapped(["-r", "__ns:=/x"], "talker", "/robot", "chatter", "/x/chatter"),
+    remapped(["-r", "__ns:=/x"], "talker", "/robot", "~/state", "/x/talker/state"),
+    remapped(["-r", "__node:=t2"], "talker", "/", "~/state", "/t2/state"),
+    remapped(["-r", "__node:=t2", "-r", "talker:chatter:=talk"], "talker", "/", "chatter", "/chatter"),
+    remapped(["-r", "__node:=t2", "-r", "t2:chatter:=talk"], "talker", "/", "chatter", "/talk"),
+    remapped(["-r", "__ns:=/x", "-r", "/x/chatter:=talk"], "talker", "/robot", "chatter", "/x/talk"),
+    remapped(["-p", "speed:=1", "-r", "chatter:=talk"], "talker", "/", "chatter", "/talk"),
+    remapped(["-r", "a:=b", "--", "--ros-args", "-r", "chatter:=talk"], "talker", "/", "chatter", "/talk"),
+  ]
+}
+
+fn opened(rules: List[String], node: String, namespace: String, expected: Option[(String, String)]) -> NodeCase {
+  NodeCase(args: if List.is_empty(rules) { [] } else { ["--ros-args", ..rules] }, node:, namespace:, expected:)
+}
+
+pub fn nodes() -> List[NodeCase] {
+  [
+    opened([], "talker", "", Some(("talker", "/"))),
+    opened([], "talker", "/", Some(("talker", "/"))),
+    opened([], "talker", "robot", Some(("talker", "/robot"))),
+    opened([], "talker", "/a/b", Some(("talker", "/a/b"))),
+    opened([], "1talker", "/", None),
+    opened([], "tal-ker", "/", None),
+    opened([], "", "/", None),
+    opened([], "talker", "/robot/", None),
+    opened([], "talker", "/1robot", None),
+    opened([], "talker", "/a//b", None),
+    opened(["-r", "__ns:=/x"], "talker", "/robot", Some(("talker", "/x"))),
+    opened(["-r", "__node:=t2"], "talker", "/", Some(("t2", "/"))),
+    opened(["-r", "__name:=t2"], "talker", "/", Some(("t2", "/"))),
+    opened(["-r", "__node:=t2", "-r", "__node:=t3"], "talker", "/", Some(("t2", "/"))),
+    opened(["-r", "talker:__ns:=/x"], "talker", "/", Some(("talker", "/x"))),
+    opened(["-r", "listener:__node:=l2"], "talker", "/", Some(("talker", "/"))),
+    opened(["-r", "talker:__node:=t2"], "talker", "/", Some(("t2", "/"))),
+    opened(["-r", "__node:=t2", "-r", "t2:__ns:=/x"], "talker", "/", Some(("t2", "/x"))),
+    opened(["-r", "__node:=t2", "-r", "talker:__ns:=/x"], "talker", "/", Some(("t2", "/"))),
+    opened(["-r", "__ns:=x"], "talker", "/", None),
+    opened(["-r", "chatter"], "talker", "/", None),
+  ]
+}
+
+## What `Rcl.Names` resolves the case's input to; None where it refuses.
+pub fn by_names(c: NameCase) -> Option[String] {
+  {
+    rules = Names.rules(c.args)
+    Some(Names.resolve(rules, c.input, Names.node_name(rules, c.node, c.namespace)))
+  } escape {
+    InvalidName(..) -> None
+  }
+}
+
+## The name and namespace `Rcl.Names` gives the case's node; None where it refuses.
+pub fn node_by_names(c: NodeCase) -> Option[(String, String)] {
+  {
+    n = Names.node_name(Names.rules(c.args), c.node, c.namespace)
+    Some((n.name, n.namespace))
+  } escape {
+    InvalidName(..) -> None
+  }
+}

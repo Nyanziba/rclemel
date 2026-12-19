@@ -4,6 +4,7 @@
 import Examples.AddTwoInts
 import Examples.Fusion
 import Examples.Listener
+import Examples.NameCheck
 import Examples.Stress
 import Examples.Talker
 import Examples.Ticker
@@ -43,6 +44,7 @@ fn main() {
       Some("fusion") -> Fusion.main()
       Some("turtle") -> Turtle.main()
       Some("turtle_ros") -> TurtleRos.main()
+      Some("names_check") -> NameCheck.main()
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
@@ -51,7 +53,7 @@ fn main() {
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|names_check|*_ws|stress_{pub,sub,drain,call} [ws]",
       )
     }
   }
@@ -65,7 +67,7 @@ fn executor_named(name: Option[String]) -> Executor {
 }
 
 fn listener_on_wait_set() {
-  with Process, Rcl(executor: WaitSet), Node(name: "listener") {
+  with Process, Rcl(executor: WaitSet), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       Listener.listen(chatter)
     }
@@ -73,7 +75,7 @@ fn listener_on_wait_set() {
 }
 
 fn ticker_on_wait_set() {
-  with Process, Rcl(executor: WaitSet), Node(name: "ticker") {
+  with Process, Rcl(executor: WaitSet), Node(name: "ticker", namespace: "/") {
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
       Ticker.tick_talk(chatter, tick)
     }
@@ -81,7 +83,7 @@ fn ticker_on_wait_set() {
 }
 
 fn add_server_on_wait_set() {
-  with Process, Rcl(executor: WaitSet), Node(name: "add_two_ints_server") {
+  with Process, Rcl(executor: WaitSet), Node(name: "add_two_ints_server", namespace: "/") {
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       AddTwoInts.serve_adds(add)
     }
@@ -90,7 +92,7 @@ fn add_server_on_wait_set() {
 
 ## Waits for a server that never comes; Ctrl-C resolves the wait with Shutdown, handled here.
 fn client_waiting_forever() {
-  with Process, Rcl(executor: Events), Node(name: "patient_client") {
+  with Process, Rcl(executor: Events), Node(name: "patient_client", namespace: "/") {
     console <- Console
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "nobody_serves_this", qos: Qos.services()) {
       add.wait_for_service() escape {

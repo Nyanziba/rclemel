@@ -1,0 +1,72 @@
+# names_check: resolves every case of `Examples.NameCases` with rcl and with `Rcl.Names`, and prints
+# each case where either differs from the expected result. Fails with NamesDisagree if one does.
+#
+#   ./run.sh run -- names_check
+
+import Examples.NameCases
+import Examples.NameCases.{NameCase, NodeCase}
+import Rcl.{Events, Node, NodeScope, Rcl, RclError, Shutdown}
+import Std.Console.{Console}
+import Std.Process.{Args}
+
+## The program arguments that a case gives `Rcl`.
+handler CaseArgs(given: List[String]): Args {
+  init(list: List[String]) { Self(given: list) }
+
+  fn get(index) { List.get(self.given, index) }
+
+  fn list() { self.given }
+}
+
+## What rcl resolves the case's input to, as a topic and as a service; None where rcl refuses.
+fn by_rcl(c: NameCase) -> (Option[String], Option[String]) {
+  with CaseArgs(list: c.args), Rcl(executor: Events), Node(name: c.node, namespace: c.namespace) {
+    (attempt(|| Rcl.resolve_topic_name(c.input)), attempt(|| Rcl.resolve_service_name(c.input)))
+  } escape {
+    RclError(_) -> (None, None)
+    Shutdown -> (None, None)
+  }
+}
+
+fn attempt(f: fn() -> String fails RclError) -> Option[String] {
+  Some(f()) escape {
+    RclError(_) -> None
+  }
+}
+
+## The name and namespace rcl gives the case's node; None where rcl refuses to open it.
+fn node_by_rcl(c: NodeCase) -> Option[(String, String)] {
+  with CaseArgs(list: c.args), Rcl(executor: Events), Node(name: c.node, namespace: c.namespace) {
+    node <- NodeScope
+    Some((node.name(), node.namespace()))
+  } escape {
+    RclError(_) -> None
+    Shutdown -> None
+  }
+}
+
+## Some cases resolved otherwise than expected; they are printed above.
+pub error NamesDisagree(cases: Int) derive Show
+
+pub fn main() -> () fails NamesDisagree uses { Async, Console, ProcessHost } {
+  console <- Console
+  name_misses = List.filter_map(NameCases.names(), |c| {
+    (topic, service) = by_rcl(c)
+    names = NameCases.by_names(c)
+    if topic == c.expected && service == c.expected && names == c.expected {
+      None
+    } else {
+      Some("#{c}: rcl topic #{topic}, rcl service #{service}, Names #{names}")
+    }
+  })
+  node_misses = List.filter_map(NameCases.nodes(), |c| {
+    rcl = node_by_rcl(c)
+    names = NameCases.node_by_names(c)
+    if rcl == c.expected && names == c.expected { None } else { Some("#{c}: rcl #{rcl}, Names #{names}") }
+  })
+  misses = List.append(name_misses, node_misses)
+  List.each(misses, |m| console.print_line(m))
+  total = List.length(NameCases.names()) + List.length(NameCases.nodes())
+  console.print_line("names_check: #{total - List.length(misses)} of #{total} cases agree with rcl and Names")
+  if !List.is_empty(misses) { fail NamesDisagree(cases: List.length(misses)) }
+}
