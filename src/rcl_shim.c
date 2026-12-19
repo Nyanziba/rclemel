@@ -3,6 +3,7 @@
  * Data structures and the protocol are documented in rcl_shim.h; this file follows it. */
 #include "rcl_shim.h"
 
+#include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <sched.h>
@@ -681,10 +682,27 @@ void rclem_node_close(int64_t h) {
 
 /* ---- Type support by name: "pkg/msg/Name", "pkg/srv/Name" (as `ros2 topic` finds it) ---- */
 
+/* pkg/kind/Name with letters, digits and underscores only: the name picks a library to dlopen. */
+static bool is_type_name(const char *s) {
+  int slashes = 0, run = 0;
+  for (; *s; s++) {
+    if (*s == '/') {
+      if (run == 0 || ++slashes > 2) return false;
+      run = 0;
+    } else if (isalnum((unsigned char)*s) || *s == '_') {
+      run++;
+    } else {
+      return false;
+    }
+  }
+  return slashes == 2 && run > 0;
+}
+
 static void *typesupport_symbol(const char *library_suffix, const char *type_name,
                                 const char *symbol_kind, const char *name_suffix) {
   char pkg[256], kind[32], name[256];
-  if (sscanf(type_name, "%255[^/]/%31[^/]/%255s", pkg, kind, name) != 3) {
+  if (!is_type_name(type_name) ||
+      sscanf(type_name, "%255[^/]/%31[^/]/%255s", pkg, kind, name) != 3) {
     fail_msg("bad interface type name `%s` (want pkg/msg/Name or pkg/srv/Name)", type_name);
     return NULL;
   }

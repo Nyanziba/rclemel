@@ -47,7 +47,8 @@ pub error Shutdown derive Show
 pub error RclError(message: String) derive Show
 
 ## A raw entity was opened with a type name that has no message type support here: the package is
-## not installed, it has no such message, or the name is not `pkg/msg/Name`.
+## not installed, it has no such message, or the name is not `pkg/msg/Name`. (A type whose rmw
+## type support library alone is missing passes this check and fails the open with RclError.)
 pub error UnknownType(type_name: String, reason: String) derive Show
 
 # ---- The context ----
@@ -287,7 +288,8 @@ pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
 
 ## Publishes CDR on a topic whose type is named at run time (`"std_msgs/msg/String"`). The bytes go
 ## to rmw as they are; subscriptions of that type, typed or raw, receive them. Opening fails with
-## UnknownType when the type is not installed.
+## UnknownType when the type is not installed; publishing fewer bytes than the 4-byte CDR
+## encapsulation header fails with RclError.
 pub handler RawPublisher(slot: Slot): Publish[Bytes] {
   init(topic: String, type_name: String, qos: Qos) {
     port <- Port
@@ -309,7 +311,8 @@ pub handler RawPublisher(slot: Slot): Publish[Bytes] {
 
 ## Receives the CDR of each message on a topic whose type is named at run time, from typed and raw
 ## publishers alike, with when it was published and arrived. Nothing is decoded, so `take` never
-## fails with CdrError. Opening fails with UnknownType when the type is not installed.
+## fails with CdrError, though `Subscribe` declares it. Opening fails with UnknownType when the type
+## is not installed.
 pub handler RawSubscription(slot: Slot): Subscribe[RawMessage] {
   init(topic: String, type_name: String, qos: Qos) {
     port <- Port
@@ -578,7 +581,10 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
 
   fn close(slot) { slot_close(slot.raw) }
 
-  fn publish(slot, cdr) { check(slot_publish(slot.raw, cdr)) }
+  fn publish(slot, cdr) {
+    has_header(cdr)
+    check(slot_publish(slot.raw, cdr))
+  }
 
   fn take(slot, capped) { taken(slot_take(slot.raw, capped)) }
 
@@ -660,6 +666,12 @@ fn history(q: Qos) -> Int { Qos.history_code(q) }
 fn reliability(q: Qos) -> Int { Qos.reliability_code(q) }
 
 fn durability(q: Qos) -> Int { Qos.durability_code(q) }
+
+## Every CDR message starts with a 4-byte encapsulation header; rmw takes a shorter one as no message
+## at all, so a raw publish of one fails here in both contexts.
+fn has_header(cdr: Bytes) -> () fails RclError {
+  if Bytes.size(cdr) < 4 { fail RclError(message: "#{Bytes.size(cdr)} bytes is not CDR: no encapsulation header") }
+}
 
 ## A timestamp from C, where 0 means the middleware did not say.
 fn known_ns(ns: Int64) -> Option[Int64] {
@@ -914,6 +926,7 @@ pub handler TestRos: Ros + Port + Wait {
 
   fn publish(slot, cdr) {
     clock <- Clock
+    has_header(cdr)
     now = Instant.to_unix_milliseconds(clock.now())
     store(Sim.publish(open_world(slot), Int64.to_int(slot.raw), cdr, now))
   }
@@ -981,7 +994,7 @@ pub handler TestRos: Ros + Port + Wait {
   # Without type support to look up, a name of the right shape is a known type.
   fn check_type(type_name) {
     String.split(type_name, "/") match {
-      [pkg, kind, name] where pkg != "" && kind != "" && name != "" -> ()
+      [pkg, kind, name] where is_identifier(pkg) && is_interface_kind(kind) && is_identifier(name) -> ()
       _ -> fail UnknownType(type_name:, reason: "not an interface type name (pkg/msg/Name)")
     }
   }
@@ -1032,6 +1045,15 @@ pub handler TestRos: Ros + Port + Wait {
     }
     resume(())
   }
+}
+
+fn is_interface_kind(kind: String) -> Bool { List.any(["msg", "srv", "action"], |k| k == kind) }
+
+## A ROS package or interface name: letters, digits and underscores, not empty.
+fn is_identifier(s: String) -> Bool {
+  s != "" && List.all(String.code_points(s), |c| {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+  })
 }
 
 ## The world, unless it was shut down.

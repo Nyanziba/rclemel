@@ -301,8 +301,14 @@ the form `pkg/msg/Name`, fails the open with `UnknownType(type_name:, reason:)`.
 typed one of the same topic and type are the same thing to the graph: a `Publisher[StringMsg]`
 reaches a `RawSubscription` of `std_msgs/msg/String`, and the other way round. That holds over DDS
 with any ROS 2 node, and in `TestRos`, where the raw entities route with the typed ones and
-`MessageInfo` carries the virtual publish time (TestRos accepts any well-formed name, since it has no
-type support to look up).
+`MessageInfo` carries the virtual publish time. TestRos has no type support to look up, so it accepts
+any well-formed name: `pkg/msg/Name`, `pkg/srv/Name` or `pkg/action/Name` in letters, digits and
+underscores.
+
+The bytes are not checked against the type. A publish shorter than the 4-byte CDR encapsulation
+header fails with `RclError`; anything longer goes out as it is, and a typed subscriber that cannot
+decode it fails with `CdrError` (in `Ros`, a callback's error ends the run). `RawSubscription.take`
+never fails with `CdrError`, but `Subscribe` declares it, so callers still see it in the type.
 
 In the `Ros` layer a raw topic is a value too. Its functions end in `_raw`, because a method call
 finds the function of `Ros` by name, and `publish`, `on` and `latest` are the typed ones:
