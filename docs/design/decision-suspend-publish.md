@@ -2,17 +2,21 @@
 
 ## 要約（日本語）
 
-- **推奨は `fn publish` のまま。** 送る側の遅延は `Spawn`（`start` は待たない `fn`）で後から送る層で書き、受け取る側の遅延は #22 で通った形を使う。背圧が本当に要る通信層（#18 の Zenoh など）が出てきたら、`Port` とは別の effect に待つ操作を 1 つ足す（`Wait` を `Port` から分けたときと同じ形）。
-- `suspend fn` にすると `Port` が Immediate でなくなる。`Ros` の登録表は「`Port` だけを使う関数は途中で task が切り替わらない」ことを前提にしている（ros-api.md）。また `publish` を呼ぶたびに task が切り替わりうるので、利用者のコードの `x = st.get(); pub.publish(m); st.set(x + 1)` が原子的でなくなる。handler の `fn` 操作や Immediate が要る場所からは `publish` を呼べなくなる（E4303）。
-- 利点もある。Fast DDS の RELIABLE の write は資源の上限で止まることがあり、今はそのとき runtime のスレッドごと止まる。`suspend fn` なら C の別スレッドに渡して待てる。ファイルへの記録（Std.FileSystem はすべて `suspend fn`）も送る側で書ける。
-- 速さの差は測っていない。#17 で測る試験を下に書いた。差が小さくても、上の型の理由で推奨は変わらない。
-- **ユーザーに決めてほしいこと**：(1) 送る側でしか表せない意味（送った順のままファイルに記録する、KEEP_ALL で相手を待つ）が要るか。(2) 遅延の層で、遅らせた結果メッセージの順番が入れ替わってよいか。(3) 測る前に方針を決めてよいか、測ってから決めるか。
+- **ユーザーの決定（2026-12-20）**：(a) rclcpp の実装で送る側の待ちが要るなら rclemel でも要るようにする。REP も確かめる。(b) 遅延の層でメッセージの順番を入れ替えない。(c) `suspend fn` にするかは #17 で測ってから決める。
+- **rclcpp の `publish` に、送る側で待つ仕組みは無い**（ソースで確認）。`rcl_publish` を呼んだスレッドで 1 回だけ同期で呼び、失敗なら例外。列も再送も待ち直しも無い。Lyrical の rmw_fastrtps の既定（SYNCHRONOUS、資源の上限なし）では、RELIABLE＋KEEP_LAST は満杯なら ACK 前の最古を捨て、RELIABLE＋KEEP_ALL も満杯にならずメモリが増えるだけで、ACK 待ちでは止まらない。止まるのは XML で `max_samples` を設定したときだけで、最大 `max_blocking_time`（既定 100 ms）待って TIMEOUT、rclcpp では例外になる。
+- **rclcpp が持つ明示的な待ちは `wait_for_all_acked(timeout)` だけ**（publish とは別の呼び出し）。rclemel にはまだ無い。決定 (a) に従うと、足すべきなのはこれで、`publish` を `suspend fn` にする理由は rclcpp からは出てこない。
+- **REP は publish の止まり方も順番も決めていない**（マージ済みの REP を検索）。rcl は「reliable なら止まりうるが、まだ議論中」とし ros2/ros2#255（2016 年から OPEN）を指す。rmw は実装に任せている。順番の要求は design.ros2.org の qos.md（同じ publisher 内で逆にしない）と OMG DDS 1.4（1 つの writer の sample は書いた順）にある。決定 (b) はこれと同じ性質を rclemel の層でも守ること。
+- **順番を保つ案は 3 つ**：D1 は今の同期の `fn publish` のまま `wait_for_all_acked` を別の待てる操作として足す（rclcpp と同じ形、最小）。D2 は publisher ごとの列と C の書き込みスレッド（runtime は止まらないが失敗が同期で返らない）。D3 は D2 の列を使う `suspend fn publish_wait` を別の effect に置く。遅延の層は publisher ごとに転送役の task を 1 つ置き、送る時刻を「前の送る時刻」と「今＋遅延」の大きい方にする。
+- **#17 で測ること**：既定 QoS での `rcl_publish_serialized_message` 1 回の時間の分布（SHM と UDP）、XML で上限を付けた KEEP_ALL で受け付けられない相手に送ったときの止まる時間と TIMEOUT、V0 と V1 の差、本物の runtime の timer が同じ時刻を FIFO で起こすか。
+- 根拠は下の「rclcpp, REPs and DDS on sender-side waiting」節。以前の要約の「推奨は `fn publish` のまま」は、(c) により #17 の結果待ちになった。
 
 ## Evidence labels
 
 - **[measured]**: observed by running something.
 - **[read]**: read in a source file, spec or doc. The source is named.
 - **[guess]**: an inference or an estimate. Nobody has checked it.
+
+In the section on rclcpp, REPs and DDS, **[read-src]** means read in source code and **[read-doc]** means read in documentation, a header comment or a spec. Both are kinds of [read].
 
 ## The question
 
@@ -92,6 +96,8 @@ When a transport or a user really needs backpressure, add one suspending operati
 
 ## Recommendation
 
+> Status (2026-12-20): under decision (c) this recommendation waits for #17. Under decision (a), adding `wait_for_all_acked` is recommended regardless; see the section on rclcpp, REPs and DDS. Under decision (b), the per-message Spawn layer in step 1 is replaced by one forwarder task per publisher.
+
 **Keep `fn publish`.** The costs of a `suspend fn` fall on every user of `Publish[M]` and on the `Ros` registry. Most of its benefits fall on fault layers, which `Spawn` and receive-side delays already cover.
 
 1. Write the sender-side delay layer with `Spawn`, and check it with `emela check` and one `TestRos` test of ordering (about one day).
@@ -124,11 +130,90 @@ Check each number with **benchmark-checklist** before acting on it: for example,
 
 ## Questions only you can answer
 
-1. Do you need sender-side meaning that `Spawn` cannot give: a recording in exact send order written to a file inside `publish`, or a KEEP_ALL sender that waits for a slow peer?
-2. May a delay layer reorder messages (random delay), or must it keep order (fixed delay only)?
-3. Is the recommendation enough to proceed, or do you want the benchmark first?
+Answered on 2026-12-20 (issue #48):
+
+1. **(a)** If rclcpp's implementation needs sender-side waiting, rclemel must support it too. Check the REPs. See the next section.
+2. **(b)** A delay layer must never reorder messages: reordering changes the meaning.
+3. **(c)** Decide on `suspend fn` after measuring in #17.
+
+## rclcpp, REPs and DDS on sender-side waiting
+
+Decision (a) asks whether rclcpp's implementation needs sender-side waiting. This section answers from the sources Lyrical actually builds. Nothing here was run; every claim is from reading, except where marked [guess].
+
+### Versions read
+
+- Lyrical's `ros2.repos` pins `ros2/rclcpp`, `rcl`, `rmw`, `rmw_fastrtps` and `rclpy` to branch `lyrical`, and `eProsima/Fast-DDS` to `3.6.x` [read-src: https://raw.githubusercontent.com/ros2/ros2/lyrical/ros2.repos].
+- Commits read (branch heads on 2026-12-20, not release tags): rclcpp `f42dacf3`, rcl `3266126f`, rmw `a63c7276`, rmw_fastrtps `a03bd2c5`, Fast-DDS `ceccd915`, rclpy `82d72552`, ros2/design `93a415bf`, ros-infrastructure/rep `11ca24a4`.
+- Below, `rclcpp:`, `rcl:`, `rmw:`, `rmw_fastrtps:` and `Fast-DDS:` mean `https://github.com/<org>/<repo>/blob/<that commit>/`.
+
+### Does rclcpp's implementation need sender-side waiting?
+
+**No wait inside `publish`, beyond an implicit, bounded one. One explicit wait, as a separate call.**
+
+1. `Publisher::publish` calls `rcl_publish` once on the calling thread (the serialized path calls `rcl_publish_serialized_message`). Any status other than OK is thrown. There is no queue, retry or wait loop [read-src: rclcpp: `rclcpp/include/rclcpp/publisher.hpp` L430-462]. The serialized path, the one that matches rclemel, throws on every non-OK status. Only the inter-process path returns silently on `PUBLISHER_INVALID` after shutdown.
+2. Errors flatten on the way up. rmw_fastrtps turns any non-OK `write_w_timestamp`, `RETCODE_TIMEOUT` included, into `RMW_RET_ERROR` "cannot publish data" [read-src: rmw_fastrtps: `rmw_fastrtps_shared_cpp/src/rmw_publish.cpp` L65-70, L117-122, L153-158]. rcl turns that into `RCL_RET_ERROR` [read-src: rcl: `rcl/src/rcl/publisher.c` L284-310], and rclcpp throws the generic `RCLError` [read-src: rclcpp: `rclcpp/src/rclcpp/exceptions/exceptions.cpp` L66-76]. A timed-out publish is just an error, and the message is dropped. rclemel's `RclError` already matches this.
+3. rmw_fastrtps forces `SYNCHRONOUS_PUBLISH_MODE` unless `RMW_FASTRTPS_PUBLICATION_MODE` or `RMW_FASTRTPS_USE_QOS_FROM_XML` says otherwise. It never sets `max_blocking_time` or resource limits; for keyed types it sets them to 0, meaning unlimited [read-src: rmw_fastrtps: `rmw_fastrtps_shared_cpp/src/participant.cpp` L299-327, `rmw_fastrtps_cpp/src/publisher.cpp` L236-306, `rmw_fastrtps_shared_cpp/src/utils.cpp` L185-196]. In SYNCHRONOUS mode the data is sent on the user's thread [read-doc: rmw_fastrtps: `README.md` L34-64].
+4. Fast DDS 3.6.x defaults: `max_blocking_time` 100 ms; `max_samples`, `max_instances` and `max_samples_per_instance` unlimited [read-src: Fast-DDS: `include/fastdds/dds/core/policy/QosPolicies.hpp` L576-582, L1764-1774].
+5. **KEEP_LAST** (rclemel's default, with RELIABLE [read-src: `src/rcl_shim.c` L725-735]): a full history removes the oldest change even if it is unacknowledged. It does not wait for acks [read-src: Fast-DDS: `src/cpp/fastdds/publisher/DataWriterHistory.cpp` L174-183].
+6. **KEEP_ALL** with the defaults: the history limit is `max_samples`, which is unlimited, so the history is never full. Write does not wait for a slow reader; memory grows instead [read-src: Fast-DDS: `DataWriterHistory.cpp` L46-68, `src/cpp/rtps/history/WriterHistory.cpp` L190-192, `src/cpp/rtps/history/CacheChangePool.cpp` L57-70; "memory grows" is derived from the code, not measured].
+7. **KEEP_ALL with `max_samples` set in XML** (the topic-name profile is always loaded): a full history makes write wait up to `max_blocking_time` for an acked change. If none frees, write returns `RETCODE_TIMEOUT`, and rclcpp throws [read-src: Fast-DDS: `DataWriterHistory.cpp` L156-243, `src/cpp/rtps/writer/StatefulWriter.cpp` L1633-1673, `src/cpp/fastdds/publisher/DataWriterImpl.cpp` L1115-1131; rmw_fastrtps: `rmw_fastrtps_cpp/src/publisher.cpp` L241]. ASYNCHRONOUS mode does not remove this wait: the full-history check runs on the caller's thread before the flow controller [read-src: Fast-DDS: `DataWriterHistory.cpp` around L271-287].
+8. **Other stops under the defaults.** The writer mutex is taken with no time limit unless Fast DDS is built with `STRICT_REALTIME`, which defaults to OFF [read-src: Fast-DDS: `DataWriterImpl.cpp` L1051-1062, `src/cpp/CMakeLists.txt` L41-46; how the Lyrical binaries are built was not checked]. UDP `non_blocking_send` defaults to false, but the blocking send is capped: on non-Windows Fast DDS sets `SO_SNDTIMEO` to the time left before `max_blocking_time` and drops the packet on timeout [read-src: Fast-DDS: `include/fastdds/rtps/transport/UDPTransportDescriptor.hpp` L67-75, `src/cpp/rtps/transport/UDPTransportInterface.cpp` L540-617]. Edge cases: a deadline already past gives a timeout of 0, which on POSIX means no limit [guess], and on Windows the option is not set. Shared memory drops the buffer when the peer's port is full and does not wait [read-src: Fast-DDS: `src/cpp/rtps/transport/shared_mem/SharedMemTransport.cpp` L600-616].
+9. **The explicit wait.** `PublisherBase::wait_for_all_acked(timeout)` is the only sender-side wait in rclcpp: negative waits forever, zero polls, RELIABLE only, false on timeout [read-src: rclcpp: `rclcpp/include/rclcpp/publisher_base.hpp` L238-273; rcl: `rcl/src/rcl/publisher.c` L365-372; rmw_fastrtps: `rmw_fastrtps_shared_cpp/src/rmw_publisher.cpp` L135-140]. rclpy exposes it too and holds the GIL while it or `publish` blocks [read-src: rclpy: `rclpy/src/rclpy/publisher.cpp` L130-190]. rclrs has no wrapper [read-src: ros2_rust `f879c761`: `rclrs/src/publisher.rs` L205-235]. rclemel's shim has none [read-src: `grep -rn all_acked src` finds nothing].
+10. rclcpp intra-process requires KEEP_LAST and writes into a ring buffer that overwrites the oldest entry, so it does not block [read-src: rclcpp: `publisher.hpp` L150-163, `rclcpp/include/rclcpp/experimental/buffers/ring_buffer_implementation.hpp` L70-88]. The design doc's intra-process KEEP_ALL FIFO [read-doc: ros2/design: `articles/intraprocess_communication.md` L151-152] is out of date: current rclcpp rejects it.
+
+**Answer to (a).** rclcpp does not wait inside `publish` by design. It can stop briefly inside the middleware: at most about `max_blocking_time` when XML sets resource limits, and for an unbounded time only on a contended mutex. A timeout is an error. The one wait rclcpp gives the caller is `wait_for_all_acked`. Under decision (a), rclemel should add that, as a separate operation [guess: inference from points 1-9]. Today's `fn publish` already behaves like rclcpp's publish called from a single-threaded executor [guess: the executor code was not opened].
+
+### What the REPs and specs say
+
+- **No merged REP specifies publish blocking, backpressure or sender-side waiting** [read-src: grep over `rep-*.rst` at rep `11ca24a4`; a negative result]. The only QoS REP is REP-2003 (Draft), which sets map and sensor QoS defaults [read-doc: rep: `rep-2003.rst` L4, L22-36]. REP-2000 has no Lyrical entry yet.
+- rcl: publish is "a potentially blocking call". With reliable it "may block until space in the publish queue is available"; with best effort it should not. The blocking behaviour is "still a point of dispute", see ros2/ros2#255 [read-doc: rcl: `rcl/include/rcl/publisher.h` L278-302]. `rcl_publish_serialized_message` has the same behaviour [read-doc: same file, L346].
+- rmw: whether `rmw_publish` is sync or async, blocking or not, is implementation defined [read-doc: rmw: `rmw/include/rmw/rmw.h` L499-520].
+- ros2/ros2#255, "add option for controlling the blocking behavior of publish", has been OPEN since 2016-07-06 [read-doc: `gh issue view 255 -R ros2/ros2`].
+- `rmw_qos_profile_t` has no field for a sender wait such as `max_blocking_time` [read-src: rmw: `rmw/include/rmw/types.h` L579-623].
+- Order: qos.md asks rmw implementations never to let a later message from the same publisher be taken before an earlier one [read-doc: ros2/design: `articles/qos.md` L112-118]. OMG DDS 1.4 §2.2.3.14: samples from one DataWriter enter the reader in write order, under RELIABLE and BEST_EFFORT. §2.2.3.17 DESTINATION_ORDER is about several writers, and Fast DDS 3.6.x does not implement it [read-doc: OMG formal/2015-04-10, read from an unofficial GitHub copy because omg.org returned 403; Fast-DDS-docs 3.6.x `docs/fastdds/dds_layer/core/policy/standardQosPolicies.rst` L80-86].
+- OMG DDS 1.4 §2.2.3.18: KEEP_ALL + RELIABLE blocks the DataWriter once RESOURCE_LIMITS are reached, up to `max_blocking_time`, then TIMEOUT [read-doc: same copy]. That is the DDS rule; with rmw_fastrtps defaults the limits are never reached (point 6).
+
+**For (b).** No source requires order across publishers. Per publisher, order is a DDS guarantee and a qos.md requirement. So rclemel's duty is one rule: **for each publisher, call write in the order the user called `publish`.**
+
+### Order-preserving designs for sender-side waiting
+
+Rules every design follows [guess: design reasoning on top of OMG §2.2.3.14]:
+
+- One consumer per publisher. No thread pool.
+- No path that bypasses a non-empty queue.
+- No retry of a failed message after a later one. A gap is allowed, an overtake is not.
+
+| | D1: sync `fn publish` + `wait_for_all_acked` | D2: per-publisher queue + one C writer thread | D3: `suspend fn publish_wait` in a separate effect |
+|---|---|---|---|
+| Shape | Today's `fn publish`, unchanged. Add `suspend fn wait_for_all_acked(slot, timeout)` in `Wait` or a new effect, run on a C helper thread that completes the task | `fn publish` copies the bytes into the publisher's FIFO and returns. One C thread per publisher, or one for all with per-publisher FIFOs, calls write | Parks the task and writes through D2's queue and thread; the timeout comes back to the caller |
+| Same as rclcpp | yes (publish and the explicit wait) | no: write errors are not returned to the caller | yes for the error, no for the extra effect |
+| Runtime thread can stop | yes, as in rclcpp: about 100 ms only with XML limits, unbounded only on a contended mutex | no | no |
+| `Port` stays Immediate, `Publish[M]` unchanged | yes | yes | yes. Only callers of `publish_wait` lose atomicity |
+| Order | kept: one thread, synchronous | kept: one consumer | kept, if `fn` and `publish_wait` on one publisher share the queue |
+| When the queue is full | n/a | `RclError`, or drop the oldest like KEEP_LAST | wait, then `RclError` on timeout |
+| Cost | smallest | a C thread, a copy per message, a new failure path | D2 plus a new effect |
+
+[guess: all three are designs, none is built]
+
+**Delay layer (b).** Spawning one task per message keeps order only if the real runtime wakes equal deadlines in FIFO order; that is documented only for TestClock (see "Delay with `Spawn`" above). Instead, use one forwarder task per publisher that takes from a FIFO and sleeps until `send_time = max(previous send_time, now + delay)`. That cannot reorder, even with a random delay [guess: correct by construction, not built]. A delay before rcl does not shorten lifespan, because rmw_fastrtps stamps the message just before write [read-src: rmw_fastrtps: `rmw_fastrtps_shared_cpp/src/rmw_publish.cpp` L62-63, L114-115].
+
+### What #17 must measure to decide (c)
+
+1. **Time per `rcl_publish_serialized_message` at rclemel's default QoS** (KEEP_LAST 10, RELIABLE): median, p99 and maximum, at 100 B and 64 kB. Run it twice: same host (SHM) and with UDP forced. A same-host run normally goes over SHM, which drops instead of blocking [guess: not checked that SHM is selected], so it hides the UDP stop.
+2. **The stop that rclcpp has too.** RELIABLE + KEEP_ALL with `max_samples` set by an XML profile, sending to a reader that cannot accept (also KEEP_ALL with finite limits, not taking). Expect stops near 100 ms ending in `RclError`. A reader that merely does not take is not enough: Fast DDS acks when the sample lands in the reader history, on Fast DDS threads, not when the application takes it [read-src: Fast-DDS: `src/cpp/rtps/reader/StatefulReader.cpp` L826, L1237].
+3. **V0 against V1** from the benchmark above: the cost of a `suspend fn` operation resumed on the spot.
+4. **Order on the real runtime**: whether its timer wakes tasks with the same deadline in FIFO order. This decides whether the per-message Spawn layer is allowed, or only the forwarder.
+
+How to read it [guess]: if (1) and (2) show stops that are rare and bounded near 100 ms, D1 matches rclcpp and is enough. Add `wait_for_all_acked` and keep `fn publish`. If the stops are long or frequent enough to break timers in the same program, add D2, and D3 for callers that want the error. `suspend fn publish` on `Publish[M]` is needed only if V1 costs little and a caller needs a wait inside every publish, which rclcpp does not give.
+
+### Not confirmed in this section
+
+- The OMG DDS spec was read from an unofficial copy, not from omg.org.
+- The STRICT_REALTIME setting of the Lyrical binaries, the transport selected on one host, and rclcpp's executor code were not checked.
+- Lyrical's `rmw_fastrtps_cpp/src/rmw_publish.cpp` L239-277 has a separate path for buffer-aware publishers that logs write failures and returns OK. rclemel's serialized publish does not use it [read-src: rmw_fastrtps: `rmw_fastrtps_cpp/src/rmw_publish.cpp` L280-287].
 
 ## Not verified
 
 - Nothing here was compiled or run. The `DelayPublish` handler and the `Flow` effect are sketches.
-- The cost of an on-the-spot `suspend fn`, and whether a blocking RELIABLE write occurs with rclemel's QoS, are not known.
+- The cost of an on-the-spot `suspend fn` is not known. Whether a write blocks with rclemel's QoS is now known from source (it should not, under rmw_fastrtps defaults), but has not been run.
+- Point 2 of "What a `suspend fn publish` would buy" assumed a RELIABLE write blocks at resource limits. Under Lyrical's rmw_fastrtps defaults the limits are unlimited, so that block needs an XML profile (see the section on rclcpp, REPs and DDS).
