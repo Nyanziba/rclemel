@@ -8,7 +8,7 @@ import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import GeometryMsgs.{Twist, Vector3}
 import Rcl.{Node, Publisher, Ros}
 import Rcl.Cdr
-import Rcl.Interface.{Message}
+import Rcl.Interface.{CdrError, Message}
 import Rcl.Qos
 import Rcl.TypeDescription
 import Rcl.TypeDescription.{Field, Floating, Nested, One, TypeDescription, TypeError}
@@ -247,6 +247,31 @@ fn render_is_the_layout_of_ros2_topic_echo() {
   assert List.map(["items[5].label", "vec[2]", "vec[3]", "items.label", "data[0]", "name.x", ""], |p| Value.has_path(desc, p))
     == [True, True, False, False, True, False, True]
   assert Json.to_string(Value.to_dynamic(Value.at(mix(), "items[0]") |> Option.or(mix()))) == "{\"label\":\"\",\"value\":7}"
+}
+
+@test
+fn floats_and_odd_strings_print_as_pyyaml_writes_them() {
+  reals = [0.0, 1.0, -2.5, 123.25, 0.0001, 0.00001, 1.0e-9, -2.5e-7, 1.0e15, 1.0e16, 1.5e300]
+  assert List.map(reals, |x| Value.render(Real(value: x))) == [
+    "0.0", "1.0", "-2.5", "123.25", "0.0001", "1.0e-05", "1.0e-09", "-2.5e-07", "1000000000000000.0", "1.0e+16", "1.5e+300",
+  ]
+  assert Value.render(Text(value: "two\nlines \"q\"")) == "\"two\\nlines \\\"q\\\"\""
+  assert Value.render(Text(value: "plain text")) == "plain text"
+}
+
+@test
+fn a_corrupt_length_is_a_cdr_error_not_a_huge_read() {
+  desc = TypeDescription.parse("dt/msg/Mix", MIX_JSON)
+  good = Value.write(desc, mix())
+  with_length = |at: Int| Bytes.concat([Bytes.slice(good, 0, at), Bytes.hex("ffffff7f"), Bytes.slice(good, at + 4, Bytes.size(good))])
+  read = |cdr: Bytes| {
+    Value.read(desc, cdr) |> Value.render
+  } escape {
+    CdrError(reason:) -> reason
+  }
+  # The length of `name` is at body offset 28, of `data` at 56; the header is 4 bytes.
+  assert read(with_length(32)) == "truncated at byte 32"
+  assert read(with_length(60)) == "sequence length 2147483647 with 17 bytes left"
 }
 
 @test

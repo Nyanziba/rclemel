@@ -6,7 +6,8 @@
 #   ./run.sh run -- topic_echo /turtle1/pose turtlesim_msgs/msg/Pose --field x
 #   ./run.sh run -- type_show std_msgs/msg/String /talker
 
-import Rcl.{Events, NO_KEY, Node, NodeScope, Port, Rcl, Shutdown, SubscriptionSpec, Wait}
+import Rcl.{Events, NO_KEY, Node, NodeScope, Port, Rcl, RclError, Shutdown, SubscriptionSpec, Wait}
+import Rcl.Interface.{CdrError}
 import Rcl.Qos
 import Rcl.TypeDescription
 import Rcl.TypeDescription.{Array, Field, One, Sequence, TypeDescription}
@@ -14,7 +15,6 @@ import Rcl.Value
 import Std.Console.{Console}
 import Std.Map.{Map}
 import Std.Process.{Args, Process}
-import Std.Task.{Task}
 
 ## Prints every message on `topic` as `desc.name` until shutdown, or only the part at `field`
 ## (`pose.position.x`), each followed by `---` like `ros2 topic echo`. The subscription is best
@@ -41,19 +41,19 @@ pub fn echo(topic: String, desc: TypeDescription, field: Option[String]) uses { 
         None -> Some(v)
         Some(path) -> Value.at(v, path)
       }
-      shown match {
-        Some(part) -> {
-          console.print_line(Value.render(part))
-          console.print_line("---")
-          True
-        }
-        None -> {
-          console.print_error_line("#{desc.name} has no field #{Option.or(field, "")}")
-          False
-        }
-      }
+      console.print_line(shown |> Option.map(Value.render) |> Option.or("<no #{Option.or(field, "")} in this message>"))
+      console.print_line("---")
+      True
     } escape {
       Shutdown -> False
+      CdrError(reason:) -> {
+        console.print_error_line("a message that is not a #{desc.name}: #{reason}")
+        True
+      }
+      RclError(message:) -> {
+        console.print_error_line(message)
+        False
+      }
     }
     if go_on { next() } else { () }
   }
@@ -103,13 +103,9 @@ pub fn show_main() {
         args.get(2) match {
           None -> List.each(describe(local), console.print_line)
           Some(node) -> {
-            Task.timeout(5000, || Value.fetch(node, type_name, local.hash)) match {
-              None -> console.print_error_line("#{node} did not answer in 5 s")
-              Some(remote) -> {
-                List.each(describe(remote), console.print_line)
-                console.print_line("same as the ament index: #{remote.types == local.types}")
-              }
-            }
+            remote = Value.fetch(node, type_name, local.hash, 5000)
+            List.each(describe(remote), console.print_line)
+            console.print_line("same as the ament index: #{remote.types == local.types}")
           }
         }
       }

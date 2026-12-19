@@ -14,7 +14,9 @@ import Std.Bytes.{Bytes}
 import Std.Dynamic.{Dynamic}
 import Std.Dynamic.Number
 import Std.Dynamic.Number.{Number}
+import Std.Clock.{Clock}
 import Std.Env.{Env}
+import Std.Task.{Task}
 import Std.FileSystem.{FileSystem}
 import Std.Map.{Map}
 import Rcl.{ClientSpec, NO_KEY, NodeScope, Port, RclError, Shutdown, Wait}
@@ -146,10 +148,11 @@ const SERVICE_TYPE: String = "type_description_interfaces/srv/GetTypeDescription
 ## The description of `type_name` that the node named `node` (fully qualified: `/turtlesim`) uses,
 ## from its `~/get_type_description` service (rclcpp and rclpy nodes serve it). `hash` is the RIHS01
 ## hash of the type, which the service needs; the request and response are themselves read with the
-## description of GetTypeDescription installed in the ament index.
-pub fn fetch(node: String, type_name: String, hash: String) -> TypeDescription
+## description of GetTypeDescription installed in the ament index. Fails with TypeError if the node
+## does not answer within `timeout_ms`.
+pub fn fetch(node: String, type_name: String, hash: String, timeout_ms: Int) -> TypeDescription
   fails TypeError | Shutdown | RclError | CdrError
-  uses { Port, Wait, NodeScope, Env, FileSystem } {
+  uses { Port, Wait, NodeScope, Env, FileSystem, Async, Clock } {
   port <- Port
   waits <- Wait
   scope <- NodeScope
@@ -163,7 +166,8 @@ pub fn fetch(node: String, type_name: String, hash: String) -> TypeDescription
     TypeMismatch(path:, expected:) -> fail TypeError(reason: "GetTypeDescription_Request has no #{expected} at #{path}")
   }
   slot = port.open(scope.id(), ClientSpec(name: "#{node}/get_type_description", type_name: SERVICE_TYPE, qos: Qos.services()))
-  answer = {
+  # The timeout is taken here, not by the caller, so that the client is closed when it fires.
+  reply = Task.timeout(timeout_ms, || {
     waits.wait_server(slot)
     seq = port.send_request(slot, cdr)
     loop next() {
@@ -175,7 +179,7 @@ pub fn fetch(node: String, type_name: String, hash: String) -> TypeDescription
         }
       }
     }
-  } escape {
+  }) escape {
     Shutdown -> {
       port.close(slot)
       fail Shutdown
@@ -186,6 +190,7 @@ pub fn fetch(node: String, type_name: String, hash: String) -> TypeDescription
     }
   }
   port.close(slot)
+  answer = reply |> Option.or_fail(TypeError(reason: "#{node} did not answer in #{timeout_ms} ms"))
   response = read(response_desc, answer)
   if at(response, "successful") != Some(Flag(value: True)) {
     reason = at(response, "failure_reason") |> Option.map(scalar) |> Option.or("")
@@ -217,7 +222,8 @@ fn read_field(desc: TypeDescription, field: Field, r: Reader) -> (Value, Reader)
 }
 
 fn read_many(desc: TypeDescription, element: Element, n: Int, r: Reader) -> (Value, Reader) fails CdrError {
-  if n < 0 { fail CdrError(reason: "sequence length #{n}") }
+  # Every element takes at least one byte, so a longer count is a corrupt length, not a long wait.
+  if n < 0 || n > Cdr.remaining(r) { fail CdrError(reason: "sequence length #{n} with #{Cdr.remaining(r)} bytes left") }
   element match {
     Integral(bits: 8, signed: False) -> {
       (b, r2) = Cdr.read_bytes(r, n)
@@ -480,24 +486,81 @@ fn scalar(v: Value) -> String {
   }
 }
 
-## Like Python's repr of a float, as `ros2 topic echo` prints it: always with a point or an exponent.
+## A float as `ros2 topic echo` prints it (Python's repr through PyYAML): the shortest digits that
+## read back, positional from 1e-4 up to 1e16, otherwise `1.5e-07`, always with a point.
 fn real(x: Float) -> String {
   s = Float.to_string(x)
   if Float.is_nan(x) {
     ".nan"
-  } else if s == "Infinity" || s == "inf" {
-    ".inf"
-  } else if s == "-Infinity" || s == "-inf" {
-    "-.inf"
-  } else if String.contains(s, ".") || String.contains(s, "e") {
-    s
+  } else if String.contains(s, "nfinity") || String.contains(s, "inf") {
+    if String.starts_with(s, "-") { "-.inf" } else { ".inf" }
+  } else if x == 0.0 {
+    if String.starts_with(s, "-") { "-0.0" } else { "0.0" }
   } else {
-    "#{s}.0"
+    (sign, body) = if String.starts_with(s, "-") { ("-", String.join(List.drop(String.split(s, "-"), 1), "-")) } else { ("", s) }
+    (mantissa, exp10) = String.split(String.to_ascii_lowercase(body), "e") match {
+      [m, e] -> (m, Int.parse(String.join(String.split(e, "+"), "")) escape { _ -> 0 })
+      _ -> (body, 0)
+    }
+    (whole, fraction) = String.split(mantissa, ".") match {
+      [w, f] -> (w, f)
+      _ -> (mantissa, "")
+    }
+    raw = digits_of("#{whole}#{fraction}")
+    leading = List.length(raw) - List.length(drop_zeros(raw))
+    digits = List.reverse(drop_zeros(List.reverse(drop_zeros(raw))))
+    point = String.byte_size(whole) + exp10 - leading
+    e = point - 1
+    text = if e < -4 || e >= 16 {
+      rest = List.drop(digits, 1)
+      exponent = Int.abs(e)
+      "#{digit_text(List.take(digits, 1))}.#{if rest == [] { "0" } else { digit_text(rest) }}e#{if e < 0 { "-" } else { "+" }}#{if exponent < 10 { "0" } else { "" }}#{exponent}"
+    } else if point <= 0 {
+      "0.#{digit_text(List.map(List.range(0, 0 - point), |_| 0))}#{digit_text(digits)}"
+    } else if point >= List.length(digits) {
+      "#{digit_text(digits)}#{digit_text(List.map(List.range(0, point - List.length(digits)), |_| 0))}.0"
+    } else {
+      "#{digit_text(List.take(digits, point))}.#{digit_text(List.drop(digits, point))}"
+    }
+    "#{sign}#{text}"
   }
+}
+
+fn digits_of(s: String) -> List[Int] {
+  List.map(Bytes.to_list(Bytes.encode_utf8(s)), |b| b - 48)
+}
+
+fn drop_zeros(ds: List[Int]) -> List[Int] {
+  ds match {
+    [0, ..rest] -> drop_zeros(rest)
+    _ -> ds
+  }
+}
+
+fn digit_text(ds: List[Int]) -> String {
+  Bytes.from_list(List.map(ds, |d| d + 48)) |> Option.and_then(Bytes.decode_utf8) |> Option.or("")
 }
 
 ## A string as YAML writes it: single-quoted when plain text would read as something else.
 fn quoted(s: String) -> String {
+  codes = Bytes.to_list(Bytes.encode_utf8(s))
+  if List.any(codes, |c| c < 32 || c == 127) {
+    escaped(s)
+  } else {
+    single_quoted(s)
+  }
+}
+
+## Double-quoted, as YAML must write a string with a line break or another control character.
+fn escaped(s: String) -> String {
+  named = [("\\", "\\\\"), ("\"", "\\\""), ("\n", "\\n"), ("\t", "\\t"), ("\r", "\\r")]
+  others = List.filter(List.append(List.range(0, 32), [127]), |c| c != 9 && c != 10 && c != 13)
+    |> List.map(|c| (Option.or(String.from_code_point(c), ""), "\\x#{Bytes.to_hex(Option.or(Bytes.from_list([c]), Bytes.empty()))}"))
+  body = List.fold(List.append(named, others), from: s, f: |acc, (from, to)| String.join(String.split(acc, from), to))
+  "\"#{body}\""
+}
+
+fn single_quoted(s: String) -> String {
   plain = s != ""
     && String.trim(s) == s
     && !String.contains(s, ": ")
