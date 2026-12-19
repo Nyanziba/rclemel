@@ -1,0 +1,10 @@
+{
+  "log_dir": "supervisor_logs",
+  "nodes": [
+    { "name": "talker", "cmd": ["target/emela/native/main", "talker"],
+      "respawn": "on_failure", "respawn_delay_ms": 1000, "respawn_max_retries": 3 },
+    { "name": "listener", "cmd": ["target/emela/native/main", "listener"],
+      "respawn": "always", "stop_timeout_ms": 5000 },
+    { "name": "ticker", "cmd": ["target/emela/native/main", "ticker"], "autostart": false }
+  ]
+}

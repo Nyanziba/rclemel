@@ -19,7 +19,12 @@ import Std.Map
 import Std.Map.{Map}
 
 ## The file is unreadable or invalid. `message` names the node and the field.
-pub error ConfigError(message: String) derive Show
+pub error ConfigError(message: String)
+
+## Shown as the reason alone: an uncaught ConfigError ends `main supervise` with it and exit 1.
+impl ConfigError: Show {
+  fn show(self) { "supervisor: #{self.message}" }
+}
 
 pub type Config(log_dir: String, specs: List[Spec]) derive Eq, Show
 
