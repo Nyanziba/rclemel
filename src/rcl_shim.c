@@ -656,9 +656,24 @@ int64_t rclem_node_open(void *p, const char *name) {
   return handle_of(s);
 }
 
+/* rcl needs every entity finalized before its node. Entities opened by value (the Ros layer) may
+ * still be open when a node's with ends early, for instance when the run is interrupted; close them
+ * here. Entity handlers have already closed theirs. Runtime thread, like every open and close. */
+static void close_children(rclem_slot *node) {
+  pthread_mutex_lock(&table.lock);
+  uint32_t used = table.used;
+  pthread_mutex_unlock(&table.lock);
+  for (uint32_t i = 0; i < used; i++) {
+    rclem_slot *c = &atomic_load(&table.chunks[i / RCLEM_CHUNK])[i % RCLEM_CHUNK];
+    int kind = atomic_load(&c->kind);
+    if (kind != RCLEM_FREE && kind != RCLEM_NODE && c->node == node) rclem_slot_close(handle_of(c));
+  }
+}
+
 void rclem_node_close(int64_t h) {
   rclem_slot *s = lookup(h);
   if (!s || atomic_load(&s->kind) != RCLEM_NODE) return;
+  close_children(s);
   ignore(rcl_node_fini(&s->rcl.node));
   slot_free(s);
 }
@@ -1295,7 +1310,9 @@ static void yield_cb(em_task *task, void *ctx) {
 void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
   rclem_slot *s = lookup(h);
   if (!s) {
-    em_complete_int(task, fail_msg("stale entity handle"));
+    /* Stale: the entity was closed, by another task, between the waiter's take and this park. That
+     * is the same as a close during the wait, which completes with SHUTDOWN (shutdown_slot). */
+    em_complete_int(task, RCLEM_SHUTDOWN);
     return;
   }
   if (s->readiness == RCLEM_BY_WAIT_SET && atomic_load(&s->ctx->ws_failed)) {
@@ -1351,8 +1368,12 @@ static void arm_server_poll(rclem_slot *s, em_task *task) {
 
 void rclem_slot_park_server(int64_t h, em_task *task) {
   rclem_slot *s = lookup(h);
-  if (!s || atomic_load(&s->kind) != RCLEM_CLIENT) {
-    em_complete_int(task, fail_msg("stale client handle"));
+  if (!s) {
+    em_complete_int(task, RCLEM_SHUTDOWN); /* closed, as in rclem_slot_park */
+    return;
+  }
+  if (atomic_load(&s->kind) != RCLEM_CLIENT) {
+    em_complete_int(task, fail_msg("not a client handle"));
     return;
   }
   park_on(&s->server_wake, &s->closed, task, s, arm_server_poll, NULL);

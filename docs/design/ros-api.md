@@ -3,7 +3,8 @@
 `Ros` (`src/ros.emel`) is a convenience layer on the effects of [usage.md](usage.md). A topic is a
 value. Inside `Ros.run` you call methods on it, and the node opens what those calls need, on first
 use. Callbacks run as Emela tasks of the run. The effects, handlers and TestRos of `Rcl` stay the
-foundation: `Ros` is plain Emela on top of them, plus two small reads in the C shim.
+foundation: `Ros` is plain Emela on top of them. In `Rcl` the port becomes two public effects,
+and the C shim gets two small reads and two rules about closed entities.
 
 ## Usage
 
@@ -115,8 +116,8 @@ pub fn cancel(callback: Callback) -> ()
 ```
 
 `Body...` is what `Ros.run` provides to its body, written out so that its `with` can remove it:
-`Port`, `NodeScope` and `Rcl.Ros` (from `Rcl` and `Node`), `State[Graph]` (the node's entities),
-`TaskGroup[E, {...}]` (the run's task group, by name) and `Clock` (from the caller). The callbacks'
+`Port`, `Wait`, `NodeScope` and `Rcl.Ros` (from `Rcl` and `Node`), `State[Graph]` (the node's
+entities), `TaskGroup[E, {...}]` (the run's task group, by name) and `Clock` (from the caller). The callbacks'
 own effects, such as `Console`, are the `R` that the caller provides around `Ros.run`.
 
 The node's entities are one value in `State[Graph]`:
@@ -144,12 +145,22 @@ one reader and one writer. The same name with another QoS is another reader and 
 ```emela
 with Node(name:) {
   State.run(empty(), || {
-    outcome = Exit.attempt(|| with Task.Group { { body(); ros.wait_for_shutdown() } escape { Shutdown -> () } })
-    close_all()      # every entity left in State[Graph], before the node closes
-    outcome          # a callback's error ends the run with that error, after the cleanup
+    ros <- Rcl.Ros
+    with Task.Group {
+      {
+        body()
+        ros.wait_for_shutdown()
+      } escape {
+        Shutdown -> ()
+      }
+    }
   })
+  ()
 }
 ```
+
+When the run ends, normally, by a callback's error or by an interruption from outside, the task
+group stops first, then the node's release closes every entity still open in it, then the node.
 
 So the executor is still the context handler, and the test double is still TestRos. Nothing in
 `Ros` knows which one runs.
@@ -158,25 +169,32 @@ So the executor is still the context handler, and the test double is still TestR
 
 The run owns them, not a `with`. Lazy open cannot use the entity handlers (`Subscription[M]` and
 the others), because a handler lives exactly as long as its `with`, and a capability cannot leave
-it (E4405). `Ros` therefore opens entities by value through the context's `Port`, which this change
+it (E4405). `Ros` therefore opens entities by value through the context's port, which this change
 makes public as the interface for layers built on `Rcl`. `Slot` stays opaque. Each slot goes into
-`State[Graph]` the moment it opens. The node closes it at `cancel`, at `close`, or after the task
-group has ended, whichever comes first. Each step from looking up the key to storing the new slot
-has no suspension point, so two tasks that use a topic for the first time at once still open one
-entity.
+`State[Graph]` the moment it opens. It closes at `cancel`, at `close`, or with the node, whichever
+comes first. `rclem_node_close` (and `Sim.remove_node` in TestRos) closes the entities still open in
+the node before `rcl_node_fini`, because rcl needs them finalized first.
+
+The port is now two effects. `Port` is the data plane (open, close, take, publish, matched, ...),
+and none of its operations suspends. `Wait` holds the two operations that do (`wait`,
+`wait_server`). This matters for the registry. Emela may switch tasks at any call whose effects are
+not Immediate, and with `wait` inside `Port`, every helper that used the port was such a call. A
+`close` in one task could then interleave with a lazy open in another and write back a stale
+`State[Graph]`, losing an entity or reusing a closed slot. Now the functions that read and write
+the registry use only Immediate effects (`Port`, `NodeScope`, `State`), so each runs as one step.
+Two tasks that use a topic for the first time at once still open one entity.
 
 ### Callbacks are tasks
 
 `on`, `every`, `on_lost` and `on_found` start a task in the run's group. The unnamed
-`with Task.Group` provides `TaskGroup` by name, and a task may start siblings, so a callback can
-register more callbacks. Each `on` opens its own subscription: DDS hands every callback each
+`with Task.Group` provides `TaskGroup` by name. Each `on` opens its own subscription: DDS hands every callback each
 message its QoS keeps, and no fan-out queue exists in Emela. The task loops `take`, then `f(msg)`,
 then `wait` when nothing is there, as `Rcl.each` does. No callback crosses into C (E5201): C only
 completes the waiting task, as before.
 
 A callback's errors are the group's errors. `Shutdown` inside a callback, such as a publish after
 Ctrl-C, ends that callback. Any other error stops the other tasks, and `Ros.run` fails with it after
-closing the node's entities.
+the node has closed its entities.
 
 ### How latest() waits
 
@@ -196,7 +214,25 @@ A first version drained the reader from a task of its own (a pump). It did not t
 `latest` was called from inside a callback: a task that starts a task of the same group through a
 helper function is E4301 in emela 0.29.1, although spec 11.2 allows a task to start siblings. The
 same limit means a callback cannot register another callback yet. Register callbacks from the body,
-or from a function the body calls.
+or from a function the body calls. A minimal reproduction:
+
+```emela
+fn start_one() {
+  tasks <- TaskGroup
+  tasks.start(|| ())
+  ()
+}
+
+fn start_calling(f: fn() -> ()) {
+  tasks <- TaskGroup
+  tasks.start(|| f())
+  ()
+}
+
+fn main() {
+  with Task.Group { start_calling(|| start_one()) }   # E4301: TaskGroup[{}, {}] is not provided
+}
+```
 
 ### Liveness of peers
 
@@ -209,15 +245,20 @@ TestRos counts the publishers or subscriptions with the same topic and type in t
 The count includes the node's own publisher or subscription on that topic.
 
 `on_lost` and `on_found` poll `publishers` every 100 ms and call `f` on each drop to 0 or rise from
-0. The count drops when the peer leaves the graph: at once when the peer shuts down cleanly, after
-the DDS lease duration when it is killed.
+0, the first discovery included. The count drops when the peer leaves the graph: at once when the
+peer shuts down cleanly, after the DDS lease duration when it is killed. On a real graph, discovery
+takes a moment, so a `publishers()` right after the run starts usually returns 0.
 
 ### Cancel and close
 
-`cancel` closes the callback's subscription or timer and forgets the callback. A task waiting on a
-closed slot wakes with `Shutdown`, in C (`rclem_slot_close` completes the waiter) and in TestRos
-(a wait on a closed entity fails with `Shutdown`), and the loop ends. A task that was running `f`
-sees, before its next take, that its callback is gone, and ends. It never touches the closed slot.
+`cancel` forgets the callback, then closes its subscription or timer. The callback's task checks the
+registry right before each take, with no task switch in between, so it never takes from a closed
+slot. Its wait can still come after the close (Emela may switch tasks just before the call to
+`wait`), so a wait on a closed slot fails with `Shutdown`, like a close during the wait. In C that
+is new: a park on a stale handle now completes with SHUTDOWN instead of an error. TestRos does the
+same, and a TestRos operation on a closed entity is a stale-handle `RclError`, as in C, so tests
+catch a layer that touches a closed slot. A call of `f` that is already running, or whose message
+was already taken, finishes after `cancel` returns.
 
 `close` does the same for every callback of the topic, and closes the topic's reader and writer.
 The stored newest message goes with the reader. The next use of the topic opens new entities.

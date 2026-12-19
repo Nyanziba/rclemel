@@ -70,13 +70,16 @@ Three layers, each owning one decision.
    `serve`. Node logic is written against these capabilities and nothing else.
 2. **Entity handlers, one implementation for every context**: `Node`, `Publisher[M: Message]`,
    `Subscription[M]`, `Timer`, `Service[Q, A]`, `Client[Q, A]`. Pure Emela, generic over the message
-   trait; each requires the private `Port` and `NodeScope` *by name*, so it binds statically to the
+   trait; each requires `Port`, `Wait` and `NodeScope` *by name*, so it binds statically to the
    innermost context and node of the `with` it is opened in. init opens, release closes; the
    capability cannot leave its `with` (E4405), so use-after-close cannot be written.
-3. **The middleware port** (private effect `Port`): a synchronous data plane (`take`, `publish`,
-   `take_request`, `send_request`, `take_response`, `fire`, ...) plus exactly one suspension point,
-   `wait(slot, key)`. Two handlers implement it: `Rcl` (C) and `TestRos` (Emela over the pure
-   `Rcl.Sim` world). `Rcl` also implements `Ros`, so the context handler *is* the executor.
+3. **The middleware port**: the effect `Port`, a synchronous data plane (`take`, `publish`,
+   `take_request`, `send_request`, `take_response`, `fire`, ...), and the effect `Wait`, exactly one
+   suspension point, `wait(slot, key)`. `Port` has no suspending operation, so it is Immediate: a
+   function that uses only it runs with no task switch. Two handlers implement both: `Rcl` (C) and
+   `TestRos` (Emela over the pure `Rcl.Sim` world). `Rcl` also implements `Ros`, so the context
+   handler *is* the executor. Both effects are public, with `Slot` opaque, for layers built on `Rcl`
+   (the `Ros` module, ros-api.md).
 
 Data structures first. Emela side: `Slot(raw: Int64)` and `NodeId(raw: Int64)` are
 generation-tagged indices into a process-wide C slot table (never pointers); `World` is an immutable
@@ -105,10 +108,10 @@ Load-bearing decisions:
 
 Invariants in types: entity lifetime and destruction order (with nesting, E4405); a request can
 only be answered by the service that received it (`Incoming[Q]` is capability-bound to `Serve`);
-message type of every entity (`Publisher[StringMsg]`); QoS is explicit on every entity; the port and
-`Slot` are unreachable from outside `Rcl` (verified: a pub handler of a private effect compiles and
-user modules cannot name the effect). Runtime checks: stale handle (generation), second concurrent
-waiter on one entity (defect), mismatched request/response pair (`RclError` at open).
+message type of every entity (`Publisher[StringMsg]`); QoS is explicit on every entity; `Slot` is
+opaque outside `Rcl`. Runtime checks: stale handle (generation; a wait on one means the entity was
+closed and fails with `Shutdown`), second concurrent waiter on one entity (defect), mismatched
+request/response pair (`RclError` at open).
 
 Interface depth: the public surface is 7 effects, 7 handlers, 3 loops, 3 errors, `Qos`, the
 `Message` trait and `simulate`. Behind it: rcl/rmw lifetimes, type support lookup by name (dlopen),
@@ -262,8 +265,6 @@ does); codecs in Emela so generated types run under `emela test` on js.
   shim's locks (TSan under stress.sh, and `em_inbox_lock` is a leaf). rmw_fastrtps has a lock-order
   cycle of its own (reader mutex and `on_new_message_m_`) whenever an on-new-data callback is
   registered; it has not hung a run without TSan (PR #1).
-- `simulate` writes the private `Port` in a pub signature; 0.29.1 accepts it. If a later compiler
-  rejects private effects in public signatures, `Port` becomes pub and documented as an SPI.
 - Is a single consumer per subscription acceptable, or should `take` serialize concurrent takers?
 
 ## Next implementation step

@@ -2,8 +2,9 @@
 # then `Ros.shutdown()` to end the run. Times are virtual milliseconds.
 
 import Ros
-import Ros.{Topic}
+import Ros.{Callback, Topic}
 import Rcl.{Node, Publisher}
+import Rcl.Sim
 import TurtlesimMsgs.{Pose}
 import Std.Clock.{Clock}
 import Std.Duration
@@ -59,7 +60,7 @@ fn a_cancelled_callback_stops_and_the_others_go_on() {
       Ros.shutdown()
     })
   })
-  assert List.sort(notes) == ["a 1", "b 1", "b 2", "subscribers 1", "subscribers 2"]
+  assert notes == ["a 1", "b 1", "subscribers 2", "subscribers 1", "b 2"]
 }
 
 @test
@@ -146,4 +147,86 @@ fn the_run_goes_on_after_the_body_until_shutdown() {
     })
   })
   assert ticks == 3
+}
+
+@test
+fn a_callback_can_cancel_itself_and_a_second_cancel_does_nothing() {
+  (_, notes) = State.run([], || {
+    State.run(None, || {
+      Ros.simulate("emela_turtle", || {
+        clock <- Clock
+        me <- State[Option[Callback]]
+        handle = POSE.on(|p| {
+          note("got #{Float.round(p.x)}")
+          me.get() match {
+            Some(h) -> h.cancel()
+            None    -> ()
+          }
+        })
+        me.set(Some(handle))
+        POSE.publish(pose(1))
+        POSE.publish(pose(2))
+        clock.sleep(10)
+        handle.cancel()
+        note("subscribers #{POSE.subscribers()}")
+        Ros.shutdown()
+      })
+    })
+  })
+  assert notes == ["got 1", "subscribers 0"]
+}
+
+@test
+fn close_while_a_callback_runs_lets_that_call_finish_and_stops_the_rest() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      POSE.on(|p| {
+        note("start #{Float.round(p.x)}")
+        clock.sleep(20)
+        note("end #{Float.round(p.x)}")
+      })
+      POSE.publish(pose(1))
+      clock.sleep(5)
+      POSE.close()
+      POSE.publish(pose(2))
+      clock.sleep(50)
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["start 1", "end 1"]
+}
+
+error Boom
+
+@test
+fn an_error_in_a_callback_ends_the_run_with_that_error() {
+  outcome = {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      POSE.on(|_| fail Boom)
+      POSE.publish(pose(1))
+      clock.sleep(1000)
+      Ros.shutdown()
+    })
+    "ended normally"
+  } escape {
+    Boom -> "failed with Boom"
+  }
+  assert outcome == "failed with Boom"
+}
+
+@test
+fn the_node_closes_everything_it_opened_when_the_run_ends() {
+  world = Ros.simulate("emela_turtle", || {
+    clock <- Clock
+    POSE.on(|_| ())
+    POSE.on_lost(|| ())
+    Ros.every(Duration.milliseconds(100), || POSE.publish(pose(1)))
+    POSE.latest()
+    POSE.subscribers()
+    clock.sleep(250)
+    Ros.shutdown()
+  })
+  assert Sim.open_entities(world) == 0
 }

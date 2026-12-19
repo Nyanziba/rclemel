@@ -19,11 +19,9 @@
 # ends. `Ros.simulate` runs the same body on TestRos, without ROS.
 
 import Std.Bytes.{Bytes}
-import Std.Cause
 import Std.Clock.{Clock}
 import Std.Duration
 import Std.Duration.{Duration}
-import Std.Exit.{Exit, Failure, Success}
 import Std.Instant
 import Std.Instant.{Instant}
 import Std.Map.{Map}
@@ -44,6 +42,7 @@ import Rcl.{
   Slot,
   SubscriptionSpec,
   TimerSpec,
+  Wait,
 }
 import Rcl.Interface.{CdrError, Message, TypeName}
 import Rcl.Qos
@@ -64,15 +63,17 @@ pub opaque type Callback(id: Int)
 
 ## Runs a node named `name` on the real ROS 2 context (`Events` executor): runs `body`, then keeps
 ## going until shutdown (SIGINT, SIGTERM, `Ros.shutdown()`), then closes what the node opened and
-## returns normally. Needs `Process` (or `Args` and `Clock`) around it.
+## returns normally. A callback's error ends the run with that error. Needs `Process` (or `Args` and
+## `Clock`) around it.
 pub fn run[E, R](
   name: String,
   body: fn() -> () fails E uses {
     Port,
+    Wait,
     NodeScope,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -86,10 +87,11 @@ pub fn run_on[E, R](
   name: String,
   body: fn() -> () fails E uses {
     Port,
+    Wait,
     NodeScope,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -104,10 +106,11 @@ pub fn simulate[E, R](
   name: String,
   body: fn() -> () fails E uses {
     Port,
+    Wait,
     NodeScope,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -126,35 +129,31 @@ fn serve[E, R](
   name: String,
   body: fn() -> () fails E uses {
     Port,
+    Wait,
     NodeScope,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
 ) {
-  # Shutdown before the node is open, or while it closes, ends the run like shutdown at any other time.
+  # The node's release closes every entity still open in it (rclem_node_close, Sim.remove_node), after
+  # the task group has stopped, however the run ends. Shutdown before the node is open ends the run
+  # like shutdown at any other time.
   with Node(name:) {
-    (outcome, _) = State.run(empty(), || {
+    State.run(empty(), || {
       ros <- Rcl.Ros
-      outcome = Exit.attempt(|| {
-        with Task.Group {
-          {
-            body()
-            ros.wait_for_shutdown()
-          } escape {
-            Shutdown -> ()
-          }
+      with Task.Group {
+        {
+          body()
+          ros.wait_for_shutdown()
+        } escape {
+          Shutdown -> ()
         }
-      })
-      close_all()
-      outcome
+      }
     })
-    outcome match {
-      Success(_)     -> ()
-      Failure(cause) -> Cause.raise(cause)
-    }
+    ()
   } escape {
     Shutdown -> ()
   }
@@ -236,20 +235,19 @@ pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback {
 ## Closes the node's entities for this topic: its reader, its writer and the callbacks registered
 ## on it. Using the topic again opens them anew.
 pub fn close[M: Message](topic: Topic[M]) -> () {
-  port <- Port
   st <- State[Graph]
   k = key(topic)
   g = st.get()
-  gone = Map.filter(g.callbacks, |_, c| key_of(c) == Some(k))
-  Map.each(gone, |_, c| Option.map(slot_of(c), |s| port.close(s)) |> ignore)
-  Map.get(g.topics, k) |> Option.map(|o| close_opened(o)) |> ignore
-  st.set(
-    Graph(
-      topics: Map.remove(g.topics, k),
-      callbacks: Map.filter(g.callbacks, |_, c| key_of(c) != Some(k)),
-      ..g,
-    ),
-  )
+  (gone, kept) = Map.to_list(g.callbacks) |> List.partition(|(_, c)| key_of(c) == Some(k))
+  st.set(Graph(topics: Map.remove(g.topics, k), callbacks: Map.from_list(kept), ..g))
+  List.each(gone, |(_, c)| close_slot(slot_of(c)))
+  Map.get(g.topics, k) match {
+    Some(o) -> {
+      close_slot(o.reader |> Option.map(|r| r.slot))
+      close_slot(o.writer)
+    }
+    None -> ()
+  }
 }
 
 # ---- Callbacks ----
@@ -265,18 +263,13 @@ pub fn every(period: Duration, f: fn() -> ()) -> Callback fails Shutdown | RclEr
   Callback(id:)
 }
 
-## Removes the callback: its task stops, and its subscription or timer is closed. Idempotent.
+## Removes the callback: its task stops, and its subscription or timer is closed. A call of the
+## callback that is already running, or has just taken its message, still finishes. Idempotent.
 pub fn cancel(callback: Callback) -> () {
-  port <- Port
   st <- State[Graph]
   g = st.get()
-  Map.get(g.callbacks, callback.id) match {
-    Some(c) -> {
-      Option.map(slot_of(c), |s| port.close(s)) |> ignore
-      st.set(Graph(callbacks: Map.remove(g.callbacks, callback.id), ..g))
-    }
-    None -> ()
-  }
+  st.set(Graph(callbacks: Map.remove(g.callbacks, callback.id), ..g))
+  Map.get(g.callbacks, callback.id) |> Option.and_then(slot_of) |> close_slot
 }
 
 # ---- The node's entities (State[Graph]) ----
@@ -287,7 +280,9 @@ const LATEST_POLL_MS: Int = 5
 ## `on_lost` and `on_found` read the publisher count this often.
 const PEERS_POLL_MS: Int = 100
 
-## What the node has opened. `Ros.run` owns it and closes all of it when it ends.
+## What the node has opened. Every function here that reads and writes it uses only Immediate
+## effects (`Port`, `NodeScope`, `State`), so no other task runs between the read and the write. What
+## is still open when the run ends closes with the node.
 pub opaque type Graph(next_id: Int, topics: Map[String, Opened], callbacks: Map[Int, Registered])
 
 ## The node's entities for one topic (by `key`).
@@ -401,8 +396,7 @@ fn drain[M: Message](topic: Topic[M]) -> Option[Received] fails Shutdown | RclEr
   loop next() {
     port.take(slot, False) match {
       Some(cdr) -> {
-        ns = port.taken_at(slot)
-        at = if ns > 0 { Instant.from_unix_milliseconds(ns / 1000000) } else { clock.now() }
+        at = Option.or(port.taken_at(slot), clock.now())
         o = opened(k)
         set_opened(k, Opened(reader: Some(Reader(slot:, newest: Some(Received(cdr:, at:)))), ..o))
         next()
@@ -414,9 +408,11 @@ fn drain[M: Message](topic: Topic[M]) -> Option[Received] fails Shutdown | RclEr
 }
 
 ## The task of an `on` callback: takes from its subscription and calls `f`, until it is cancelled,
-## its topic closed (the subscription's close wakes a pending wait with Shutdown) or shutdown.
+## its topic closed or shutdown. A close by another task wakes a pending wait, or fails the next one,
+## with Shutdown; the registry check comes right before each take, with no task switch between.
 fn listen[M: Message](id: Int, slot: Slot, f: fn(M) -> ()) {
   port <- Port
+  waits <- Wait
   loop next() {
     if !registered(id) {
       ()
@@ -424,7 +420,7 @@ fn listen[M: Message](id: Int, slot: Slot, f: fn(M) -> ()) {
       go_on = {
         port.take(slot, True) match {
           Some(cdr) -> f(Message.decode(cdr))
-          None      -> port.wait(slot, NO_KEY)
+          None      -> waits.wait(slot, NO_KEY)
         }
         True
       } escape {
@@ -438,6 +434,7 @@ fn listen[M: Message](id: Int, slot: Slot, f: fn(M) -> ()) {
 ## The task of an `every` callback.
 fn tick(id: Int, slot: Slot, f: fn() -> ()) {
   port <- Port
+  waits <- Wait
   loop next() {
     if !registered(id) {
       ()
@@ -445,7 +442,7 @@ fn tick(id: Int, slot: Slot, f: fn() -> ()) {
       go_on = {
         port.fire(slot) match {
           Some(_) -> f()
-          None    -> port.wait(slot, NO_KEY)
+          None    -> waits.wait(slot, NO_KEY)
         }
         True
       } escape {
@@ -467,15 +464,19 @@ fn watch[M: Message](topic: Topic[M], edge: fn(Int, Int) -> Bool, f: fn() -> ())
       if !registered(id) {
         ()
       } else {
-        now = { publishers(topic) } escape {
-          Shutdown -> -1
+        now = {
+          n = publishers(topic)
+          if edge(before, n) { f() }
+          Some(n)
+        } escape {
+          Shutdown -> None
         }
-        if now < 0 {
-          ()
-        } else {
-          if edge(before, now) { f() }
-          clock.sleep(PEERS_POLL_MS)
-          next(now)
+        now match {
+          Some(n) -> {
+            clock.sleep(PEERS_POLL_MS)
+            next(n)
+          }
+          None -> ()
         }
       }
     }
@@ -483,20 +484,10 @@ fn watch[M: Message](topic: Topic[M], edge: fn(Int, Int) -> Bool, f: fn() -> ())
   Callback(id:)
 }
 
-fn close_opened(o: Opened) -> () uses { Port } {
+fn close_slot(slot: Option[Slot]) -> () uses { Port } {
   port <- Port
-  Option.map(o.reader, |r| port.close(r.slot)) |> ignore
-  Option.map(o.writer, |s| port.close(s)) |> ignore
+  slot match {
+    Some(s) -> port.close(s)
+    None    -> ()
+  }
 }
-
-## Closes every entity the node still has open.
-fn close_all() -> () uses { Port, State[Graph] } {
-  port <- Port
-  st <- State[Graph]
-  g = st.get()
-  Map.each(g.callbacks, |_, c| Option.map(slot_of(c), |s| port.close(s)) |> ignore)
-  Map.each(g.topics, |_, o| close_opened(o))
-  st.set(empty())
-}
-
-fn ignore[A](_x: A) -> () { () }
