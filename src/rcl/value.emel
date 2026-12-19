@@ -1,0 +1,495 @@
+# Messages of types that were not generated at build time: a `Value` is a message as a tree whose
+# fields are found by name, and a `TypeDescription` says how to read it from CDR and write it back.
+#
+#   desc = TypeDescription.load("geometry_msgs/msg/Twist")
+#   v = Value.read(desc, cdr)                 # Record(type_name: "geometry_msgs/msg/Twist", ...)
+#   Value.at(v, "linear.x")                   # Some(Real(value: 0.5))
+#   cdr2 = Value.write(desc, v)               # the same bytes
+#   console.print_line(Value.render(v))       # the layout of `ros2 topic echo`
+#
+# A generated (or hand-written) type converts through its codec: `of_message` and `to_message`.
+# `fetch` asks a running node for the description of a type it uses (`~/get_type_description`).
+
+import Std.Bytes.{Bytes}
+import Std.Dynamic.{Dynamic}
+import Std.Dynamic.Number
+import Std.Dynamic.Number.{Number}
+import Std.Env.{Env}
+import Std.FileSystem.{FileSystem}
+import Std.Map.{Map}
+import Rcl.{ClientSpec, NO_KEY, NodeScope, Port, RclError, Shutdown, Wait}
+import Rcl.Cdr
+import Rcl.Cdr.{Reader, Writer}
+import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Qos
+import Rcl.TypeDescription.{
+  Array,
+  Boolean,
+  Element,
+  Field,
+  Floating,
+  Integral,
+  Nested,
+  One,
+  Sequence,
+  Str,
+  TypeDescription,
+  TypeError,
+}
+
+## A message, or a part of one. Integers of up to 64 bits are `Integer`, except uint64, which is
+## `Unsigned` (its bits); byte and uint8 arrays and sequences are `Blob`; a nested message is a
+## `Record` with its fields in declaration order.
+pub enum Value {
+  Flag(value: Bool)
+  Integer(value: Int64)
+  Unsigned(bits: Int64)
+  Real(value: Float)
+  Text(value: String)
+  Blob(value: Bytes)
+  Items(value: List[Value])
+  Record(type_name: String, fields: List[(String, Value)])
+}
+  derive Eq, Show
+
+## A value does not fit the type it is written as. `path` is the field (`pose.position.x`, `name[2]`).
+pub error TypeMismatch(path: String, expected: String) derive Show
+
+# ---- CDR ----
+
+## The message that `cdr` encodes, as a `desc.name` record.
+pub fn read(desc: TypeDescription, cdr: Bytes) -> Value fails CdrError {
+  (v, _) = read_record(desc, desc.name, Cdr.reader(cdr))
+  v
+}
+
+## The CDR encoding of `v` as a `desc.name`, encapsulation header included. A field missing from a
+## record is written as zero (false, 0, "", empty, or a nested record of zeros).
+pub fn write(desc: TypeDescription, v: Value) -> Bytes fails TypeMismatch {
+  write_record(desc, desc.name, v, Cdr.writer(), "") |> Cdr.finish
+}
+
+## `m` as a value. `desc` must describe the type of `m`.
+pub fn of_message[M: Message](desc: TypeDescription, m: M) -> Value fails CdrError | TypeMismatch {
+  t: TypeName[M] = Message.type_name()
+  same_type(desc, t)
+  read(desc, m.encode())
+}
+
+## `v` as an `M`. `desc` must describe `M`.
+pub fn to_message[M: Message](desc: TypeDescription, v: Value) -> M fails CdrError | TypeMismatch {
+  t: TypeName[M] = Message.type_name()
+  same_type(desc, t)
+  Message.decode(write(desc, v))
+}
+
+# ---- by name ----
+
+## The part of `v` at `path`: field names joined by `.`, an element by `[i]` (`poses[0].position.x`).
+## None if there is no such field or element.
+pub fn at(v: Value, path: String) -> Option[Value] {
+  List.fold(steps(path), from: Some(v), f: |cur, step| Option.and_then(cur, |c| step_into(c, step)))
+}
+
+## The value with every field as a key of `Fields` (Std.Dynamic), for `Json.to_string` and `Decode`.
+## NaN and the infinities, which no Number holds, become Null.
+pub fn to_dynamic(v: Value) -> Dynamic {
+  v match {
+    Flag(value: b) -> Dynamic.Bool(b)
+    Integer(value: n) -> Dynamic.Number(Number.from_int64(n))
+    Unsigned(bits:) -> Dynamic.Number(unsigned_number(bits))
+    Real(value: x) -> Number.from_float(x) |> Option.map(Dynamic.Number) |> Option.or(Dynamic.Null)
+    Text(value: s) -> Dynamic.Text(s)
+    Blob(value: b) -> Dynamic.Items(List.map(Bytes.to_list(b), |n| Dynamic.Number(Number.from_int(n))))
+    Items(value: xs) -> Dynamic.Items(List.map(xs, to_dynamic))
+    Record(type_name: _, fields:) -> Dynamic.Fields(Map.from_list(List.map(fields, |(k, x)| (k, to_dynamic(x)))))
+  }
+}
+
+# ---- text ----
+
+## `v` in the layout of `ros2 topic echo`: one `name: value` line per field, nested records indented,
+## list elements as `- ` lines, lists over 128 elements cut with `- '...'`.
+pub fn render(v: Value) -> String {
+  v match {
+    Record(type_name: _, fields:) -> String.join(record_lines(fields, ""), "\n")
+    Items(value: _) -> String.join(list_lines(elements(v), ""), "\n")
+    Blob(value: _) -> String.join(list_lines(elements(v), ""), "\n")
+    _ -> scalar(v)
+  }
+}
+
+# ---- from a running node ----
+
+const SERVICE_TYPE: String = "type_description_interfaces/srv/GetTypeDescription"
+
+## The description of `type_name` that the node named `node` (fully qualified: `/turtlesim`) uses,
+## from its `~/get_type_description` service (rclcpp and rclpy nodes serve it). `hash` is the RIHS01
+## hash of the type, which the service needs; the request and response are themselves read with the
+## description of GetTypeDescription installed in the ament index.
+pub fn fetch(node: String, type_name: String, hash: String) -> TypeDescription
+  fails TypeError | Shutdown | RclError | CdrError
+  uses { Port, Wait, NodeScope, Env, FileSystem } {
+  port <- Port
+  waits <- Wait
+  scope <- NodeScope
+  request_desc = TypeDescription.load("#{SERVICE_TYPE}_Request")
+  response_desc = TypeDescription.rooted(request_desc, "#{SERVICE_TYPE}_Response")
+  request = Record(
+    type_name: request_desc.name,
+    fields: [("type_name", Text(value: type_name)), ("type_hash", Text(value: hash)), ("include_type_sources", Flag(value: False))],
+  )
+  cdr = write(request_desc, request) escape {
+    TypeMismatch(path:, expected:) -> fail TypeError(reason: "GetTypeDescription_Request has no #{expected} at #{path}")
+  }
+  slot = port.open(scope.id(), ClientSpec(name: "#{node}/get_type_description", type_name: SERVICE_TYPE, qos: Qos.services()))
+  answer = {
+    waits.wait_server(slot)
+    seq = port.send_request(slot, cdr)
+    loop next() {
+      port.take_response(slot, seq) match {
+        Some(b) -> b
+        None -> {
+          waits.wait(slot, seq)
+          next()
+        }
+      }
+    }
+  } escape {
+    Shutdown -> {
+      port.close(slot)
+      fail Shutdown
+    }
+    RclError(message:) -> {
+      port.close(slot)
+      fail RclError(message:)
+    }
+  }
+  port.close(slot)
+  response = read(response_desc, answer)
+  if at(response, "successful") != Some(Flag(value: True)) {
+    reason = at(response, "failure_reason") |> Option.map(scalar) |> Option.or("")
+    fail TypeError(reason: "#{node} has no description of #{type_name}: #{reason}")
+  }
+  description = at(response, "type_description") |> Option.map(to_dynamic) |> Option.or(Dynamic.Null)
+  TypeDescription.from_message(type_name, hash, description)
+}
+
+# ---- reading ----
+
+fn read_record(desc: TypeDescription, name: String, r: Reader) -> (Value, Reader) fails CdrError {
+  (members, r2) = List.fold(TypeDescription.fields(desc, name), from: ([], r), f: |(acc, cur), field| {
+    (v, next) = read_field(desc, field, cur)
+    ([(field.name, v), ..acc], next)
+  })
+  (Record(type_name: name, fields: List.reverse(members)), r2)
+}
+
+fn read_field(desc: TypeDescription, field: Field, r: Reader) -> (Value, Reader) fails CdrError {
+  field.shape match {
+    One -> read_element(desc, field.element, r)
+    Array(size:) -> read_many(desc, field.element, size, r)
+    Sequence(bound: _) -> {
+      (n, r2) = Cdr.read_i32(r)
+      read_many(desc, field.element, n, r2)
+    }
+  }
+}
+
+fn read_many(desc: TypeDescription, element: Element, n: Int, r: Reader) -> (Value, Reader) fails CdrError {
+  if n < 0 { fail CdrError(reason: "sequence length #{n}") }
+  element match {
+    Integral(bits: 8, signed: False) -> {
+      (b, r2) = Cdr.read_bytes(r, n)
+      (Blob(value: b), r2)
+    }
+    _ -> loop next(i: 0, acc: [], cur: r) {
+      if i == n {
+        (Items(value: List.reverse(acc)), cur)
+      } else {
+        (v, r2) = read_element(desc, element, cur)
+        next(i: i + 1, acc: [v, ..acc], cur: r2)
+      }
+    }
+  }
+}
+
+fn read_element(desc: TypeDescription, element: Element, r: Reader) -> (Value, Reader) fails CdrError {
+  element match {
+    Boolean -> {
+      (b, r2) = Cdr.read_bool(r)
+      (Flag(value: b), r2)
+    }
+    Integral(bits: 8, signed:) -> {
+      (n, r2) = Cdr.read_u8(r)
+      (int(if signed && n >= 128 { n - 256 } else { n }), r2)
+    }
+    Integral(bits: 16, signed:) -> {
+      (n, r2) = if signed { Cdr.read_i16(r) } else { Cdr.read_u16(r) }
+      (int(n), r2)
+    }
+    Integral(bits: 32, signed: True) -> {
+      (n, r2) = Cdr.read_i32(r)
+      (int(n), r2)
+    }
+    Integral(bits: 32, signed: False) -> {
+      (n, r2) = Cdr.read_u32(r)
+      (Integer(value: n), r2)
+    }
+    Integral(bits: _, signed:) -> {
+      (n, r2) = Cdr.read_i64(r)
+      (if signed { Integer(value: n) } else { Unsigned(bits: n) }, r2)
+    }
+    Floating(bits: 32) -> {
+      (x, r2) = Cdr.read_f32(r)
+      (Real(value: x), r2)
+    }
+    Floating(bits: _) -> {
+      (x, r2) = Cdr.read_f64(r)
+      (Real(value: x), r2)
+    }
+    Str -> {
+      (s, r2) = Cdr.read_string(r)
+      (Text(value: s), r2)
+    }
+    Nested(type_name:) -> read_record(desc, type_name, r)
+  }
+}
+
+fn int(n: Int) -> Value { Integer(value: Int64.from_int(n)) }
+
+# ---- writing ----
+
+fn write_record(desc: TypeDescription, name: String, v: Value, w: Writer, path: String) -> Writer fails TypeMismatch {
+  members = v match {
+    Record(type_name: _, fields:) -> fields
+    _ -> fail TypeMismatch(path:, expected: "a #{name} record")
+  }
+  fields = TypeDescription.fields(desc, name)
+  List.each(members, |(k, _)| {
+    if !List.any(fields, |f| f.name == k) { fail TypeMismatch(path: join(path, k), expected: "no field (#{name} has none named #{k})") }
+  })
+  List.fold(fields, from: w, f: |cur, field| {
+    x = List.find(members, |(k, _)| k == field.name) |> Option.map(|(_, x)| x) |> Option.or(zero(field))
+    write_field(desc, field, x, cur, join(path, field.name))
+  })
+}
+
+fn write_field(desc: TypeDescription, field: Field, x: Value, w: Writer, path: String) -> Writer fails TypeMismatch {
+  field.shape match {
+    One -> write_element(desc, field.element, x, w, path)
+    Array(size:) -> {
+      n = length_of(x, path)
+      if n != size { fail TypeMismatch(path:, expected: "#{size} elements, not #{n}") }
+      write_elements(desc, field.element, x, w, path)
+    }
+    Sequence(bound:) -> {
+      n = length_of(x, path)
+      bound match {
+        Some(b) where n > b -> fail TypeMismatch(path:, expected: "at most #{b} elements, not #{n}")
+        _ -> ()
+      }
+      write_elements(desc, field.element, x, Cdr.write_i32(w, n), path)
+    }
+  }
+}
+
+fn length_of(x: Value, path: String) -> Int fails TypeMismatch {
+  x match {
+    Blob(value: b) -> Bytes.size(b)
+    Items(value: xs) -> List.length(xs)
+    _ -> fail TypeMismatch(path:, expected: "a list")
+  }
+}
+
+fn write_elements(desc: TypeDescription, element: Element, x: Value, w: Writer, path: String) -> Writer fails TypeMismatch {
+  (element, x) match {
+    (Integral(bits: 8, signed: False), Blob(value: b)) -> Cdr.write_bytes(w, b)
+    (_, Blob(value: _)) -> fail TypeMismatch(path:, expected: "a list of #{TypeDescription.element_name(element)}, not bytes")
+    _ -> List.fold(List.enumerate(elements(x)), from: w, f: |cur, (i, e)| write_element(desc, element, e, cur, "#{path}[#{i}]"))
+  }
+}
+
+fn write_element(desc: TypeDescription, element: Element, x: Value, w: Writer, path: String) -> Writer fails TypeMismatch {
+  (element, x) match {
+    (Boolean, Flag(value: b)) -> Cdr.write_bool(w, b)
+    (Integral(bits: 64, signed: False), Unsigned(bits:)) -> Cdr.write_i64(w, bits)
+    (Integral(bits: 64, signed:), Integer(value: n)) where signed || n >= Int64.from_int(0) -> Cdr.write_i64(w, n)
+    (Integral(bits:, signed:), Integer(value: n)) where bits < 64 && in_range(n, bits, signed) -> {
+      low = Int64.to_int(n)
+      bits match {
+        8 -> Cdr.write_u8(w, low)
+        16 -> Cdr.write_i16(w, low)
+        _ -> Cdr.write_i32(w, low)
+      }
+    }
+    (Floating(bits: 32), Real(value: r)) -> Cdr.write_f32(w, r)
+    (Floating(bits: _), Real(value: r)) -> Cdr.write_f64(w, r)
+    (Str, Text(value: s)) -> Cdr.write_string(w, s)
+    (Nested(type_name:), _) -> write_record(desc, type_name, x, w, path)
+    _ -> fail TypeMismatch(path:, expected: TypeDescription.element_name(element))
+  }
+}
+
+## Whether `n` fits an integer of `bits` (below 64) bits.
+fn in_range(n: Int64, bits: Int, signed: Bool) -> Bool {
+  span = Int64.shift_left(Int64.from_int(1), bits)
+  if signed {
+    half = Int64.shift_right(span, 1)
+    n >= Int64.from_int(0) - half && n < half
+  } else {
+    n >= Int64.from_int(0) && n < span
+  }
+}
+
+fn zero(field: Field) -> Value {
+  field.shape match {
+    One -> zero_element(field.element)
+    Array(size:) -> field.element match {
+      Integral(bits: 8, signed: False) -> Blob(value: Option.or(Bytes.from_list(List.map(List.range(0, size), |_| 0)), Bytes.empty()))
+      _ -> Items(value: List.map(List.range(0, size), |_| zero_element(field.element)))
+    }
+    Sequence(bound: _) -> Items(value: [])
+  }
+}
+
+fn zero_element(element: Element) -> Value {
+  element match {
+    Boolean -> Flag(value: False)
+    Integral(bits: 64, signed: False) -> Unsigned(bits: Int64.from_int(0))
+    Integral(bits: _, signed: _) -> int(0)
+    Floating(bits: _) -> Real(value: 0.0)
+    Str -> Text(value: "")
+    Nested(type_name:) -> Record(type_name:, fields: [])
+  }
+}
+
+fn same_type[M](desc: TypeDescription, t: TypeName[M]) -> () fails TypeMismatch {
+  if t.name != desc.name { fail TypeMismatch(path: "", expected: "#{t.name}, not the described #{desc.name}") }
+}
+
+# ---- paths ----
+
+enum Step {
+  Key(name: String)
+  Index(i: Int)
+}
+
+fn steps(path: String) -> List[Step] {
+  String.split(path, ".")
+    |> List.filter(|p| p != "")
+    |> List.flat_map(|part| {
+      String.split(part, "[") match {
+        [] -> []
+        [name, ..indices] -> {
+          keys = if name == "" { [] } else { [Key(name:)] }
+          List.append(keys, List.map(indices, |s| Index(i: Option.or(Some(Int.parse(String.trim(String.join(String.split(s, "]"), "")))) escape { _ -> None }, -1))))
+        }
+      }
+    })
+}
+
+fn step_into(v: Value, step: Step) -> Option[Value] {
+  (v, step) match {
+    (Record(type_name: _, fields:), Key(name:)) -> List.find(fields, |(k, _)| k == name) |> Option.map(|(_, x)| x)
+    (Items(value: _), Index(i:)) -> List.get(elements(v), i)
+    (Blob(value: _), Index(i:)) -> List.get(elements(v), i)
+    _ -> None
+  }
+}
+
+fn elements(v: Value) -> List[Value] {
+  v match {
+    Items(value: xs) -> xs
+    Blob(value: b) -> List.map(Bytes.to_list(b), int)
+    _ -> []
+  }
+}
+
+fn join(path: String, name: String) -> String {
+  if path == "" { name } else { "#{path}.#{name}" }
+}
+
+# ---- rendering ----
+
+const MAX_ITEMS: Int = 128
+
+fn record_lines(fields: List[(String, Value)], indent: String) -> List[String] {
+  List.flat_map(fields, |(name, x)| {
+    x match {
+      Record(type_name: _, fields: []) -> ["#{indent}#{name}: {}"]
+      Record(type_name: _, fields: inner) -> ["#{indent}#{name}:", ..record_lines(inner, "#{indent}  ")]
+      Items(value: []) -> ["#{indent}#{name}: []"]
+      Items(value: _) -> ["#{indent}#{name}:", ..list_lines(elements(x), indent)]
+      Blob(value: b) where Bytes.is_empty(b) -> ["#{indent}#{name}: []"]
+      Blob(value: _) -> ["#{indent}#{name}:", ..list_lines(elements(x), indent)]
+      _ -> ["#{indent}#{name}: #{scalar(x)}"]
+    }
+  })
+}
+
+fn list_lines(xs: List[Value], indent: String) -> List[String] {
+  shown = List.flat_map(List.take(xs, MAX_ITEMS), |x| {
+    x match {
+      Record(type_name: _, fields: inner) -> {
+        record_lines(inner, "#{indent}  ") match {
+          [] -> ["#{indent}- {}"]
+          [first, ..rest] -> ["#{indent}- #{String.join(List.drop(String.split(first, "#{indent}  "), 1), "#{indent}  ")}", ..rest]
+        }
+      }
+      _ -> ["#{indent}- #{scalar(x)}"]
+    }
+  })
+  if List.length(xs) > MAX_ITEMS { List.append(shown, ["#{indent}- '...'"]) } else { shown }
+}
+
+fn scalar(v: Value) -> String {
+  v match {
+    Flag(value: b) -> if b { "true" } else { "false" }
+    Integer(value: n) -> Int64.to_string(n)
+    Unsigned(bits:) -> Number.to_string(unsigned_number(bits))
+    Real(value: x) -> real(x)
+    Text(value: s) -> quoted(s)
+    _ -> render(v)
+  }
+}
+
+## Like Python's repr of a float, as `ros2 topic echo` prints it: always with a point or an exponent.
+fn real(x: Float) -> String {
+  s = Float.to_string(x)
+  if Float.is_nan(x) {
+    ".nan"
+  } else if s == "Infinity" || s == "inf" {
+    ".inf"
+  } else if s == "-Infinity" || s == "-inf" {
+    "-.inf"
+  } else if String.contains(s, ".") || String.contains(s, "e") {
+    s
+  } else {
+    "#{s}.0"
+  }
+}
+
+## A string as YAML writes it: single-quoted when plain text would read as something else.
+fn quoted(s: String) -> String {
+  plain = s != ""
+    && String.trim(s) == s
+    && !String.contains(s, ": ")
+    && !String.contains(s, " #")
+    && !String.ends_with(s, ":")
+    && !List.any(["-", "?", ":", ",", "[", "]", "{", "}", "#", "&", "*", "!", "|", ">", "'", "\"", "%", "@", "`"], |c| String.starts_with(s, c))
+    && !List.any(["true", "false", "null", "yes", "no", "on", "off", "~"], |w| String.to_ascii_lowercase(s) == w)
+    && (Some(Float.parse(s)) escape { _ -> None }) == None
+  if plain { s } else { "'#{String.join(String.split(s, "'"), "''")}'" }
+}
+
+## The uint64 whose bits are `bits`, which is negative as an Int64 above 2^63 - 1.
+fn unsigned_number(bits: Int64) -> Number {
+  if bits >= Int64.from_int(0) {
+    Number.from_int64(bits)
+  } else {
+    q = Int64.shift_right_unsigned(bits, 1) / Int64.from_int(5)
+    r = bits - q * Int64.from_int(10)
+    Option.or(Some(Number.parse("#{Int64.to_string(q)}#{Int64.to_string(r)}")) escape { _ -> None }, Number.from_int(0))
+  }
+}

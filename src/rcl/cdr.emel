@@ -34,6 +34,11 @@ pub fn write_u8(w: Writer, n: Int) -> Writer {
   put(w, bytes_of([Int.bit_and(n, 255)]))
 }
 
+## An int16 or uint16: the low 16 bits of `n`.
+pub fn write_i16(w: Writer, n: Int) -> Writer {
+  put(align(w, 2), bytes_of([Int.bit_and(n, 255), Int.bit_and(Int.shift_right(n, 8), 255)]))
+}
+
 pub fn write_i32(w: Writer, n: Int) -> Writer {
   put(align(w, 4), le32(n))
 }
@@ -59,6 +64,11 @@ pub fn write_string(w: Writer, s: String) -> Writer {
   w |> write_i32(Bytes.size(body) + 1) |> put(Bytes.append(body, bytes_of([0])))
 }
 
+## Raw bytes, unaligned: the elements of a byte or uint8 array.
+pub fn write_bytes(w: Writer, b: Bytes) -> Writer {
+  put(w, b)
+}
+
 ## Checks the encapsulation header (CDR_LE only, as Fast DDS writes it).
 pub fn reader(cdr: Bytes) -> Reader fails CdrError {
   Bytes.to_list(Bytes.slice(cdr, 0, 4)) match {
@@ -72,6 +82,21 @@ pub fn read_bool(r: Reader) -> (Bool, Reader) fails CdrError {
   (Bytes.get(b, 0) != Some(0), r2)
 }
 
+pub fn read_u8(r: Reader) -> (Int, Reader) fails CdrError {
+  (b, r2) = take(r, 1)
+  (Option.or(Bytes.get(b, 0), 0), r2)
+}
+
+pub fn read_u16(r: Reader) -> (Int, Reader) fails CdrError {
+  (b, r2) = take(skip_to(r, 2), 2)
+  (from_le32(b), r2)
+}
+
+pub fn read_i16(r: Reader) -> (Int, Reader) fails CdrError {
+  (n, r2) = read_u16(r)
+  (if n >= 32768 { n - 65536 } else { n }, r2)
+}
+
 pub fn read_i32(r: Reader) -> (Int, Reader) fails CdrError {
   (b, r2) = take(skip_to(r, 4), 4)
   (from_le32(b), r2)
@@ -82,6 +107,17 @@ pub fn read_i64(r: Reader) -> (Int64, Reader) fails CdrError {
   lo = Int64.bit_and(Int64.from_int(from_le32(Bytes.slice(b, 0, 4))), 4294967295)
   hi = Int64.shift_left(Int64.from_int(from_le32(Bytes.slice(b, 4, 8))), 32)
   (Int64.bit_or(hi, lo), r2)
+}
+
+## A uint32, which needs more than Int's 32 bits.
+pub fn read_u32(r: Reader) -> (Int64, Reader) fails CdrError {
+  (n, r2) = read_i32(r)
+  (Int64.bit_and(Int64.from_int(n), 4294967295), r2)
+}
+
+## `n` raw bytes, unaligned.
+pub fn read_bytes(r: Reader, n: Int) -> (Bytes, Reader) fails CdrError {
+  take(r, n)
 }
 
 pub fn read_f64(r: Reader) -> (Float, Reader) fails CdrError {
