@@ -9,6 +9,7 @@ rclemela/
   src/rcl.emel             Rcl: effects, entity handlers, Rcl (real context), TestRos (simulated), Port and Wait
   src/rcl/interface.emel   Rcl.Interface: trait Message, TypeName, CdrError
   src/rcl/qos.emel         Rcl.Qos: Qos and the usual profiles
+  src/rcl/qos_event.emel   Rcl.QosEvent: the QoS event statuses a watcher reports
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
   src/rcl/sim.emel         Rcl.Sim: the in-memory graph behind TestRos, as pure functions
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
@@ -259,6 +260,37 @@ ROS concepts map onto Emela's own tools rather than new API:
 | `create_publisher<T>(topic, qos)` | `with p = Publisher[T](topic:, qos:) { ... }` |
 | entity destruction | the end of its `with` |
 | message queue | none of ours: the QoS history is the only buffer (pull) |
+
+## QoS and its events
+
+Every `Qos` has all six policies set, deadline, lifespan and liveliness included, and the C side
+passes them all to rmw: no rmw default is left. The profiles set `Unlimited`, `Unlimited` and
+`Automatic(lease: Unlimited)`; change one with `Qos(deadline: AtMost(duration: d), ..q)`. A time of
+0 is refused at open, because rmw reads 0 as its default.
+
+A QoS event watcher is an entity of its own, opened on a publisher's or subscription's `id()`
+inside its `with`, and read like a subscription (from `src/examples/qos_watch.emel`):
+
+```emela
+with sub = Subscription[StringMsg](topic:, qos:) {
+  with late = SubscriptionWatch[DeadlineMissed](of: sub.id()), clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+    Task.all([
+      || Rcl.each(sub, |m| console.print_line("emela heard #{m.data}")),
+      || Rcl.each_event(late, |e| console.print_line("deadline missed total #{e.total} change #{e.change}")),
+      || Rcl.each_event(clash, |e| console.print_line("incompatible qos policy #{e.policy}")),
+    ])
+  }
+}
+```
+
+The status type picks the event: a subscription reports `DeadlineMissed`, `LivelinessChanged`,
+`IncompatibleQos` and `MessageLost`, a publisher `DeadlineMissed`, `LivelinessLost` and
+`IncompatibleQos` (`PublisherWatch[S](of: pub.id())`). A watcher of the wrong side does not
+compile. There is one watcher per entity and kind, because rmw keeps one callback per kind and a
+take resets the change counts. `Events` wakes a watcher from `rcl_event_set_callback`, `WaitSet`
+from `rcl_wait_set_add_event`. Under `TestRos` the same events follow from the QoS values on
+virtual time, as Fast DDS reports them; message loss, which an in-memory graph cannot cause, is
+raised with the `Faults` effect.
 
 ## Switching executors
 
