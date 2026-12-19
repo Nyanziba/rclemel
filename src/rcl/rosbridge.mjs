@@ -44,6 +44,12 @@ export function connect(url) {
       resolve(b);
     };
     ws.onmessage = (ev) => route(b, ev.data);
+    ws.onerror = () => {
+      if (b.state !== "connecting") return;
+      b.state = "closed";
+      b.error = `cannot connect to ${url}`;
+      resolve(b);
+    };
     ws.onclose = (ev) => {
       if (b.state === "connecting") {
         b.state = "closed";
