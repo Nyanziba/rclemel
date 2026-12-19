@@ -116,7 +116,7 @@ pub effect Tick {
 }
 
 ## rclcpp's guard condition: one task triggers it, another waits for it. Triggers that come while
-## nobody waits count as one.
+## nobody waits count as one. One task waits at a time.
 pub effect Guard {
   ## Wakes the task waiting in `wait`, or else the next call of `wait`.
   fn trigger() -> () fails Shutdown | RclError

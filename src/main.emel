@@ -104,29 +104,36 @@ fn client_waiting_forever() {
   }
 }
 
-## A task waits on a guard that is triggered three times, 100 ms apart; then the guard waits until
+## A task waits on a guard that is triggered three times, 100 ms apart, and goes on waiting until
 ## Ctrl-C.
 fn guard_demo(executor: Executor) {
   with Rcl(executor:), Node(name: "guard") {
+    ros <- Rcl.Ros
     console <- Console
     clock <- Clock
     with guard = GuardCondition {
       with tasks = Task.Group {
         tasks.start(|| {
           loop next(n: 1) {
-            guard.wait()
-            console.print_line("woke #{n}")
-            if n < 3 { next(n + 1) } else { () }
+            woke = {
+              guard.wait()
+              True
+            } escape {
+              Shutdown -> False
+            }
+            if woke {
+              console.print_line("woke #{n}")
+              next(n + 1)
+            } else {
+              console.print_line("shut down while waiting")
+            }
           }
         })
         List.each(List.range(1, 4), |_| {
           clock.sleep(100)
           guard.trigger()
         })
-        clock.sleep(100)
-      }
-      guard.wait() escape {
-        Shutdown -> console.print_line("shut down while waiting")
+        ros.wait_for_shutdown()
       }
     }
   }

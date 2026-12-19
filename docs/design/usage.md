@@ -184,9 +184,10 @@ request cannot be answered by the wrong service or after the service is gone.
 ## Guard condition
 
 `GuardCondition` is rclcpp's guard condition: one task calls `trigger()`, another waits in `wait()`.
-Triggers that come while nobody waits count as one, so a trigger before the wait is not lost. Like
-every other wait, `wait()` fails with `Shutdown` when the context shuts down, so a loop on it ends
-with the node.
+Triggers that come while nobody waits count as one, so a trigger before the wait is not lost. One
+task waits on a guard at a time, as on any entity; a second waiter is a defect under `Rcl`. Like
+every other operation, `trigger()` and `wait()` fail with `Shutdown` once the context shuts down, so
+a loop on them ends with the node.
 
 ```emela
 with guard = GuardCondition {
