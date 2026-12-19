@@ -1,8 +1,10 @@
 # Hand-written codecs agree with what Fast DDS puts on the wire.
 
 import ExampleInterfaces.{AddTwoIntsRequest}
+import GeometryMsgs.{Twist, Vector3}
 import Rcl.Interface.{Message}
 import StdMsgs.{StringMsg}
+import TurtlesimMsgs.{Pose}
 import Std.Bytes.{Bytes}
 
 @test
@@ -23,4 +25,21 @@ fn int64_fields_are_aligned_to_eight() {
   back: AddTwoIntsRequest = Message.decode(Message.encode(req))
   assert back == req
   assert Bytes.size(Message.encode(req)) == 4 + 16
+}
+
+@test
+fn pose_is_five_float32s() {
+  cdr = Message.encode(Pose(x: 1.0, y: 2.0, theta: 0.5, linear_velocity: 0.0, angular_velocity: 0.0))
+  assert Bytes.to_hex(cdr) == "000100000000803f000000400000003f0000000000000000"
+  back: Pose = Message.decode(cdr)
+  assert back == Pose(x: 1.0, y: 2.0, theta: 0.5, linear_velocity: 0.0, angular_velocity: 0.0)
+}
+
+@test
+fn twist_is_six_float64s() {
+  t = Twist(linear: Vector3(x: 2.0, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: -1.5))
+  cdr = Message.encode(t)
+  assert Bytes.size(cdr) == 4 + 48
+  back: Twist = Message.decode(cdr)
+  assert back == t
 }
