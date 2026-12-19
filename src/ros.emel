@@ -16,7 +16,8 @@
 # in `State[Graph]`: per topic one reader (`latest`, `last_received` and `publishers` drain it) and
 # one writer (`publish`, `subscribers`); per callback its own subscription or timer and the task
 # that waits on it. `close` and `cancel` close them early; everything left is closed when `Ros.run`
-# ends. `Ros.simulate` runs the same body on TestRos, without ROS.
+# ends. `Ros.param` reads the node's parameters given at launch (`--ros-args -p`, `--params-file`).
+# `Ros.simulate` runs the same body on TestRos, without ROS.
 
 import Std.Bytes.{Bytes}
 import Std.Clock.{Clock}
@@ -45,6 +46,7 @@ import Rcl.{
   Wait,
 }
 import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Params.{MissingParam, ParamType, ParamTypeMismatch, ParamValue, Section}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
 import Rcl.Sim.{World}
@@ -115,7 +117,26 @@ pub fn simulate[E, R](
     R,
   },
 ) -> World fails E | RclError uses { Async, R } {
-  (_, world) = Rcl.simulate(|| serve(name, body))
+  simulate_with(name, [], body)
+}
+
+## `simulate`, with the node's parameters given as `params`, as `--ros-args -p name:=value` would
+## give them: `Ros.simulate_with("emela_turtle", [("speed", DoubleParam(0.5))], body)`.
+pub fn simulate_with[E, R](
+  name: String,
+  params: List[(String, ParamValue)],
+  body: fn() -> () fails E uses {
+    Port,
+    Wait,
+    NodeScope,
+    Rcl.Ros,
+    State[Graph],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    Clock,
+    R,
+  },
+) -> World fails E | RclError uses { Async, R } {
+  (_, world) = Rcl.simulate_with([Section(node: "/**", values: params)], || serve(name, body))
   world
 }
 
@@ -123,6 +144,21 @@ pub fn simulate[E, R](
 pub fn shutdown() -> () uses { Rcl.Ros } {
   ros <- Rcl.Ros
   ros.shutdown()
+}
+
+# ---- Parameters ----
+
+## The node's parameter `name` as a `T`, or `default` if it was not given at launch. The default
+## fixes the type: `Ros.param("speed", default: 0.3)` reads a double, and `-p speed:=1` (an
+## integer) fails with ParamTypeMismatch.
+pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch uses { NodeScope } {
+  Rcl.param(name, default:)
+}
+
+## The node's parameter `name` as a `T`; fails with MissingParam if it was not given. The expected
+## type picks `T`: `robot: String = Ros.required_param("robot")`.
+pub fn required_param[T: ParamType](name: String) -> T fails MissingParam | ParamTypeMismatch uses { NodeScope } {
+  Rcl.required_param(name)
 }
 
 fn serve[E, R](
