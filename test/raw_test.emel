@@ -100,21 +100,23 @@ fn a_raw_entity_receives_only_its_own_type() {
 }
 
 @test
-fn a_raw_publish_without_a_cdr_header_fails() {
+fn a_raw_publish_shorter_than_the_cdr_header_fails() {
   (outcome, world) = Rcl.simulate(|| {
     with Node(name: "n") {
       with raw = RawPublisher(topic: "chatter", type_name: STRING, qos: Qos.keep_last(10)) {
-        {
-          raw.publish(Option.or(Bytes.from_list([0, 1]), Bytes.empty()))
-          "sent"
-        } escape {
-          RclError(..) -> "refused"
-        }
+        List.map([[0, 1, 0], [0, 1, 0, 0]], |b| {
+          {
+            raw.publish(Option.or(Bytes.from_list(b), Bytes.empty()))
+            "sent #{List.length(b)}"
+          } escape {
+            RclError(..) -> "refused #{List.length(b)}"
+          }
+        })
       }
     }
   })
-  assert outcome == "refused"
-  assert Sim.sent_on(world, "chatter") == []
+  assert outcome == ["refused 3", "sent 4"]
+  assert List.length(Sim.sent_on(world, "chatter")) == 1
 }
 
 fn open_publisher(type_name: String) -> String uses { Port, NodeScope } {

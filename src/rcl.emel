@@ -47,8 +47,9 @@ pub error Shutdown derive Show
 pub error RclError(message: String) derive Show
 
 ## A raw entity was opened with a type name that has no message type support here: the package is
-## not installed, it has no such message, or the name is not `pkg/msg/Name`. (A type whose rmw
-## type support library alone is missing passes this check and fails the open with RclError.)
+## not installed, it has no such message, or the name is not `pkg/{msg,srv,action}/Name`. (A type
+## whose rmw type support library alone is missing passes this check and fails the open with
+## RclError.)
 pub error UnknownType(type_name: String, reason: String) derive Show
 
 # ---- The context ----

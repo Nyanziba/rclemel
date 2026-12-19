@@ -684,6 +684,7 @@ void rclem_node_close(int64_t h) {
 
 /* pkg/kind/Name with letters, digits and underscores only: the name picks a library to dlopen. */
 static bool is_type_name(const char *s) {
+  if (strlen(s) > 500) return false; /* the parts must fit sscanf's buffers below */
   int slashes = 0, run = 0;
   for (; *s; s++) {
     if (*s == '/') {
