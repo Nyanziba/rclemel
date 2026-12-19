@@ -137,7 +137,8 @@ fn skip_to(r: Reader, n: Int) -> Reader {
 }
 
 fn take(r: Reader, n: Int) -> (Bytes, Reader) fails CdrError {
-  if r.pos + n > Bytes.size(r.body) {
+  # Compared without adding: a length near 2^31 read from the wire would overflow `r.pos + n`.
+  if n < 0 || n > Bytes.size(r.body) - r.pos {
     fail CdrError(reason: "truncated at byte #{r.pos}")
   }
   (Bytes.slice(r.body, r.pos, r.pos + n), Reader(pos: r.pos + n, ..r))
