@@ -5,6 +5,7 @@ import Examples.ParamEcho.{Settings}
 import Ros
 import Rcl.{Node, NodeScope}
 import Rcl.Params
+import Rcl.Params.{ParamType}
 import Rcl.Params.{
   BoolParam,
   DoubleArrayParam,
@@ -127,4 +128,20 @@ fn a_later_section_overrides_an_earlier_one_for_the_same_node() {
   )
   assert Map.get(params, "rate") == Some(IntegerParam(10))
   assert Map.get(params, "loud") == Some(BoolParam(False))
+}
+
+@test
+fn an_int_read_fails_on_a_value_beyond_32_bits_and_an_int64_read_takes_it() {
+  big = IntegerParam(5000000000)
+  wide: Int64 = ParamType.from_param("n", big)
+  assert wide == 5000000000
+  narrow = {
+    n: Int = ParamType.from_param("n", big)
+    Some(n)
+  } escape {
+    ParamTypeMismatch(..) -> None
+  }
+  assert narrow == None
+  small: Int = ParamType.from_param("n", IntegerParam(-7))
+  assert small == -7
 }

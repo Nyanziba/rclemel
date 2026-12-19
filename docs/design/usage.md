@@ -310,7 +310,8 @@ In the Ros layer, the same reads are `Ros.param` and `Ros.required_param`. See
 ./run.sh run -- param_echo --ros-args --params-file params.yaml
 ```
 
-- A parameter can be read as Bool, Int, Float, String, or a List of any of them.
+- A parameter can be read as Bool, Int, Int64, Float, String, or a List of any of them. ROS
+  integers are 64-bit. An Int read fails on a value outside Int's 32 bits, so read those as Int64.
 - Types are strict, as in rclcpp. `-p speed:=1` is an integer, so a Float read fails with
   `ParamTypeMismatch(name:, expected: "double", actual: IntegerParam(1))`. Write `1.0`.
 - A node gets the values of each YAML section that names it: `/**`, a `*` segment, or its fully

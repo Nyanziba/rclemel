@@ -38,7 +38,8 @@ pub error MissingParam(name: String) derive Show
 ## ParameterType name, such as `double`). `-p speed:=1` is an integer; a double is `1.0`.
 pub error ParamTypeMismatch(name: String, expected: String, actual: ParamValue) derive Show
 
-## A type that a parameter can be read as: Bool, Int, Float, String, and a List of any of them.
+## A type that a parameter can be read as: Bool, Int, Int64, Float, String, and a List of any of
+## them. ROS integers are 64-bit; an Int read fails on a value outside Int's 32 bits.
 pub trait ParamType {
   fn from_param(name: String, value: ParamValue) -> Self fails ParamTypeMismatch
 }
@@ -60,7 +61,16 @@ impl Bool: ParamType {
 impl Int: ParamType {
   fn from_param(name, value) {
     value match {
-      IntegerParam(n) -> Int64.to_int(n)
+      IntegerParam(n) where fits_int(n) -> Int64.to_int(n)
+      _ -> fail ParamTypeMismatch(name:, expected: INT32, actual: value)
+    }
+  }
+}
+
+impl Int64: ParamType {
+  fn from_param(name, value) {
+    value match {
+      IntegerParam(n) -> n
       _ -> fail ParamTypeMismatch(name:, expected: "integer", actual: value)
     }
   }
@@ -100,11 +110,25 @@ impl Bool: ParamItem {
 impl Int: ParamItem {
   fn from_array_param(name, value) {
     value match {
-      IntegerArrayParam(ns) -> List.map(ns, Int64.to_int)
+      IntegerArrayParam(ns) where List.all(ns, fits_int) -> List.map(ns, Int64.to_int)
+      _ -> fail ParamTypeMismatch(name:, expected: "#{INT32} array", actual: value)
+    }
+  }
+}
+
+impl Int64: ParamItem {
+  fn from_array_param(name, value) {
+    value match {
+      IntegerArrayParam(ns) -> ns
       _ -> fail ParamTypeMismatch(name:, expected: "integer array", actual: value)
     }
   }
 }
+
+## What an Int read expects: `Int64.to_int` keeps only the low 32 bits.
+const INT32: String = "32-bit integer"
+
+fn fits_int(n: Int64) -> Bool { n >= -2147483648 && n <= 2147483647 }
 
 impl Float: ParamItem {
   fn from_array_param(name, value) {
