@@ -45,8 +45,15 @@
  * shutdown (any thread):         closed = 1 on every slot; xchg(task, NULL) -> SHUTDOWN, for every
  *                                waiter (calls too); trigger the wait set's guard condition
  *
+ * yield (burst cap, runtime thread): a subscription or service take that has returned RCLEM_BURST
+ *   samples in a row since the queue was last empty returns EMPTY once (rclem_slot_take with capped,
+ *   which only the suspending loops pass) and marks the slot; the park that follows registers only
+ *   em_after(0, complete OK) and publishes nothing, so the fiber resumes after one turn of the event
+ *   loop, in which timers, fds and completions from other threads run. Its next take finds the
+ *   samples. Notify, cancel and shutdown leave that task alone: they take effect at the next take.
+ *
  * Exactly once: a parked task is completed only by the single winner of a CAS/xchg on `task`;
- * an unpublished task (steps 1-4) is completed only by park itself. Lost wake-ups are impossible:
+ * an unpublished task (steps 1-4, and yield) is completed only by park itself. Lost wake-ups are impossible:
  * a notifier always sets `pending` before looking at `task`, and park looks at `pending` again
  * after publishing (step 7). Spurious wake-ups are allowed: callers take until empty (counts from
  * rmw are ignored, they are hints).
@@ -146,6 +153,7 @@ typedef enum rclem_readiness {
 } rclem_readiness;
 
 #define RCLEM_KEEPALIVE_MS (INT64_C(1) << 40)
+#define RCLEM_BURST 32 /* takes in a row before a suspending take yields once (yield, above) */
 #define RCLEM_SERVER_POLL_MS 50
 #define RCLEM_CHUNK 256
 #define RCLEM_MAX_CHUNKS 4096
@@ -214,6 +222,8 @@ typedef struct rclem_slot {
   rclem_srv_types srv_types;                      /* service, client */
   rcl_timer_call_info_t timer_info;               /* last fire, runtime thread only */
   int timer_fd;                                   /* Events timers; -1 otherwise */
+  uint32_t burst;                                 /* takes in a row, runtime thread only */
+  bool yield;                                     /* the next park yields, runtime thread only */
 } rclem_slot;
 
 struct rclem_ctx {
@@ -269,7 +279,7 @@ int64_t rclem_timer_open(int64_t node, int64_t period_ms);
 void rclem_slot_close(int64_t slot);
 
 int32_t rclem_slot_publish(int64_t slot, const uint8_t *data, size_t len);
-em_bytes rclem_slot_take(int64_t slot);
+em_bytes rclem_slot_take(int64_t slot, bool capped);
 em_bytes rclem_slot_take_request(int64_t slot);
 int32_t rclem_slot_send_response(int64_t slot, const uint8_t *header, size_t header_len,
                                  const uint8_t *data, size_t len);

@@ -127,6 +127,8 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->msg_types = NULL;
     memset(&s->srv_types, 0, sizeof s->srv_types);
     s->timer_fd = -1;
+    s->burst = 0;
+    s->yield = false;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -908,10 +910,19 @@ int32_t rclem_slot_publish(int64_t h, const uint8_t *data, size_t len) {
   return RCLEM_OK;
 }
 
-em_bytes rclem_slot_take(int64_t h) {
+/* The burst cap (rcl_shim.h, yield): true when this take must report EMPTY so its loop yields. */
+static bool burst_spent(rclem_slot *s) {
+  if (s->burst < RCLEM_BURST) return false;
+  s->burst = 0;
+  s->yield = true;
+  return true;
+}
+
+em_bytes rclem_slot_take(int64_t h, bool capped) {
   int32_t st;
   rclem_slot *s = live_slot(h, RCLEM_SUBSCRIPTION, &st);
   if (!s) return no_bytes(st);
+  if (capped && burst_spent(s)) return no_bytes(RCLEM_EMPTY);
   rcl_serialized_message_t msg = rmw_get_zero_initialized_serialized_message();
   rcl_allocator_t alloc = rcl_get_default_allocator(); /* malloc: the runtime frees with free */
   if (rmw_serialized_message_init(&msg, 0, &alloc) != RMW_RET_OK)
@@ -920,6 +931,7 @@ em_bytes rclem_slot_take(int64_t h) {
   rcl_ret_t r = rcl_take_serialized_message(&s->rcl.subscription, &msg, &info, NULL);
   if (r == RCL_RET_SUBSCRIPTION_TAKE_FAILED || (r == RCL_RET_OK && msg.buffer_length == 0)) {
     ignore(rmw_serialized_message_fini(&msg));
+    s->burst = 0;
     return no_bytes(RCLEM_EMPTY);
   }
   if (r != RCL_RET_OK) {
@@ -927,16 +939,19 @@ em_bytes rclem_slot_take(int64_t h) {
     ignore(rmw_serialized_message_fini(&msg));
     return no_bytes(RCLEM_ERROR);
   }
+  if (capped) s->burst++;
   return (em_bytes){msg.buffer, msg.buffer_length}; /* ownership passes to the runtime */
 }
 
 /* A request header travels as [gid bytes][sequence, 8 bytes little endian]. */
 #define RCLEM_HEADER_LEN (RMW_GID_STORAGE_SIZE + 8)
 
+/* Always capped: its only caller is the suspending `receive`. */
 em_bytes rclem_slot_take_request(int64_t h) {
   int32_t st;
   rclem_slot *s = live_slot(h, RCLEM_SERVICE, &st);
   if (!s) return no_bytes(st);
+  if (burst_spent(s)) return no_bytes(RCLEM_EMPTY);
   const rosidl_typesupport_introspection_c__MessageMembers *m = s->srv_types.request_members;
   void *req = calloc(1, m->size_of_);
   if (!req) return no_bytes(fail_msg("out of memory"));
@@ -946,6 +961,7 @@ em_bytes rclem_slot_take_request(int64_t h) {
   if (r == RCL_RET_SERVICE_TAKE_FAILED) {
     m->fini_function(req);
     free(req);
+    s->burst = 0;
     return no_bytes(RCLEM_EMPTY);
   }
   if (r != RCL_RET_OK) {
@@ -973,6 +989,7 @@ em_bytes rclem_slot_take_request(int64_t h) {
     out[1 + RMW_GID_STORAGE_SIZE + i] = (uint8_t)((uint64_t)header.sequence_number >> (8 * i));
   memcpy(out + 1 + RCLEM_HEADER_LEN, cdr.buffer, cdr.buffer_length);
   ignore(rmw_serialized_message_fini(&cdr));
+  s->burst++;
   return (em_bytes){out, len};
 }
 
@@ -1207,6 +1224,11 @@ static void arm_timer(rclem_slot *s, em_task *task) {
   em_on_readable(s->timer_fd, task, timer_ready_cb, s);
 }
 
+static void yield_cb(em_task *task, void *ctx) {
+  (void)ctx;
+  em_complete_int(task, RCLEM_OK);
+}
+
 void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
   rclem_slot *s = lookup(h);
   if (!s) {
@@ -1232,6 +1254,11 @@ void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
     if (atomic_load(&s->wake.pending)) claim_and_complete(&c->waiter, RCLEM_OK);
     /* A cancelled call (Task.timeout, group end) has waiter.cancelled set by cancel_cb; the next
      * drain frees it, and drops its response if it ever comes. */
+    return;
+  }
+  if (s->yield) {
+    s->yield = false;
+    em_after(0, task, yield_cb, NULL);
     return;
   }
   rclem_arm_fn before = NULL, after = NULL;

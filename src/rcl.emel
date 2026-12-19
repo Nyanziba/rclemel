@@ -154,9 +154,11 @@ effect Port {
   ## Clears the RMW callback, takes the entity out of any wait set, then finalizes it.
   fn close(slot: Slot) -> ()
   fn publish(slot: Slot, cdr: Bytes) -> () fails Shutdown | RclError
-  ## The next message of a subscription, if any (one `rcl_take_serialized_message`).
-  fn take(slot: Slot) -> Option[Bytes] fails Shutdown | RclError
-  ## The next request of a service: its header and its CDR.
+  ## The next message of a subscription, if any (one `rcl_take_serialized_message`). `capped` is for
+  ## the loops that wait when this returns None: after a burst of messages it returns None once, and
+  ## the `wait` that follows lets the other tasks run before it returns (rcl_shim.h, yield).
+  fn take(slot: Slot, capped: Bool) -> Option[Bytes] fails Shutdown | RclError
+  ## The next request of a service: its header and its CDR. Capped like `take`.
   fn take_request(slot: Slot) -> Option[(Bytes, Bytes)] fails Shutdown | RclError
   fn send_response(slot: Slot, header: Bytes, cdr: Bytes) -> () fails Shutdown | RclError
   ## Sends a request; returns its sequence number.
@@ -233,7 +235,7 @@ pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
     port <- Port
     slot = self.slot
     cdr = loop next() {
-      port.take(slot) match {
+      port.take(slot, True) match {
         Some(b) -> b
         None -> {
           port.wait(slot, NO_KEY)
@@ -246,7 +248,7 @@ pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
 
   fn try_take() {
     port <- Port
-    port.take(self.slot) match {
+    port.take(self.slot, False) match {
       Some(b) -> Some(Message.decode(b))
       None -> None
     }
@@ -485,7 +487,7 @@ pub handler Rcl(ctx: Context): Ros + Port {
 
   fn publish(slot, cdr) { check(slot_publish(slot.raw, cdr)) }
 
-  fn take(slot) { taken(slot_take(slot.raw)) }
+  fn take(slot, capped) { taken(slot_take(slot.raw, capped)) }
 
   fn take_request(slot) { taken(slot_take_request(slot.raw)) |> Option.map(split_request) }
 
@@ -655,7 +657,7 @@ fn slot_close(slot: Int64) -> ()
 fn slot_publish(slot: Int64, cdr: Bytes) -> Int
 
 @external(c, "./rcl_shim.c", "rclem_slot_take")
-fn slot_take(slot: Int64) -> Bytes
+fn slot_take(slot: Int64, capped: Bool) -> Bytes
 
 @external(c, "./rcl_shim.c", "rclem_slot_take_request")
 fn slot_take_request(slot: Int64) -> Bytes
@@ -782,7 +784,7 @@ pub handler TestRos: Ros + Port {
     store(Sim.publish(live(), Int64.to_int(slot.raw), cdr, now))
   }
 
-  fn take(slot) {
+  fn take(slot, _capped) {
     (w, got) = Sim.take(live(), Int64.to_int(slot.raw))
     store(w)
     got
