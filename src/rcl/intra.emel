@@ -1,0 +1,320 @@
+# Rcl.Intra: publishers and subscriptions of one process that hand each other the Emela value.
+#
+#   Intra.topic("chatter", || {
+#     with out = IntraPublisher[StringMsg](qos: Qos.keep_last(10)), heard = IntraSubscription[StringMsg](qos: Qos.keep_last(10)) {
+#       out.publish(StringMsg(data: "hi"))
+#       heard.take()
+#     }
+#   })
+#
+# `Intra.topic` provides one topic by name, as `Node` provides its node: the `IntraPublisher[M]`s and
+# `IntraSubscription[M]`s opened inside belong to the innermost topic of their message type `M`.
+# A message that an `IntraPublisher` publishes reaches every `IntraSubscription` of the same topic as the value
+# itself: no encode, no decode, no middleware. The publisher publishes it through the middleware as
+# well only when a subscription outside the topic may want it: when it is matched with more
+# subscriptions than the topic has (other processes, and plain `Subscription`s of this one), and
+# always when it is transient local, so that late joiners elsewhere find its history in DDS. A
+# subscription of the topic drops what the topic's own publishers send it through the middleware,
+# and takes from both sources: what other publishers send arrives through DDS as usual.
+#
+# QoS means what it means in DDS. A subscription keeps the newest `depth` messages it has not taken
+# (all of them for `KeepAll`); it gets nothing from a best-effort publisher if it is reliable, or from
+# a volatile one if it is transient local; a transient-local subscription that opens late gets the
+# histories of the topic's transient-local publishers, one after the other, cut to its newest
+# `depth`. A take reads DDS before the topic, so the topic's own samples that DDS also carries leave
+# the reader's DDS history at once instead of crowding out other publishers' samples.
+#
+# Why a scope and not every publisher and subscription of the `Rcl`: Emela has no dynamic typing,
+# so a value of type `M` can only travel between entities that share a type that names `M`. A
+# registry keyed by topic name inside the context could hold bytes, not values.
+
+import Std.Bytes.{Bytes}
+import Std.Map.{Map}
+import Std.State.{State}
+import Rcl.{
+  NO_KEY,
+  NodeScope,
+  Port,
+  Publish,
+  PublisherSpec,
+  RclError,
+  Ros,
+  Shutdown,
+  Slot,
+  Subscribe,
+  SubscriptionSpec,
+  Wait,
+}
+import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Qos.{BestEffort, KeepAll, KeepLast, Qos, Reliable, TransientLocal, Volatile}
+
+## One topic of one message type, provided by name by `topic`. The entity handlers of this module are
+## its only users.
+pub effect Intra[M] {
+  fn topic() -> String
+  ## Adds a publisher; the subscriptions of the topic drop what it sends them through DDS.
+  fn add_writer(slot: Slot, qos: Qos) -> Int fails Shutdown | RclError
+  ## Adds a subscription, with the history of the transient-local publishers it is entitled to.
+  fn add_reader(slot: Slot, qos: Qos) -> Int fails Shutdown | RclError
+  fn remove(id: Int) -> ()
+  ## Hands `message` to each subscription the publisher `writer` is compatible with, wakes them, and
+  ## returns how many there were.
+  fn deliver(writer: Int, message: M) -> Int
+  ## The oldest message that subscription `reader` has not taken.
+  fn pop(reader: Int) -> Option[M]
+  ## Whether subscription `reader` has a message to take.
+  fn has(reader: Int) -> Bool
+}
+
+## Runs `body` with the topic `name` of messages `M`, which the `IntraPublisher[M]`s and
+## `IntraSubscription[M]`s that `body` opens share. Needs a context (`Rcl` or `TestRos`).
+pub fn topic[M, A, E, R](name: String, body: fn() -> A fails E uses { Intra[M], R }) -> A fails E {
+  (value, _) = State.run(
+    Bus(topic: name, next_id: 1, writers: Map.empty(), readers: Map.empty()),
+    || {
+      with Routes[M] { body() }
+    },
+  )
+  value
+}
+
+# ---- Entities ----
+
+## Publishes on the topic of `on`; see the module comment for when it also uses the middleware.
+pub handler IntraPublisher[M: Message](slot: Slot, id: Int, latched: Bool): Publish[M] {
+  init(qos: Qos) {
+    port <- Port
+    node <- NodeScope
+    on <- Intra[M]
+    t: TypeName[M] = Message.type_name()
+    slot = port.open(node.id(), PublisherSpec(topic: on.topic(), type_name: t.name, qos:))
+    id = on.add_writer(slot, qos) escape {
+      Shutdown -> {
+        port.close(slot)
+        fail Shutdown
+      }
+      RclError(message:) -> {
+        port.close(slot)
+        fail RclError(message:)
+      }
+    }
+    Self(slot:, id:, latched: qos.durability == TransientLocal)
+  }
+
+  release {
+    port <- Port
+    on <- Intra[M]
+    on.remove(self.id)
+    port.close(self.slot)
+  }
+
+  fn publish(message) {
+    port <- Port
+    ros <- Ros
+    on <- Intra[M]
+    if ros.is_shutdown() { fail Shutdown }
+    local = on.deliver(self.id, message)
+    if self.latched || port.matched(self.slot) > local {
+      port.publish(self.slot, message.encode())
+    }
+  }
+}
+
+## Receives on the topic of `on`: the messages of its publishers as values, the others through DDS.
+pub handler IntraSubscription[M: Message](slot: Slot, id: Int): Subscribe[M] {
+  init(qos: Qos) {
+    port <- Port
+    node <- NodeScope
+    on <- Intra[M]
+    t: TypeName[M] = Message.type_name()
+    slot = port.open(node.id(), SubscriptionSpec(topic: on.topic(), type_name: t.name, qos:))
+    id = on.add_reader(slot, qos) escape {
+      Shutdown -> {
+        port.close(slot)
+        fail Shutdown
+      }
+      RclError(message:) -> {
+        port.close(slot)
+        fail RclError(message:)
+      }
+    }
+    Self(slot:, id:)
+  }
+
+  release {
+    port <- Port
+    on <- Intra[M]
+    on.remove(self.id)
+    port.close(self.slot)
+  }
+
+  suspend fn take(resume) {
+    ros <- Ros
+    on <- Intra[M]
+    if ros.is_shutdown() { fail Shutdown }
+    id = self.id
+    message = next_arrival(on.has, self.slot, id) match {
+      Some(cdr) -> Message.decode(cdr)
+      None -> {
+        on.pop(id) match {
+          Some(m) -> m
+          None    -> panic("rclemela: a message of the topic vanished between has and pop")
+        }
+      }
+    }
+    resume(message)
+  }
+
+  fn try_take() {
+    port <- Port
+    ros <- Ros
+    on <- Intra[M]
+    if ros.is_shutdown() { fail Shutdown }
+    port.take(self.slot, False) match {
+      Some(cdr) -> Some(Message.decode(cdr))
+      None      -> on.pop(self.id)
+    }
+  }
+}
+
+## Takes until either source has something, waiting on the subscription in between: a local
+## publish wakes it through `Port.notify`, a sample from DDS as for `Subscription`. Returns the CDR of
+## a sample from DDS, or None when `has(reader)` says the topic has a message for it. (A loop over a
+## generic value, or over an effect alias of `Intra[M]`, does not compile on emela 0.29.1's native
+## or js target; a function value and a concrete result do.)
+fn next_arrival(has: fn(Int) -> Bool, slot: Slot, reader: Int) -> Option[Bytes]
+  fails Shutdown | RclError {
+  port <- Port
+  waits <- Wait
+  loop next() {
+    port.take(slot, True) match {
+      Some(cdr) -> Some(cdr)
+      None -> {
+        if has(reader) {
+          None
+        } else {
+          waits.wait(slot, NO_KEY)
+          next()
+        }
+      }
+    }
+  }
+}
+
+# ---- The topic's state ----
+
+type Bus[M](topic: String, next_id: Int, writers: Map[Int, Writer[M]], readers: Map[Int, Reader[M]])
+
+## A publisher, and its last `depth` messages when it is transient local.
+type Writer[M](slot: Slot, qos: Qos, history: List[M])
+
+## A subscription, and the messages it has not taken, oldest first.
+type Reader[M](slot: Slot, qos: Qos, inbox: List[M])
+
+## The topic's routing over `State[Bus[M]]`. Every operation uses only Immediate effects, so no
+## other task runs between its read and its write.
+handler Routes[M]: Intra[M] {
+  fn topic() {
+    st <- State[Bus[M]]
+    st.get().topic
+  }
+
+  fn add_writer(slot, qos) {
+    port <- Port
+    st <- State[Bus[M]]
+    b = st.get()
+    List.each(Map.values(b.readers), |r| port.ignore(r.slot, slot))
+    id = b.next_id
+    st.set(
+      Bus(
+        next_id: id + 1,
+        writers: Map.insert(b.writers, id, Writer(slot:, qos:, history: [])),
+        ..b,
+      ),
+    )
+    id
+  }
+
+  fn add_reader(slot, qos) {
+    port <- Port
+    st <- State[Bus[M]]
+    b = st.get()
+    ws = Map.values(b.writers)
+    List.each(ws, |w| port.ignore(slot, w.slot))
+    late = List.flat_map(
+      ws,
+      |w| if qos.durability == TransientLocal && compatible(w.qos, qos) { w.history } else { [] },
+    )
+    id = b.next_id
+    reader = Reader(slot:, qos:, inbox: newest(late, qos))
+    st.set(Bus(next_id: id + 1, readers: Map.insert(b.readers, id, reader), ..b))
+    id
+  }
+
+  fn remove(id) {
+    st <- State[Bus[M]]
+    st.update(|b| Bus(writers: Map.remove(b.writers, id), readers: Map.remove(b.readers, id), ..b))
+  }
+
+  fn deliver(writer, message) {
+    port <- Port
+    st <- State[Bus[M]]
+    b = st.get()
+    Map.get(b.writers, writer) match {
+      None -> 0
+      Some(w) -> {
+        to = Map.filter(b.readers, |_, r| compatible(w.qos, r.qos))
+        readers = Map.fold(to, from: b.readers, f: |acc, id, r| {
+          Map.insert(acc, id, Reader(inbox: newest(List.append(r.inbox, [message]), r.qos), ..r))
+        })
+        kept = if w.qos.durability == TransientLocal {
+          Writer(history: newest(List.append(w.history, [message]), w.qos), ..w)
+        } else {
+          w
+        }
+        st.set(Bus(writers: Map.insert(b.writers, writer, kept), readers:, ..b))
+        Map.each(to, |_, r| port.notify(r.slot))
+        Map.size(to)
+      }
+    }
+  }
+
+  fn has(reader) {
+    st <- State[Bus[M]]
+    Map.get(st.get().readers, reader) |> Option.map(|r| !List.is_empty(r.inbox)) |> Option.or(False)
+  }
+
+  fn pop(reader) {
+    st <- State[Bus[M]]
+    b = st.get()
+    Map.get(b.readers, reader) match {
+      Some(r) -> {
+        r.inbox match {
+          [m, ..rest] -> {
+            st.set(Bus(readers: Map.insert(b.readers, reader, Reader(inbox: rest, ..r)), ..b))
+            Some(m)
+          }
+          [] -> None
+        }
+      }
+      None -> None
+    }
+  }
+}
+
+## Whether DDS matches a reader with `r` to a writer with `w`, for the policies Qos has.
+fn compatible(w: Qos, r: Qos) -> Bool {
+  !(w.reliability == BestEffort && r.reliability == Reliable)
+    && !(w.durability == Volatile && r.durability == TransientLocal)
+}
+
+## The newest messages of `xs` that a history with `qos` keeps.
+fn newest[M](xs: List[M], qos: Qos) -> List[M] {
+  qos.history match {
+    KeepLast(depth:) -> {
+      extra = List.length(xs) - Int.max(depth, 1)
+      if extra > 0 { List.drop(xs, extra) } else { xs }
+    }
+    KeepAll -> xs
+  }
+}

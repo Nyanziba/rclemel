@@ -67,6 +67,9 @@
  *               inside the setter: that only sets `pending`). WaitSet: in the wait set while
  *               watched; ready -> watched = 0, notify. Data: rclem_slot_take = one
  *               rcl_take_serialized_message into a malloc'd buffer handed to Emela as em_bytes.
+               Rcl.Intra: rclem_slot_notify is a notify on the runtime thread, for a message that
+               reached the subscription without rmw; take drops samples whose publisher_gid is in
+               the slot's `ignored` list (rclem_slot_ignore), which that path already delivered.
  * service       Same readiness (rcl_service_set_on_new_request_callback). Data: rcl_take_request
  *               into a struct allocated with introspection size_of/init, rmw_serialize to CDR,
  *               returned as [n][request header (gid, sequence)][CDR]. The header round-trips
@@ -241,6 +244,8 @@ typedef struct rclem_slot {
   uint32_t burst;                                 /* takes in a row, runtime thread only */
   int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
+  rmw_gid_t *ignored; /* subscription: publishers whose samples take drops; runtime thread only */
+  size_t n_ignored;
 } rclem_slot;
 
 struct rclem_ctx {
@@ -311,6 +316,8 @@ void rclem_slot_timer_reset(int64_t slot);
 bool rclem_slot_server_ready(int64_t slot);
 int32_t rclem_slot_matched(int64_t slot);
 int64_t rclem_slot_taken_at(int64_t slot);
+void rclem_slot_notify(int64_t slot);
+int32_t rclem_slot_ignore(int64_t subscription, int64_t publisher);
 void rclem_slot_park(int64_t slot, int64_t key, em_task *task);
 void rclem_slot_park_server(int64_t slot, em_task *task);
 
