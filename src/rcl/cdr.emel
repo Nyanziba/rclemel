@@ -34,6 +34,11 @@ pub fn write_u8(w: Writer, n: Int) -> Writer {
   put(w, bytes_of([Int.bit_and(n, 255)]))
 }
 
+## An int16 or uint16: the low 16 bits of `n`.
+pub fn write_i16(w: Writer, n: Int) -> Writer {
+  put(align(w, 2), bytes_of([Int.bit_and(n, 255), Int.bit_and(Int.shift_right(n, 8), 255)]))
+}
+
 pub fn write_i32(w: Writer, n: Int) -> Writer {
   put(align(w, 4), le32(n))
 }
@@ -59,6 +64,11 @@ pub fn write_string(w: Writer, s: String) -> Writer {
   w |> write_i32(Bytes.size(body) + 1) |> put(Bytes.append(body, bytes_of([0])))
 }
 
+## Raw bytes, unaligned: the elements of a byte or uint8 array.
+pub fn write_bytes(w: Writer, b: Bytes) -> Writer {
+  put(w, b)
+}
+
 ## Checks the encapsulation header (CDR_LE only, as Fast DDS writes it).
 pub fn reader(cdr: Bytes) -> Reader fails CdrError {
   Bytes.to_list(Bytes.slice(cdr, 0, 4)) match {
@@ -72,6 +82,21 @@ pub fn read_bool(r: Reader) -> (Bool, Reader) fails CdrError {
   (Bytes.get(b, 0) != Some(0), r2)
 }
 
+pub fn read_u8(r: Reader) -> (Int, Reader) fails CdrError {
+  (b, r2) = take(r, 1)
+  (Option.or(Bytes.get(b, 0), 0), r2)
+}
+
+pub fn read_u16(r: Reader) -> (Int, Reader) fails CdrError {
+  (b, r2) = take(skip_to(r, 2), 2)
+  (from_le32(b), r2)
+}
+
+pub fn read_i16(r: Reader) -> (Int, Reader) fails CdrError {
+  (n, r2) = read_u16(r)
+  (if n >= 32768 { n - 65536 } else { n }, r2)
+}
+
 pub fn read_i32(r: Reader) -> (Int, Reader) fails CdrError {
   (b, r2) = take(skip_to(r, 4), 4)
   (from_le32(b), r2)
@@ -82,6 +107,17 @@ pub fn read_i64(r: Reader) -> (Int64, Reader) fails CdrError {
   lo = Int64.bit_and(Int64.from_int(from_le32(Bytes.slice(b, 0, 4))), 4294967295)
   hi = Int64.shift_left(Int64.from_int(from_le32(Bytes.slice(b, 4, 8))), 32)
   (Int64.bit_or(hi, lo), r2)
+}
+
+## A uint32, which needs more than Int's 32 bits.
+pub fn read_u32(r: Reader) -> (Int64, Reader) fails CdrError {
+  (n, r2) = read_i32(r)
+  (Int64.bit_and(Int64.from_int(n), 4294967295), r2)
+}
+
+## `n` raw bytes, unaligned.
+pub fn read_bytes(r: Reader, n: Int) -> (Bytes, Reader) fails CdrError {
+  take(r, n)
 }
 
 pub fn read_f64(r: Reader) -> (Float, Reader) fails CdrError {
@@ -137,7 +173,7 @@ fn skip_to(r: Reader, n: Int) -> Reader {
 }
 
 fn take(r: Reader, n: Int) -> (Bytes, Reader) fails CdrError {
-  if r.pos + n > Bytes.size(r.body) {
+  if n > Bytes.size(r.body) - r.pos {
     fail CdrError(reason: "truncated at byte #{r.pos}")
   }
   (Bytes.slice(r.body, r.pos, r.pos + n), Reader(pos: r.pos + n, ..r))
@@ -155,5 +191,171 @@ fn bytes_of(xs: List[Int]) -> Bytes {
   Bytes.from_list(xs) match {
     Some(b) -> b
     None -> panic("a byte out of range")
+  }
+}
+
+# ---- generated codecs ----
+# rosidl_generator_emela emits `impl T: Struct` for every message type and writes members through the
+# functions below. Decode is the boundary: a broken bound, size or count fails with CdrError. Encode
+# has no `fails`, so a value that breaks a bound panics, as rclcpp and rclpy refuse to publish it.
+
+## A type whose CDR form is its fields in order, in place, with no header of its own.
+pub trait Struct {
+  fn write_fields(self, w: Writer) -> Writer
+  fn read_fields(r: Reader) -> (Self, Reader) fails CdrError
+}
+
+## How many elements a list holds: any number (`T[]`), at most n (`T[<=n]`), exactly n (`T[n]`).
+## `Exactly` puts no count on the wire.
+pub enum Extent {
+  Unbounded
+  AtMost(Int)
+  Exactly(Int)
+}
+
+## `v` with the CDR_LE header: what `Message.encode` returns.
+pub fn encode[T: Struct](v: T) -> Bytes {
+  finish(v.write_fields(writer()))
+}
+
+## Bytes after the last field are ignored: rclpy pads its output with up to 3.
+pub fn decode[T: Struct](cdr: Bytes) -> T fails CdrError {
+  (v, _) = read_struct(reader(cdr))
+  v
+}
+
+pub fn write_struct[T: Struct](w: Writer, v: T) -> Writer {
+  v.write_fields(w)
+}
+
+pub fn read_struct[T: Struct](r: Reader) -> (T, Reader) fails CdrError {
+  Struct.read_fields(r)
+}
+
+pub fn write_list[A](w: Writer, xs: List[A], extent: Extent, f: fn(Writer, A) -> Writer) -> Writer {
+  List.fold(xs, from: write_count(w, List.length(xs), extent), f:)
+}
+
+# A fold over List.range rather than a `loop`: 0.29.1 cannot compile a trait method on a type
+# parameter inside a loop for the native target.
+pub fn read_list[A](r: Reader, extent: Extent, f: fn(Reader) -> (A, Reader) fails CdrError) -> (List[A], Reader) fails CdrError {
+  (n, r1) = read_count(r, extent)
+  (acc, r2) = List.fold(List.range(0, n), from: ([], r1), f: |(acc, cur), _| {
+    (x, next) = f(cur)
+    ([x, ..acc], next)
+  })
+  (List.reverse(acc), r2)
+}
+
+## A uint8 or octet list.
+pub fn write_octets(w: Writer, b: Bytes, extent: Extent) -> Writer {
+  write_bytes(write_count(w, Bytes.size(b), extent), b)
+}
+
+pub fn read_octets(r: Reader, extent: Extent) -> (Bytes, Reader) fails CdrError {
+  (n, r1) = read_count(r, extent)
+  read_bytes(r1, n)
+}
+
+pub fn read_i8(r: Reader) -> (Int, Reader) fails CdrError {
+  (n, r2) = read_u8(r)
+  (if n >= 128 { n - 256 } else { n }, r2)
+}
+
+## A string<max>: at most `max` UTF-8 bytes.
+pub fn write_string_at_most(w: Writer, s: String, max: Int) -> Writer {
+  n = Bytes.size(Bytes.encode_utf8(s))
+  if n > max { panic("a string of #{n} bytes, at most #{max} allowed") }
+  write_string(w, s)
+}
+
+pub fn read_string_at_most(r: Reader, max: Int) -> (String, Reader) fails CdrError {
+  (n, _) = read_i32(r)
+  if n - 1 > max { fail CdrError(reason: "a string of #{n - 1} bytes, at most #{max} allowed") }
+  read_string(r)
+}
+
+## A wstring: a uint32 count of UTF-16 code units, then each unit as 4 bytes, as Fast DDS writes it.
+pub fn write_wstring(w: Writer, s: String) -> Writer {
+  write_list(w, utf16(s), Unbounded, write_i32)
+}
+
+pub fn read_wstring(r: Reader) -> (String, Reader) fails CdrError {
+  (units, r2) = read_list(r, Unbounded, read_i32)
+  (from_utf16(units, []), r2)
+}
+
+## A wstring<max>: at most `max` UTF-16 code units.
+pub fn write_wstring_at_most(w: Writer, s: String, max: Int) -> Writer {
+  write_list(w, utf16(s), AtMost(max), write_i32)
+}
+
+pub fn read_wstring_at_most(r: Reader, max: Int) -> (String, Reader) fails CdrError {
+  (units, r2) = read_list(r, AtMost(max), read_i32)
+  (from_utf16(units, []), r2)
+}
+
+fn write_count(w: Writer, n: Int, extent: Extent) -> Writer {
+  extent match {
+    Unbounded -> write_i32(w, n)
+    AtMost(max) where n <= max -> write_i32(w, n)
+    AtMost(max) -> panic("#{n} elements, at most #{max} allowed")
+    Exactly(size) where n == size -> w
+    Exactly(size) -> panic("#{n} elements, exactly #{size} required")
+  }
+}
+
+# Every element takes at least one byte, so a count above the bytes left fails before any list is
+# built: a hostile count cannot make the reader allocate.
+fn read_count(r: Reader, extent: Extent) -> (Int, Reader) fails CdrError {
+  (n, r1) = extent match {
+    Exactly(size) -> (size, r)
+    _ -> read_i32(r)
+  }
+  left = Bytes.size(r1.body) - r1.pos
+  extent match {
+    AtMost(max) where n > max -> fail CdrError(reason: "#{n} elements, at most #{max} allowed")
+    _ where n < 0 || n > left -> fail CdrError(reason: "#{n} elements in #{left} bytes")
+    _ -> (n, r1)
+  }
+}
+
+fn utf16(s: String) -> List[Int] {
+  List.fold(List.reverse(String.code_points(s)), from: [], f: |acc, c| {
+    if c < 65536 {
+      [c, ..acc]
+    } else {
+      v = c - 65536
+      [55296 + Int.shift_right(v, 10), 56320 + Int.bit_and(v, 1023), ..acc]
+    }
+  })
+}
+
+fn from_utf16(units: List[Int], acc: List[String]) -> String fails CdrError {
+  units match {
+    [] -> String.concat(List.reverse(acc))
+    [hi, lo, ..rest] where is_high_surrogate(hi) && is_low_surrogate(lo) -> {
+      c = 65536 + Int.shift_left(hi - 55296, 10) + (lo - 56320)
+      from_utf16(rest, [code_point(c), ..acc])
+    }
+    [u, ..rest] where u >= 0 && u < 65536 && !is_high_surrogate(u) && !is_low_surrogate(u) -> {
+      from_utf16(rest, [code_point(u), ..acc])
+    }
+    [u, ..] -> fail CdrError(reason: "wstring code unit #{u} is not UTF-16")
+  }
+}
+
+fn is_high_surrogate(u: Int) -> Bool {
+  u >= 55296 && u < 56320
+}
+
+fn is_low_surrogate(u: Int) -> Bool {
+  u >= 56320 && u < 57344
+}
+
+fn code_point(c: Int) -> String {
+  String.from_code_point(c) match {
+    Some(s) -> s
+    None -> panic("code point #{c} out of range")
   }
 }
