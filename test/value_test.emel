@@ -243,6 +243,9 @@ fn render_is_the_layout_of_ros2_topic_echo() {
   assert Value.at(mix(), "items[0].value") == Some(Integer(value: Int64.from_int(7)))
   assert Value.at(mix(), "data[1]") == Some(Integer(value: Int64.from_int(255)))
   assert Value.at(mix(), "items[3]") == None
+  desc = TypeDescription.parse("dt/msg/Mix", MIX_JSON)
+  assert List.map(["items[5].label", "vec[2]", "vec[3]", "items.label", "data[0]", "name.x", ""], |p| Value.has_path(desc, p))
+    == [True, True, False, False, True, False, True]
   assert Json.to_string(Value.to_dynamic(Value.at(mix(), "items[0]") |> Option.or(mix()))) == "{\"label\":\"\",\"value\":7}"
 }
 

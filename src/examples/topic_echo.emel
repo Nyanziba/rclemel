@@ -78,8 +78,12 @@ pub fn main() {
     console <- Console
     (args.get(1), args.get(2)) match {
       (Some(topic), Some(type_name)) -> {
+        desc = TypeDescription.load(type_name)
         field = if args.get(3) == Some("--field") { args.get(4) } else { None }
-        echo(topic, TypeDescription.load(type_name), field)
+        field match {
+          Some(path) where !Value.has_path(desc, path) -> console.print_error_line("#{type_name} has no field #{path}")
+          _ -> echo(topic, desc, field)
+        }
       }
       _ -> console.print_error_line("usage: main topic_echo <topic> <pkg/msg/Type> [--field a.b[0].c]")
     }

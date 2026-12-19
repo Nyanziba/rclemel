@@ -32,6 +32,7 @@ import Rcl.TypeDescription.{
   Nested,
   One,
   Sequence,
+  Shape,
   Str,
   TypeDescription,
   TypeError,
@@ -89,6 +90,25 @@ pub fn to_message[M: Message](desc: TypeDescription, v: Value) -> M fails CdrErr
 ## None if there is no such field or element.
 pub fn at(v: Value, path: String) -> Option[Value] {
   List.fold(steps(path), from: Some(v), f: |cur, step| Option.and_then(cur, |c| step_into(c, step)))
+}
+
+## Whether a `desc.name` can have a part at `path`: each name is a field of the record before it,
+## each `[i]` follows an array (and is inside it) or a sequence (whose length only a message tells).
+pub fn has_path(desc: TypeDescription, path: String) -> Bool {
+  start: Option[(Element, Shape)] = Some((Nested(type_name: desc.name), One))
+  found = List.fold(steps(path), from: start, f: |cur, step| {
+    Option.and_then(cur, |(element, shape)| {
+      (element, shape, step) match {
+        (Nested(type_name:), One, Key(name:)) -> {
+          List.find(TypeDescription.fields(desc, type_name), |f| f.name == name) |> Option.map(|f| (f.element, f.shape))
+        }
+        (_, Array(size:), Index(i:)) where i >= 0 && i < size -> Some((element, One))
+        (_, Sequence(bound: _), Index(i:)) where i >= 0 -> Some((element, One))
+        _ -> None
+      }
+    })
+  })
+  found != None
 }
 
 ## The value with every field as a key of `Fields` (Std.Dynamic), for `Json.to_string` and `Decode`.
@@ -383,10 +403,16 @@ fn steps(path: String) -> List[Step] {
         [] -> []
         [name, ..indices] -> {
           keys = if name == "" { [] } else { [Key(name:)] }
-          List.append(keys, List.map(indices, |s| Index(i: Option.or(Some(Int.parse(String.trim(String.join(String.split(s, "]"), "")))) escape { _ -> None }, -1))))
+          List.append(keys, List.map(indices, index_step))
         }
       }
     })
+}
+
+## `[i]` without its `[`; an index that is not a number reaches nothing.
+fn index_step(s: String) -> Step {
+  digits = String.trim(String.join(String.split(s, "]"), ""))
+  Index(i: Int.parse(digits) escape { _ -> -1 })
 }
 
 fn step_into(v: Value, step: Step) -> Option[Value] {
