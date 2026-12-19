@@ -269,17 +269,38 @@ passes them all to rmw: no rmw default is left. The profiles set `Unlimited`, `U
 0 is refused at open, because rmw reads 0 as its default.
 
 A QoS event watcher is an entity of its own, opened on a publisher's or subscription's `id()`
-inside its `with`, and read like a subscription (from `src/examples/qos_watch.emel`):
+inside its `with`, and read like a subscription (`src/examples/qos_watch.emel`):
 
 ```emela
-with sub = Subscription[StringMsg](topic:, qos:) {
-  with late = SubscriptionWatch[DeadlineMissed](of: sub.id()), clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
-    Task.all([
-      || Rcl.each(sub, |m| console.print_line("emela heard #{m.data}")),
-      || Rcl.each_event(late, |e| console.print_line("deadline missed total #{e.total} change #{e.change}")),
-      || Rcl.each_event(clash, |e| console.print_line("incompatible qos policy #{e.policy}")),
-    ])
+fn subscribe(executor: Executor, topic: String, qos: Qos) {
+  with Rcl(executor:), Node(name: "qos_watch") {
+    with sub = Subscription[StringMsg](topic:, qos:) {
+      with late = SubscriptionWatch[DeadlineMissed](of: sub.id()), clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+        with alive = SubscriptionWatch[LivelinessChanged](of: sub.id()), lost = SubscriptionWatch[MessageLost](of: sub.id()) {
+          report_requested(sub, late, clash, alive, lost)
+        }
+      }
+    }
   }
+}
+
+## Prints each message and each QoS event of a subscription until shutdown.
+pub fn report_requested(
+  sub: use Subscribe[StringMsg],
+  late: use Watch[DeadlineMissed],
+  clash: use Watch[IncompatibleQos],
+  alive: use Watch[LivelinessChanged],
+  lost: use Watch[MessageLost],
+) {
+  console <- Console
+  Task.all([
+    || Rcl.each(sub, |m| console.print_line("emela heard #{m.data}")),
+    || Rcl.each_event(late, |e| console.print_line("emela requested deadline missed total #{e.total} change #{e.change}")),
+    || Rcl.each_event(clash, |e| console.print_line("emela requested incompatible qos total #{e.total} policy #{e.policy}")),
+    || Rcl.each_event(alive, |e| console.print_line("emela liveliness changed alive #{e.alive} not_alive #{e.not_alive}")),
+    || Rcl.each_event(lost, |e| console.print_line("emela message lost total #{e.total} change #{e.change}")),
+  ])
+  ()
 }
 ```
 
