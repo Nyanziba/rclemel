@@ -1075,6 +1075,22 @@ int32_t rclem_slot_send_response(int64_t h, const uint8_t *hdr, size_t hdr_len,
   return status;
 }
 
+/* Frees the calls nobody waits for any more (calls_lock held). Their responses, if they ever come,
+ * find no call and are dropped. Run at each send and drain, so the list holds only the calls
+ * abandoned since then even when no response ever comes (no server, lost requests). */
+static void free_abandoned_calls(rclem_slot *s) {
+  for (rclem_call **p = &s->calls; *p;) {
+    rclem_call *c = *p;
+    if (c->abandoned || atomic_load(&c->waiter.cancelled)) {
+      *p = c->next;
+      free(c->response);
+      free(c);
+    } else {
+      p = &c->next;
+    }
+  }
+}
+
 int64_t rclem_slot_send_request(int64_t h, const uint8_t *data, size_t len) {
   int32_t st;
   rclem_slot *s = live_slot(h, RCLEM_CLIENT, &st);
@@ -1094,6 +1110,7 @@ int64_t rclem_slot_send_request(int64_t h, const uint8_t *data, size_t len) {
     /* The call entry exists before the request leaves, so a response cannot beat it. */
     rclem_call *c = calloc(1, sizeof *c);
     pthread_mutex_lock(&s->calls_lock); /* never held across rcl: insert, unlock, send, fill */
+    free_abandoned_calls(s);
     c->seq = -1;
     c->next = s->calls;
     s->calls = c;
@@ -1104,7 +1121,7 @@ int64_t rclem_slot_send_request(int64_t h, const uint8_t *data, size_t len) {
     }
     pthread_mutex_lock(&s->calls_lock);
     c->seq = seq;
-    if (seq < 0) c->abandoned = true; /* freed by the next drain */
+    if (seq < 0) c->abandoned = true; /* freed by the next send or drain */
     pthread_mutex_unlock(&s->calls_lock);
   }
   m->fini_function(req);
@@ -1116,17 +1133,8 @@ int64_t rclem_slot_send_request(int64_t h, const uint8_t *data, size_t len) {
  * calls whose responses arrived. rcl is called without calls_lock. */
 static void drain_responses(rclem_slot *s) {
   const rosidl_typesupport_introspection_c__MessageMembers *m = s->srv_types.response_members;
-  pthread_mutex_lock(&s->calls_lock); /* free calls whose waiters were cancelled after arrival */
-  for (rclem_call **p = &s->calls; *p;) {
-    rclem_call *c = *p;
-    if (c->arrived && atomic_load(&c->waiter.cancelled)) {
-      *p = c->next;
-      free(c->response);
-      free(c);
-    } else {
-      p = &c->next;
-    }
-  }
+  pthread_mutex_lock(&s->calls_lock);
+  free_abandoned_calls(s);
   pthread_mutex_unlock(&s->calls_lock);
   for (;;) {
     void *resp = calloc(1, m->size_of_);
@@ -1332,12 +1340,12 @@ void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
       return;
     }
     /* `c` stays allocated while its waiter can be armed: only take_response (by this task, after
-     * completion), drain (abandoned, after cancel) or close (after shutdown_slot) free it. */
+     * completion), send or drain (abandoned, after cancel) or close (after shutdown_slot) free it. */
     park_on(&c->waiter, &s->closed, task, s, NULL,
             s->readiness == RCLEM_BY_WAIT_SET ? arm_wait_set : NULL);
     if (atomic_load(&s->wake.pending)) claim_and_complete(&c->waiter, RCLEM_OK);
     /* A cancelled call (Task.timeout, group end) has waiter.cancelled set by cancel_cb; the next
-     * drain frees it, and drops its response if it ever comes. */
+     * send or drain frees it, and drops its response if it ever comes. */
     return;
   }
   if (s->yield) {
