@@ -15,7 +15,7 @@ import importlib
 import sys
 from pathlib import Path
 
-from rclpy.serialization import serialize_message
+from rclpy.serialization import deserialize_message, serialize_message
 from rosidl_parser.definition import (
     AbstractNestedType,
     Array,
@@ -208,7 +208,7 @@ class Layout:
             self.pos += len(value.encode("utf-8")) + 1
 
 
-def wire_bytes(t, value, raw: bytes, wstring_count: int) -> tuple[bytes, bytes]:
+def wire_bytes(t, cls, value, raw: bytes, wstring_count: int) -> tuple[bytes, bytes]:
     """rclpy's bytes with the padding zeroed and the slack cut, as Rcl.Cdr writes them; and the same
     with padding and slack filled with FILLER, the decode input. Fast DDS leaves those bytes
     uninitialized, so they differ from run to run."""
@@ -223,6 +223,8 @@ def wire_bytes(t, value, raw: bytes, wstring_count: int) -> tuple[bytes, bytes]:
     for p in shape.padding:
         zeroed[4 + p] = 0
         filled[4 + p] = FILLER
+    if deserialize_message(bytes(zeroed) + bytes(slack), cls) != value:
+        raise b.GenerationError(f"{t.name}: rclpy reads the zero-padded bytes as another value")
     return bytes(zeroed), bytes(filled)
 
 
@@ -239,7 +241,7 @@ def test(part: Part) -> str:
     t = NamespacedType([part.package, part.kind], part.name)
     cls = python_class(part.package, part.kind, part.name)
     value = Sampler().message(cls, t)
-    expected, received = wire_bytes(t, value, serialize_message(value), wstrings(t, value))
+    expected, received = wire_bytes(t, cls, value, serialize_message(value), wstrings(t, value))
     name = qualified(t)
     lines = [
         "@test",
