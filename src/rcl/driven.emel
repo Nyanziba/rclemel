@@ -1,0 +1,89 @@
+# C-driven mode (docs/design/c-driven.md): C owns main and the rcl_wait loop and calls exported fns,
+# one launch per event. This module writes what crosses that boundary: the table C reads once, and
+# the reply of each handler export. Both are plain values, so exports run under `emela test`.
+
+import Std.Bytes.{Bytes}
+import Std.Duration.{Duration}
+import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Qos.{Qos}
+import Rcl.Qos
+
+## A topic name tagged with its message type. The table and the handlers name a topic through the
+## same `Topic`, so what a handler decodes from it or sends to it has its type.
+pub type Topic[M](name: String)
+
+## One line of the table: an entity for the C driver to create.
+pub opaque type Entry(line: String)
+
+## A message for the C driver to publish, made only by `send`.
+pub opaque type Out(topic: String, cdr: Bytes)
+
+## The table that the export `rclemel_node` returns: the node name, then one line per entry.
+pub fn table(name: String, entries: List[Entry]) -> String {
+  List.join(["node #{name}", ..List.map(entries, |e| e.line)], "\n")
+}
+
+pub fn publisher[M: Message](topic: Topic[M], qos: Qos) -> Entry {
+  t: TypeName[M] = Message.type_name()
+  Entry(line: "publisher #{topic.name} #{t.name} #{qos_fields(qos)}")
+}
+
+## A subscription whose latest sample the C driver keeps, for `every`.
+pub fn subscription[M: Message](topic: Topic[M], qos: Qos) -> Entry {
+  t: TypeName[M] = Message.type_name()
+  Entry(line: "subscription #{topic.name} #{t.name} #{qos_fields(qos)} -")
+}
+
+## A subscription that also calls the export `call` with each sample.
+pub fn each[M: Message](topic: Topic[M], qos: Qos, call: String) -> Entry {
+  t: TypeName[M] = Message.type_name()
+  Entry(line: "subscription #{topic.name} #{t.name} #{qos_fields(qos)} #{call}")
+}
+
+## A timer that calls the export `call` with the latest sample of `latest` every `period`. Ticks
+## before the first sample are skipped.
+pub fn every[M](period: Duration, latest: Topic[M], call: String) -> Entry {
+  Entry(line: "every #{Int64.to_string(Duration.to_milliseconds(period))} #{latest.name} #{call}")
+}
+
+## The body of a handler export: decodes `cdr` as a sample of `from` and replies with what `f`
+## sends. Bytes that do not decode become an error record, which the C driver prints.
+pub fn handle[I: Message](cdr: Bytes, from: Topic[I], f: fn(I) -> List[Out]) -> Bytes {
+  sample: Option[I] = Some(Message.decode(cdr)) escape {
+    CdrError(..) -> None
+  }
+  sample match {
+    Some(m) -> reply(f(m))
+    None -> error_record("cannot decode a sample of #{from.name}")
+  }
+}
+
+pub fn send[M: Message](to: Topic[M], message: M) -> Out {
+  Out(topic: to.name, cdr: message.encode())
+}
+
+## The reply of a handler export: one publish record per message, in order.
+pub fn reply(outs: List[Out]) -> Bytes {
+  Bytes.concat(List.map(outs, |o| Bytes.concat([tag("p"), field(Bytes.encode_utf8(o.topic)), field(o.cdr)])))
+}
+
+fn error_record(text: String) -> Bytes {
+  Bytes.append(tag("e"), field(Bytes.encode_utf8(text)))
+}
+
+fn qos_fields(qos: Qos) -> String {
+  "#{Qos.history_code(qos)} #{Qos.depth(qos)} #{Qos.reliability_code(qos)} #{Qos.durability_code(qos)}"
+}
+
+fn tag(t: String) -> Bytes {
+  Bytes.encode_utf8(t)
+}
+
+## A little-endian uint32 length, then the bytes.
+fn field(b: Bytes) -> Bytes {
+  n = Bytes.size(b)
+  Bytes.from_list(List.map([0, 8, 16, 24], |s| Int.bit_and(Int.shift_right(n, s), 255))) match {
+    Some(len) -> Bytes.append(len, b)
+    None -> panic("a byte out of range")
+  }
+}

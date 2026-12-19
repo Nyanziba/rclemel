@@ -1,7 +1,9 @@
 # The examples of usage.md as one program: `./run.sh run -- talker` and so on. The `_ws` entries run
-# the same node code on `Rcl(executor: WaitSet)`: only the `with` item differs.
+# the same node code on `Rcl(executor: WaitSet)`: only the `with` item differs. `main driven <node>`
+# never reaches `main`: the C driver takes it and calls the exports at the end of this file.
 
 import Examples.AddTwoInts
+import Examples.EchoDriven
 import Examples.Fusion
 import Examples.Listener
 import Examples.Stress
@@ -24,6 +26,7 @@ import Rcl.{
 }
 import Rcl.Qos
 import StdMsgs.{StringMsg}
+import Std.Bytes.{Bytes}
 import Std.Console.{Console}
 import Std.Duration
 import Std.Process.{Args, Process}
@@ -48,8 +51,11 @@ fn main() {
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
+      Some("driven") -> console.print_error_line(
+        "this binary has no C driver: build it with ./run.sh build",
+      )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|*_ws|stress_{pub,sub,drain,call} [ws]",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|*_ws|stress_{pub,sub,drain,call} [ws]|driven echo",
       )
     }
   }
@@ -97,3 +103,17 @@ fn client_waiting_forever() {
     }
   }
 }
+
+# ---- C-driven nodes (docs/design/c-driven.md): each call from C is one launch ----
+
+## The table of the node `name` for the C driver, or "" when there is none.
+@export(c, "rclemel_node")
+pub fn driven_node(name: String) -> String {
+  name match {
+    "echo" -> EchoDriven.node()
+    _ -> ""
+  }
+}
+
+@export(c, "echo_upper")
+pub fn echo_upper(cdr: Bytes) -> Bytes { EchoDriven.upper(cdr) }
