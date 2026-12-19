@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rclemel_bench CXX)
+project(rclemel_bench C CXX)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -14,3 +14,5 @@ find_package(std_msgs REQUIRED)
 add_executable(bench bench.cpp)
 target_compile_options(bench PRIVATE -Wall -Wextra)
 target_link_libraries(bench rclcpp::rclcpp rcl::rcl rmw::rmw ${std_msgs_TARGETS})
+
+add_library(malloc_count SHARED malloc_count.c)

@@ -3,7 +3,7 @@ subscriber, with the topics, QoS and output of the rclcpp and Emela programs.
 
   bench_py.py echo
   bench_py.py pub <size> <rate_hz> <count> <warmup>
-  bench_py.py sub <size> <count> <warmup> <idle_ms>
+  bench_py.py sub <size> <count> <warmup>       until count or SIGINT
 """
 
 import array
@@ -13,13 +13,13 @@ import sys
 import time
 
 import rclpy
+from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import UInt8MultiArray
 
 STAMP = 16
 SETTLE_S = 2.0
-FIRST_MS = 30000  # a subscriber's wait for its first message
 QOS = QoSProfile(
     history=HistoryPolicy.KEEP_LAST,
     depth=16,
@@ -35,6 +35,11 @@ def echo():
     rclpy.spin(node)
 
 
+def rss_kb():
+    with open("/proc/self/status") as f:
+        return next((int(l.split()[1]) for l in f if l.startswith("VmRSS")), -1)
+
+
 def publish(size, rate, count, warmup):
     node = rclpy.create_node("bench_pub")
     pub = node.create_publisher(UInt8MultiArray, "bench/oneway", QOS)
@@ -43,6 +48,7 @@ def publish(size, rate, count, warmup):
     msg.data = array.array("B", bytes(size))
     start = time.monotonic_ns()
     period = 1_000_000_000 // rate if rate > 0 else 0
+    failed = t0 = cpu0 = 0
     for i in range(warmup + count):
         if period:
             left = start + i * period - time.monotonic_ns()
@@ -50,20 +56,27 @@ def publish(size, rate, count, warmup):
                 time.sleep(left / 1e9)
         if i == warmup:
             print("begin", flush=True)
+            t0, cpu0 = time.monotonic_ns(), time.process_time_ns()
         struct.pack_into("<qq", msg.data, 0, i, time.monotonic_ns())
-        pub.publish(msg)
+        try:
+            pub.publish(msg)
+        except _rclpy.RCLError:
+            failed += 1
+    wall, cpu = time.monotonic_ns() - t0, time.process_time_ns() - cpu0
     print("end", flush=True)
+    out = {"role": "pub", "sent": count, "failed": failed, "wall_ns": wall, "cpu_ns": cpu, "rss_kb": rss_kb()}
+    print(json.dumps(out), flush=True)
     time.sleep(SETTLE_S)
 
 
-def subscribe(size, count, warmup, idle_ms):
+def subscribe(size, count, warmup):
+    """Takes until `count` messages after the warmup have arrived, or until SIGINT."""
     node = rclpy.create_node("bench_sub")
-    lat = []
-    tally = {"bad": 0, "max_seq": -1, "first_ns": 0, "last_ns": 0, "heard_ns": time.monotonic_ns()}
+    seqs, lat = [], []
+    tally = {"bad": 0, "first_ns": 0, "last_ns": 0, "cpu_first": 0}
 
     def on_message(m):
         t = time.monotonic_ns()
-        tally["heard_ns"] = t
         if len(m.data) < STAMP:
             tally["bad"] += 1
             return
@@ -72,22 +85,24 @@ def subscribe(size, count, warmup, idle_ms):
             return
         if len(m.data) != size:
             tally["bad"] += 1
+            return
         if not lat:
-            tally["first_ns"] = t
+            tally["first_ns"], tally["cpu_first"] = t, time.process_time_ns()
         tally["last_ns"] = t
-        tally["max_seq"] = max(tally["max_seq"], seq)
+        seqs.append(seq)
         lat.append(t - sent)
 
     node.create_subscription(UInt8MultiArray, "bench/oneway", on_message, QOS)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
-    def waited_ms():
-        return (time.monotonic_ns() - tally["heard_ns"]) / 1_000_000
-
-    while len(lat) < count and waited_ms() < (idle_ms if lat else FIRST_MS):
-        executor.spin_once(timeout_sec=0.01)
-    out = {"role": "sub", "got": len(lat), "lat_ns": lat}
-    out.update({k: tally[k] for k in ("bad", "max_seq", "first_ns", "last_ns")})
+    try:
+        while len(lat) < count:
+            executor.spin_once(timeout_sec=0.1)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    out = {"role": "sub", "got": len(lat), "bad": tally["bad"], "first_ns": tally["first_ns"],
+           "last_ns": tally["last_ns"], "cpu_ns": time.process_time_ns() - tally["cpu_first"] if lat else 0,
+           "rss_kb": rss_kb(), "seq": seqs, "lat_ns": lat}
     print(json.dumps(out), flush=True)
 
 
