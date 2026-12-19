@@ -5,7 +5,7 @@
 #   (a, r) = r.read_i64()
 #
 # Offsets for alignment count from the end of the 4-byte encapsulation header, as rmw does.
-# Emela 0.29 has no IEEE-754 bit casts, so float64/float32 go through two `uses {}` host helpers
+# Emela 0.29 has no IEEE-754 bit casts, so float64 and float32 go through `uses {}` host helpers
 # (C and JS), which keeps codecs pure and runnable under `emela test` on both targets.
 
 import Std.Bytes.{Bytes}
@@ -48,6 +48,11 @@ pub fn write_f64(w: Writer, x: Float) -> Writer {
   write_i64(w, f64_to_bits(x))
 }
 
+## A float32: `x` rounded to single precision.
+pub fn write_f32(w: Writer, x: Float) -> Writer {
+  write_i32(w, f32_to_bits(x))
+}
+
 ## A string: uint32 length including the NUL, the UTF-8 bytes, the NUL.
 pub fn write_string(w: Writer, s: String) -> Writer {
   body = Bytes.encode_utf8(s)
@@ -84,6 +89,11 @@ pub fn read_f64(r: Reader) -> (Float, Reader) fails CdrError {
   (f64_from_bits(bits), r2)
 }
 
+pub fn read_f32(r: Reader) -> (Float, Reader) fails CdrError {
+  (bits, r2) = read_i32(r)
+  (f32_from_bits(bits), r2)
+}
+
 pub fn read_string(r: Reader) -> (String, Reader) fails CdrError {
   (n, r2) = read_i32(r)
   if n < 1 { fail CdrError(reason: "string length #{n}") }
@@ -102,6 +112,14 @@ fn f64_to_bits(x: Float) -> Int64 uses {}
 @external(c, "./cdr_float.c", "rclem_f64_from_bits")
 @external(js, "./cdr_float.mjs", "f64FromBits")
 fn f64_from_bits(bits: Int64) -> Float uses {}
+
+@external(c, "./cdr_float.c", "rclem_f32_to_bits")
+@external(js, "./cdr_float.mjs", "f32ToBits")
+fn f32_to_bits(x: Float) -> Int uses {}
+
+@external(c, "./cdr_float.c", "rclem_f32_from_bits")
+@external(js, "./cdr_float.mjs", "f32FromBits")
+fn f32_from_bits(bits: Int) -> Float uses {}
 
 # ---- helpers ----
 

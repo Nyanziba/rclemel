@@ -13,3 +13,16 @@ double rclem_f64_from_bits(int64_t bits) {
   memcpy(&x, &bits, sizeof x);
   return x;
 }
+
+int32_t rclem_f32_to_bits(double x) {
+  float f = (float)x;
+  int32_t bits;
+  memcpy(&bits, &f, sizeof bits);
+  return bits;
+}
+
+double rclem_f32_from_bits(int32_t bits) {
+  float f;
+  memcpy(&f, &bits, sizeof f);
+  return f;
+}
