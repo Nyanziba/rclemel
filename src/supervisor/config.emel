@@ -1,0 +1,151 @@
+# The supervisor's config file (docs/design/supervisor.md, "Usage"): JSON decoded by hand into
+# validated Specs, so a switch to YAML replaces only the call to Json.parse.
+
+import Supervisor.Model.{Always, Never, OnFailure, Policy, Respawn, Spec}
+import Std.Duration
+import Std.Dynamic
+import Std.Dynamic.{DecodeError, Dynamic, Fields, Items, Text}
+import Std.FileSystem.{
+  FileAccessDenied,
+  FileNotFound,
+  FileSystem,
+  FileSystemFailure,
+  InvalidText,
+  IsADirectory,
+}
+import Std.Json
+import Std.Json.{SyntaxError}
+import Std.Map
+import Std.Map.{Map}
+
+## The file is unreadable or invalid. `message` names the node and the field.
+pub error ConfigError(message: String) derive Show
+
+pub type Config(log_dir: String, specs: List[Spec]) derive Eq, Show
+
+pub fn load(path: String) -> Config fails ConfigError uses { FileSystem } {
+  fs <- FileSystem
+  text = { fs.read_text(path) } escape {
+    FileNotFound(..) -> fail ConfigError(message: "#{path}: no such file")
+    FileAccessDenied(..) -> fail ConfigError(message: "#{path}: permission denied")
+    IsADirectory(..) -> fail ConfigError(message: "#{path}: is a directory")
+    InvalidText(..) -> fail ConfigError(message: "#{path}: not UTF-8")
+    FileSystemFailure(message:, ..) -> fail ConfigError(message: "#{path}: #{message}")
+  }
+  parse(text)
+}
+
+pub fn parse(text: String) -> Config fails ConfigError {
+  root = { Json.parse(text) } escape {
+    SyntaxError(message:, offset:) -> fail ConfigError(message: "not JSON (at #{offset}): #{message}")
+  }
+  top = object(root, "config")
+  log_dir = string_field(top, "log_dir", Some("supervisor_logs"), "config")
+  entries = Map.get(top, "nodes") match {
+    Some(Items(xs)) -> xs
+    Some(_) -> fail ConfigError(message: "config: nodes: expected a list")
+    None -> fail ConfigError(message: "config: nodes: required")
+  }
+  specs = List.map(List.enumerate(entries), |(i, d)| spec(i, d))
+  List.fold(specs, from: [], f: |seen, s| {
+    if List.any(seen, |n| n == s.name) {
+      fail ConfigError(message: "node #{s.name}: name: used twice")
+    }
+    [s.name, ..seen]
+  })
+  Config(log_dir:, specs:)
+}
+
+fn spec(index: Int, d: Dynamic) -> Spec fails ConfigError {
+  fields = object(d, "nodes[#{index}]")
+  name = string_field(fields, "name", None, "nodes[#{index}]")
+  if !valid_name(name) {
+    fail ConfigError(message: "nodes[#{index}]: name: \"#{name}\" is not [A-Za-z][A-Za-z0-9_]*")
+  }
+  context = "node #{name}"
+  cmd = Map.get(fields, "cmd") match {
+    Some(Items(xs)) -> List.map(xs, |x| argument(x, context))
+    Some(_) -> fail ConfigError(message: "#{context}: cmd: expected a list of strings")
+    None -> fail ConfigError(message: "#{context}: cmd: required")
+  }
+  if List.is_empty(cmd) {
+    fail ConfigError(message: "#{context}: cmd: empty")
+  }
+  respawn = string_field(fields, "respawn", Some("never"), context) match {
+    "never" -> Never
+    "on_failure" -> OnFailure
+    "always" -> Always
+    other -> fail ConfigError(message: "#{context}: respawn: \"#{other}\" is not never, on_failure or always")
+  }
+  Spec(
+    name:,
+    cmd:,
+    autostart: bool_field(fields, "autostart", True, context),
+    policy: Policy(
+      respawn:,
+      delay: milliseconds(int_field(fields, "respawn_delay_ms", 1000, context)),
+      max_retries: int_field(fields, "respawn_max_retries", -1, context),
+    ),
+    stop_timeout: milliseconds(int_field(fields, "stop_timeout_ms", 5000, context)),
+  )
+}
+
+fn argument(d: Dynamic, context: String) -> String fails ConfigError {
+  d match {
+    Text(s) -> if String.contains(s, "\n") {
+      fail ConfigError(message: "#{context}: cmd: an argument holds a newline")
+    } else {
+      s
+    }
+    _ -> fail ConfigError(message: "#{context}: cmd: expected a list of strings")
+  }
+}
+
+fn valid_name(name: String) -> Bool {
+  List.head(String.code_points(name)) match {
+    Some(first) -> is_letter(first) && List.all(String.code_points(name), |c| is_letter(c) || is_digit(c) || c == 95)
+    None -> False
+  }
+}
+
+fn is_letter(c: Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+
+fn milliseconds(n: Int) -> Duration.Duration { Duration.milliseconds(Int64.from_int(n)) }
+
+fn object(d: Dynamic, context: String) -> Map[String, Dynamic] fails ConfigError {
+  d match {
+    Fields(m) -> m
+    _ -> fail ConfigError(message: "#{context}: expected an object")
+  }
+}
+
+## The text at `key`, or `default` when the key is missing (None: the key is required).
+fn string_field(fields: Map[String, Dynamic], key: String, default: Option[String], context: String) -> String
+  fails ConfigError {
+  (Map.get(fields, key), default) match {
+    (Some(Text(s)), _) -> s
+    (Some(_), _) -> fail ConfigError(message: "#{context}: #{key}: expected a string")
+    (None, Some(s)) -> s
+    (None, None) -> fail ConfigError(message: "#{context}: #{key}: required")
+  }
+}
+
+fn int_field(fields: Map[String, Dynamic], key: String, default: Int, context: String) -> Int fails ConfigError {
+  Map.get(fields, key) match {
+    Some(d) -> { Dynamic.int(d) } escape {
+      DecodeError(..) -> fail ConfigError(message: "#{context}: #{key}: expected an integer")
+    }
+    None -> default
+  }
+}
+
+fn bool_field(fields: Map[String, Dynamic], key: String, default: Bool, context: String) -> Bool fails ConfigError {
+  Map.get(fields, key) match {
+    Some(d) -> { Dynamic.bool(d) } escape {
+      DecodeError(..) -> fail ConfigError(message: "#{context}: #{key}: expected true or false")
+    }
+    None -> default
+  }
+}
