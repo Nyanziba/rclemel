@@ -1,0 +1,71 @@
+# The supervisor's config file: defaults, and an error naming the node and field for each mistake.
+
+import Supervisor.Config
+import Supervisor.Config.{Config, ConfigError}
+import Supervisor.Model.{Always, Never, OnFailure, Policy, Spec}
+import Std.Duration
+
+fn error_of(text: String) -> String {
+  {
+    _ = Config.parse(text)
+    "parsed"
+  } escape {
+    ConfigError(message:) -> message
+  }
+}
+
+fn one_node(fields: String) -> String { "{\"nodes\": [{#{fields}}]}" }
+
+@test
+fn missing_fields_take_their_defaults() {
+  c = Config.parse(one_node("\"name\": \"talker\", \"cmd\": [\"main\", \"talker\"]"))
+  assert c == Config(
+    log_dir: "supervisor_logs",
+    specs: [
+      Spec(
+        name: "talker",
+        cmd: ["main", "talker"],
+        autostart: True,
+        policy: Policy(respawn: Never, delay: Duration.milliseconds(1000), max_retries: -1),
+        stop_timeout: Duration.milliseconds(5000),
+      ),
+    ],
+  )
+}
+
+@test
+fn every_field_is_read() {
+  text = "{\"log_dir\": \"/tmp/l\", \"nodes\": [{\"name\": \"a_1\", \"cmd\": [\"x\"], \"autostart\": false, \"respawn\": \"on_failure\", \"respawn_delay_ms\": 200, \"respawn_max_retries\": 2, \"stop_timeout_ms\": 300}, {\"name\": \"b\", \"cmd\": [\"y\"], \"respawn\": \"always\"}]}"
+  c = Config.parse(text)
+  assert c.log_dir == "/tmp/l"
+  assert List.map(c.specs, |s| s.policy.respawn) == [OnFailure, Always]
+  assert List.get(c.specs, 0) == Some(
+    Spec(
+      name: "a_1",
+      cmd: ["x"],
+      autostart: False,
+      policy: Policy(respawn: OnFailure, delay: Duration.milliseconds(200), max_retries: 2),
+      stop_timeout: Duration.milliseconds(300),
+    ),
+  )
+}
+
+@test
+fn each_mistake_names_the_node_and_field() {
+  assert error_of("{\"nodes\": [") == "not JSON (at 11): unexpected end of input"
+  assert error_of("[]") == "config: expected an object"
+  assert error_of("{}") == "config: nodes: required"
+  assert error_of("{\"nodes\": {}}") == "config: nodes: expected a list"
+  assert error_of("{\"nodes\": [1]}") == "nodes[0]: expected an object"
+  assert error_of(one_node("\"cmd\": [\"x\"]")) == "nodes[0]: name: required"
+  assert error_of(one_node("\"name\": \"1a\", \"cmd\": [\"x\"]")) == "nodes[0]: name: \"1a\" is not [A-Za-z][A-Za-z0-9_]*"
+  assert error_of(one_node("\"name\": \"a-b\", \"cmd\": [\"x\"]")) == "nodes[0]: name: \"a-b\" is not [A-Za-z][A-Za-z0-9_]*"
+  assert error_of(one_node("\"name\": \"a\"")) == "node a: cmd: required"
+  assert error_of(one_node("\"name\": \"a\", \"cmd\": []")) == "node a: cmd: empty"
+  assert error_of(one_node("\"name\": \"a\", \"cmd\": [\"x\", 1]")) == "node a: cmd: expected a list of strings"
+  assert error_of(one_node("\"name\": \"a\", \"cmd\": [\"x\\ny\"]")) == "node a: cmd: an argument holds a newline"
+  assert error_of(one_node("\"name\": \"a\", \"cmd\": [\"x\"], \"respawn\": \"yes\"")) == "node a: respawn: \"yes\" is not never, on_failure or always"
+  assert error_of(one_node("\"name\": \"a\", \"cmd\": [\"x\"], \"autostart\": \"no\"")) == "node a: autostart: expected true or false"
+  assert error_of(one_node("\"name\": \"a\", \"cmd\": [\"x\"], \"stop_timeout_ms\": 1.5")) == "node a: stop_timeout_ms: expected an integer"
+  assert error_of("{\"nodes\": [{\"name\": \"a\", \"cmd\": [\"x\"]}, {\"name\": \"a\", \"cmd\": [\"y\"]}]}") == "node a: name: used twice"
+}

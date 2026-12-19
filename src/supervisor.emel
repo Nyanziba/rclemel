@@ -1,0 +1,240 @@
+# The supervisor's shell (docs/design/supervisor.md): the ROS node, its services, the process
+# table and the one write path into it. The rules live in Supervisor.Model; this file carries out
+# the actions it returns.
+
+import Rcl.{Events, Node, Rcl, Service, Timer}
+import Rcl.Qos
+import StdSrvs.{TriggerRequest, TriggerResponse}
+import Supervisor.Config
+import Supervisor.Config.{ConfigError}
+import Supervisor.Model
+import Supervisor.Model.{
+  Cmd,
+  Code,
+  Command,
+  Event,
+  Exited,
+  ExitRecord,
+  Killed,
+  Report,
+  Restart,
+  Signal,
+  Spawn,
+  Spawned,
+  SpawnFailed,
+  Start,
+  Stop,
+  Tick,
+}
+import Supervisor.Proc.{Posix, Processes, SpawnError}
+import Std.Clock.{Clock}
+import Std.Console.{Console}
+import Std.Duration
+import Std.Dynamic
+import Std.Dynamic.{Dynamic, Items, Null, Text}
+import Std.Dynamic.Number
+import Std.FileSystem.{
+  FileAccessDenied,
+  FileNotFound,
+  FileSystem,
+  FileSystemFailure,
+  IsADirectory,
+  NotADirectory,
+}
+import Std.Instant
+import Std.Instant.{Instant}
+import Std.Json
+import Std.Process.{Process}
+import Std.State.{State}
+import Std.Task.{Task}
+
+const POLL_MS: Int = 100
+const TAIL_BYTES: Int = 4096
+
+## Runs the nodes of the config at `config_path` until SIGINT or SIGTERM, then stops each one
+## (SIGINT, SIGTERM, SIGKILL by its stop_timeout) and returns once none is left.
+pub fn main(config_path: String) {
+  with Process {
+    fs <- FileSystem
+    config = Config.load(config_path)
+    log_dir = config.log_dir
+    { fs.create_directory(log_dir) } escape {
+      FileAccessDenied(..) -> fail ConfigError(message: "log_dir #{log_dir}: permission denied")
+      NotADirectory(..) -> fail ConfigError(message: "log_dir #{log_dir}: not a directory")
+      FileSystemFailure(message:, ..) -> fail ConfigError(message: "log_dir #{log_dir}: #{message}")
+    }
+    names = List.map(config.specs, |s| s.name)
+    with Posix, Rcl(executor: Events), Node(name: "supervisor") {
+      State.run(List.map(config.specs, Model.new), || {
+        List.each(config.specs, |s| if s.autostart { dispatch(log_dir, s.name, Cmd(command: Start)) } else { () })
+        with status = Service[TriggerRequest, TriggerResponse](name: "~/status", qos: Qos.services()), tick = Timer(period: Duration.milliseconds(Int64.from_int(POLL_MS))) {
+          Task.all([
+            || Rcl.every(tick, |_| poll(log_dir, names)),
+            || Rcl.serve(status, |_| TriggerResponse(success: True, message: status_json(log_dir))),
+            || {
+              Task.all(List.map(names, |name| || node_services(log_dir, name)))
+              ()
+            },
+          ])
+        }
+        List.each(names, |name| dispatch(log_dir, name, Cmd(command: Stop)))
+        drain(log_dir, names)
+      })
+    }
+  }
+  ()
+}
+
+## After shutdown: reap and tick until no process is left.
+fn drain(log_dir: String, names: List[String]) {
+  clock <- Clock
+  loop next() {
+    st <- State[List[Model.Proc]]
+    if List.any(st.get(), Model.is_alive) {
+      clock.sleep(POLL_MS)
+      poll(log_dir, names)
+      next()
+    } else {
+      ()
+    }
+  }
+}
+
+fn node_services(log_dir: String, name: String) {
+  qos = Qos.services()
+  with start = Service[TriggerRequest, TriggerResponse](name: "~/#{name}/start", qos:), stop = Service[TriggerRequest, TriggerResponse](name: "~/#{name}/stop", qos:), restart = Service[TriggerRequest, TriggerResponse](name: "~/#{name}/restart", qos:) {
+    Task.all([
+      || Rcl.serve(start, |_| command(log_dir, name, Start)),
+      || Rcl.serve(stop, |_| command(log_dir, name, Stop)),
+      || Rcl.serve(restart, |_| command(log_dir, name, Restart)),
+    ])
+  }
+  ()
+}
+
+fn command(log_dir: String, name: String, c: Command) -> TriggerResponse {
+  dispatch(log_dir, name, Cmd(command: c))
+  st <- State[List[Model.Proc]]
+  state = List.find(st.get(), |p| p.spec.name == name) match {
+    Some(p) -> Model.phase_name(p.phase)
+    None -> "unknown"
+  }
+  TriggerResponse(success: True, message: "#{name}: #{state}")
+}
+
+fn poll(log_dir: String, names: List[String]) {
+  st <- State[List[Model.Proc]]
+  os <- Processes
+  List.each(st.get(), |p| {
+    Model.pid(p) match {
+      Some(pid) -> os.reap(pid) match {
+        Some(exit) -> dispatch(log_dir, p.spec.name, Exited(exit:))
+        None -> ()
+      }
+      None -> ()
+    }
+  })
+  List.each(names, |name| dispatch(log_dir, name, Tick))
+}
+
+## The only writer of the process table: read, step, write, then carry out the actions. Everything
+## up to the write, and every action but the last append of a Report, is non-suspending, so no
+## other task runs between the read and the write.
+fn dispatch(log_dir: String, name: String, event: Event) {
+  st <- State[List[Model.Proc]]
+  clock <- Clock
+  now = clock.now()
+  procs = st.get()
+  List.find(procs, |p| p.spec.name == name) match {
+    Some(proc) -> {
+      (next, actions) = Model.step(proc, event, now)
+      st.set(List.map(procs, |p| if p.spec.name == name { next } else { p }))
+      List.each(actions, |a| act(log_dir, next, a, now))
+    }
+    None -> ()
+  }
+}
+
+fn act(log_dir: String, proc: Model.Proc, action: Model.Action, now: Instant) {
+  os <- Processes
+  name = proc.spec.name
+  action match {
+    Spawn -> {
+      header = "=== supervisor: start ##{proc.starts + 1} at #{Instant.to_string(now)}: #{String.join(proc.spec.cmd, " ")}"
+      event = {
+        Spawned(pid: os.spawn(proc.spec.cmd, log_path(log_dir, name), header))
+      } escape {
+        SpawnError(reason:) -> SpawnFailed(reason:)
+      }
+      dispatch(log_dir, name, event)
+    }
+    Signal(pid:, signal:) -> os.signal(pid, signal)
+    Report(record:, failure:, next:) -> report(log_dir, proc, record, failure, Model.phase_name(next))
+  }
+}
+
+fn report(log_dir: String, proc: Model.Proc, record: ExitRecord, failure: Bool, next: String) {
+  console <- Console
+  fs <- FileSystem
+  os <- Processes
+  name = proc.spec.name
+  reason = Model.describe(record.exit)
+  console.print_error_line("[supervisor] #{name}: #{reason} after #{Duration.to_string(record.uptime)}; #{next}")
+  (key, value) = record.exit match {
+    Code(code:) -> ("exit_code", code)
+    Killed(signal:) -> ("signal", signal)
+  }
+  tail = if failure { Text(os.tail(log_path(log_dir, name), TAIL_BYTES)) } else { Null }
+  line = Json.to_string(
+    Dynamic.object([
+      ("node", Text(name)),
+      ("at", Text(Instant.to_string(record.at))),
+      ("reason", Text(reason)),
+      (key, int(value)),
+      ("uptime_ms", int64(Duration.to_milliseconds(record.uptime))),
+      ("failure", Dynamic.Bool(failure)),
+      ("next", Text(next)),
+      ("retries", int(proc.retries)),
+      ("tail", tail),
+    ]),
+  )
+  path = "#{log_dir}/events.jsonl"
+  { fs.append_text(path, "#{line}\n") } escape {
+    FileNotFound(..) -> console.print_error_line("[supervisor] #{path}: no such directory")
+    FileAccessDenied(..) -> console.print_error_line("[supervisor] #{path}: permission denied")
+    IsADirectory(..) -> console.print_error_line("[supervisor] #{path}: is a directory")
+    FileSystemFailure(message:, ..) -> console.print_error_line("[supervisor] #{path}: #{message}")
+  }
+}
+
+fn status_json(log_dir: String) -> String {
+  st <- State[List[Model.Proc]]
+  nodes = List.map(st.get(), |p| {
+    Dynamic.object([
+      ("name", Text(p.spec.name)),
+      ("state", Text(Model.phase_name(p.phase))),
+      ("pid", Model.pid(p) match {
+        Some(pid) -> int(pid)
+        None -> Null
+      }),
+      ("starts", int(p.starts)),
+      ("retries", int(p.retries)),
+      ("log", Text(log_path(log_dir, p.spec.name))),
+      ("last_exit", p.last_exit match {
+        Some(r) -> Dynamic.object([
+          ("reason", Text(Model.describe(r.exit))),
+          ("at", Text(Instant.to_string(r.at))),
+          ("uptime_ms", int64(Duration.to_milliseconds(r.uptime))),
+        ])
+        None -> Null
+      }),
+    ])
+  })
+  Json.to_string(Dynamic.object([("nodes", Items(nodes))]))
+}
+
+fn log_path(log_dir: String, name: String) -> String { "#{log_dir}/#{name}.log" }
+
+fn int(n: Int) -> Dynamic { Dynamic.Number(Number.from_int(n)) }
+
+fn int64(n: Int64) -> Dynamic { Dynamic.Number(Number.from_int64(n)) }

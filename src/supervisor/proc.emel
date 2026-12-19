@@ -1,0 +1,71 @@
+# OS processes for the supervisor: a POSIX helper in C (proc.c). Emela 0.29.1 std cannot start
+# or wait for a process. No ROS here. An effect, because externals are callable only inside the
+# handlers of their own module; every operation returns at once, so a function that uses only it
+# (and State) runs without a task switch.
+
+import Supervisor.Model.{Code, Exit, Killed}
+
+## The process could not be started. `reason` is the OS error text.
+pub error SpawnError(reason: String) derive Show
+
+pub effect Processes {
+  ## Starts `cmd` (argv, execvp) in its own process group with stdout and stderr appended to
+  ## `log_path`, after writing `header` and a newline to that file. The pid, or the reason it could
+  ## not start (fork failed, log not writable). A failed exec is an exit 127, not a SpawnError.
+  fn spawn(cmd: List[String], log_path: String, header: String) -> Int fails SpawnError
+  ## Sends `signal` to the process group of `pid` (the group the child leads).
+  fn signal(pid: Int, signal: Int) -> ()
+  ## `waitpid(pid, WNOHANG)`. None while it runs. After the leader is reaped, the helper sends
+  ## SIGKILL to its group so no child outlives it. A child reaped elsewhere (ECHILD) is `Code(-1)`.
+  fn reap(pid: Int) -> Option[Exit]
+  ## The last `max_bytes` of the file, starting after the first newline in that window, with
+  ## non-ASCII bytes and control characters other than newline and tab replaced by `?`. "" when the
+  ## file cannot be read.
+  fn tail(path: String, max_bytes: Int) -> String
+}
+
+## The host's processes, through proc.c.
+pub handler Posix: Processes {
+  fn spawn(cmd, log_path, header) {
+    pid = sv_spawn(String.join(cmd, "\n"), log_path, header)
+    if pid < 0 {
+      fail SpawnError(reason: sv_strerror(Int64.to_int(0 - pid)))
+    }
+    Int64.to_int(pid)
+  }
+
+  fn signal(pid, signal) {
+    _ = sv_signal(Int64.from_int(pid), signal)
+    ()
+  }
+
+  fn reap(pid) {
+    status = sv_reap(Int64.from_int(pid))
+    if status == -1 {
+      None
+    } else if status == -2 {
+      Some(Code(code: -1))
+    } else if status >= 1000 {
+      Some(Killed(signal: status - 1000))
+    } else {
+      Some(Code(code: status))
+    }
+  }
+
+  fn tail(path, max_bytes) { sv_tail(path, max_bytes) }
+}
+
+@external(c, "./proc.c", "sv_spawn")
+fn sv_spawn(joined: String, log_path: String, header: String) -> Int64
+
+@external(c, "./proc.c", "sv_signal")
+fn sv_signal(pid: Int64, sig: Int) -> Int
+
+@external(c, "./proc.c", "sv_reap")
+fn sv_reap(pid: Int64) -> Int
+
+@external(c, "./proc.c", "sv_tail")
+fn sv_tail(path: String, max_bytes: Int) -> String
+
+@external(c, "./proc.c", "sv_strerror")
+fn sv_strerror(errnum: Int) -> String

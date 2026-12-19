@@ -25,6 +25,7 @@ import Rcl.{
 }
 import Rcl.Qos
 import StdMsgs.{StringMsg}
+import Supervisor
 import Std.Console.{Console}
 import Std.Duration
 import Std.Process.{Args, Process}
@@ -50,8 +51,12 @@ fn main() {
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
+      Some("supervise") -> args.get(1) match {
+        Some(path) -> Supervisor.main(path)
+        None -> console.print_error_line("usage: main supervise <config.json>")
+      }
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]|supervise <config.json>",
       )
     }
   }
