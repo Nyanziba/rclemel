@@ -44,9 +44,10 @@ fn main() {
       Some("add_server_ws") -> add_server_on_wait_set()
       Some("stress_pub") -> Stress.flood(executor_named(args.get(1)))
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
+      Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|*_ws|stress_{pub,sub,call} [ws]",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|*_ws|stress_{pub,sub,drain,call} [ws]",
       )
     }
   }

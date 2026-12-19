@@ -1,8 +1,10 @@
 # stress: load for the wake protocol (stress.sh drives it). `flood` publishes as fast as it can;
 # `churn` runs subscribers that cut every wait short with a 1 ms Task.timeout (a cancel racing the
 # DDS thread's completion) and reopen their subscription every round (the callback is cleared while
-# samples arrive), next to a 10 ms timer; `hammer` calls add_two_ints with 1 ms timeouts. SIGINT
-# may land anywhere: each mode prints its counts and exits 0 when it ends on Shutdown.
+# samples arrive), next to a 10 ms timer; `drain` takes as fast as it can from a 1000-deep queue
+# next to a 10 ms timer (a backlog it cannot clear must not starve the timer); `hammer` calls add_two_ints with 1 ms
+# timeouts. SIGINT may land anywhere: each mode prints its counts and exits 0 when it ends on
+# Shutdown. `late_us` is the mean of a tick's actual minus expected call time.
 
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import Rcl.{
@@ -49,7 +51,7 @@ pub fn churn(executor: Executor, subscribers: Int) {
   with Process, Rcl(executor:), Node(name: "stress_sub") {
     console <- Console
     with tick = Timer(period: Duration.milliseconds(10)) {
-      (counts, ticks) = Task.both(
+      (counts, (ticks, late_us)) = Task.both(
         || Task.all(List.map(List.range(0, subscribers), |_| || subscriber())),
         || ticking(tick),
       )
@@ -58,7 +60,7 @@ pub fn churn(executor: Executor, subscribers: Int) {
         from: (0, 0, 0),
         f: |(r, g, c), (r2, g2, c2)| (r + r2, g + g2, c + c2),
       )
-      console.print_line("churn: rounds #{rounds} taken #{got} cut #{cut} ticks #{ticks}")
+      console.print_line("churn: rounds #{rounds} taken #{got} cut #{cut} ticks #{ticks} late_us #{late_us}")
     }
   }
 }
@@ -93,15 +95,40 @@ fn round(sub: use Subscribe[StringMsg]) {
   }
 }
 
-fn ticking(tick: use Tick) {
+pub fn drain(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "stress_drain") {
+    console <- Console
+    with sub = Subscription[StringMsg](topic: "stress", qos: Qos.keep_last(1000)), tick = Timer(period: Duration.milliseconds(10)) {
+      (taken, (ticks, late_us)) = Task.both(|| draining(sub), || ticking(tick))
+      console.print_line("drain: taken #{taken} ticks #{ticks} late_us #{late_us}")
+    }
+  }
+}
+
+fn draining(sub: use Subscribe[StringMsg]) {
   loop next(n: 0) {
     go_on = {
-      tick.tick()
+      sub.take()
       True
     } escape {
       Shutdown -> False
     }
     if go_on { next(n: n + 1) } else { n }
+  }
+}
+
+## Ticks until shutdown: their count and mean lateness in microseconds.
+fn ticking(tick: use Tick) {
+  loop next(n: 0, late_ns: Int64.from_int(0)) {
+    event = {
+      Some(tick.tick())
+    } escape {
+      Shutdown -> None
+    }
+    event match {
+      Some(e) -> next(n: n + 1, late_ns: late_ns + (e.actual_ns - e.expected_ns))
+      None    -> (n, if n == 0 { 0 } else { Int64.to_int(late_ns / Int64.from_int(n * 1000)) })
+    }
   }
 }
 

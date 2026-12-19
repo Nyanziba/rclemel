@@ -1,6 +1,7 @@
 #!/bin/bash
 # Load on the wake protocol over real Fast DDS (stress modes of src/examples/stress.emel).
 #   ./stress.sh [rounds]      after ./run.sh build; M=path/to/main to run another build (TSan)
+#   ONLY=regex ./stress.sh    only the scenarios whose title matches
 # Each round SIGINTs a process mid-stream at a random time and expects exit 0 within 10 s; a process
 # still alive then is reported as a hang with its threads' kernel wait channels, and killed. The
 # subscriber process also runs a 10 ms timer: fewer than half the ticks its lifetime allows is
@@ -59,6 +60,7 @@ rand_sleep() { sleep "$(awk -v a="$1" -v b="$2" -v r="$RANDOM" 'BEGIN { printf "
 
 scenario() {
   local title=$1 server=$2 load=$3
+  [[ $title =~ ${ONLY:-.} ]] || return 0
   echo "=== $title ($ROUNDS rounds)"
   for i in $(seq "$ROUNDS"); do
     $M $server > srv.log 2>&1 & S=$!
@@ -77,6 +79,7 @@ scenario() {
 # Both processes interrupted at the same instant, mid-stream.
 together() {
   local title=$1 a=$2 b=$3
+  [[ $title =~ ${ONLY:-.} ]] || return 0
   echo "=== $title ($ROUNDS rounds)"
   for i in $(seq "$ROUNDS"); do
     t0=$(now_ms)
@@ -93,6 +96,8 @@ together() {
 
 scenario "Events subscribers: 1 ms cancels, reopen per round, SIGINT mid-stream" "stress_pub" "stress_sub"
 scenario "WaitSet subscribers under an Events flood" "stress_pub" "stress_sub ws"
+scenario "Events subscriber draining a flood beside a 10 ms timer" "stress_pub" "stress_drain"
+scenario "WaitSet subscriber draining a flood beside a 10 ms timer" "stress_pub" "stress_drain ws"
 scenario "Events client: 8 callers, 1 ms cancels, SIGINT mid-call" "add_server" "stress_call"
 scenario "WaitSet client against a WaitSet server" "add_server_ws" "stress_call ws"
 together "SIGINT to publisher and subscribers at once (Events)" "stress_pub" "stress_sub"
