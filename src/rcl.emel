@@ -178,6 +178,11 @@ pub effect Port {
   ## When the message that the last `take` of a subscription returned arrived (rmw's
   ## received_timestamp); None if the middleware did not say.
   fn taken_at(slot: Slot) -> Option[Instant]
+  ## Wakes the task waiting on a subscription, or the next one to wait, as if a message had
+  ## arrived: for messages that reach it without the middleware (`Rcl.Intra`).
+  fn notify(slot: Slot) -> ()
+  ## Makes the subscription drop every message that the publisher sends it through the middleware.
+  fn ignore(subscription: Slot, publisher: Slot) -> () fails Shutdown | RclError
 }
 
 pub effect Wait {
@@ -544,6 +549,10 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
     if ns > 0 { Some(Instant.from_unix_milliseconds(ns / 1000000)) } else { None }
   }
 
+  fn notify(slot) { slot_notify(slot.raw) }
+
+  fn ignore(subscription, publisher) { check(slot_ignore(subscription.raw, publisher.raw)) }
+
   suspend fn wait(slot, key, resume) {
     check(slot_park(slot.raw, key))
     resume(())
@@ -723,6 +732,12 @@ fn slot_matched(slot: Int64) -> Int
 @external(c, "./rcl_shim.c", "rclem_slot_taken_at")
 fn slot_taken_at(slot: Int64) -> Int64
 
+@external(c, "./rcl_shim.c", "rclem_slot_notify")
+fn slot_notify(slot: Int64) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_slot_ignore")
+fn slot_ignore(subscription: Int64, publisher: Int64) -> Int
+
 @external(c, "./rcl_shim.c", "rclem_slot_park")
 suspend fn slot_park(slot: Int64, key: Int64) -> Int
 
@@ -878,6 +893,15 @@ pub handler TestRos: Ros + Port + Wait {
     Sim.taken_at(st.get(), Int64.to_int(slot.raw)) |> Option.map(Instant.from_unix_milliseconds)
   }
 
+  fn notify(slot) {
+    st <- State[World]
+    st.update(|w| Sim.kick(w, Int64.to_int(slot.raw)))
+  }
+
+  fn ignore(subscription, publisher) {
+    store(Sim.ignore(open_world(subscription), Int64.to_int(subscription.raw), Int64.to_int(publisher.raw)))
+  }
+
   # Looks, and sleeps on virtual time until the next due time (or POLL_MS) when nothing is there.
   # Sleeping on Clock keeps the wait interruptible, so a group that ends stops it cleanly. A wait on
   # a closed entity fails with Shutdown, as in C.
@@ -891,7 +915,7 @@ pub handler TestRos: Ros + Port + Wait {
       if Sim.is_shut_down(w) || !Sim.is_open(w, id) {
         fail Shutdown
       } else if Sim.ready(w, id, key, now) {
-        ()
+        st.set(Sim.unkick(w, id))
       } else {
         clock.sleep(Sim.sleep_ms(w, id, now))
         again()

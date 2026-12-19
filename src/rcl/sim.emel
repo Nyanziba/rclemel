@@ -35,6 +35,8 @@ type Entity(
   next_due_ms: Int64,
   active: Bool,
   taken_at_ms: Option[Int64],
+  ignored: List[Int],
+  kicked: Bool,
 )
 
 ## A sample waiting for an entity: a message (with the time it was published), a request (with the
@@ -99,6 +101,8 @@ pub fn add_entity(
     next_due_ms: now + period_ms,
     active: True,
     taken_at_ms: None,
+    ignored: [],
+    kicked: False,
   )
   (World(next_id: id + 1, entities: Map.insert(w.entities, id, e), ..w), id)
 }
@@ -114,6 +118,7 @@ pub fn publish(w: World, id: Int, cdr: Bytes, now: Int64) -> World {
     Some(p) -> {
       readers = Map.filter(w.entities, |_, e| {
         e.kind == SubscriptionKind && e.name == p.name && e.type_name == p.type_name
+          && !List.any(e.ignored, |i| i == id)
       })
       inbox = Map.fold(readers, from: w.inbox, f: |acc, rid, e| {
         push(acc, rid, Sample(seq: 0, header: Bytes.empty(), cdr:, at_ms: now), e.depth)
@@ -237,7 +242,7 @@ pub fn ready(w: World, id: Int, key: Int64, now: Int64) -> Bool {
       e.kind match {
         TimerKind -> e.active && e.next_due_ms <= now
         ClientKind -> List.any(inbox_of(w, id), |s| s.seq == key)
-        _ -> !List.is_empty(inbox_of(w, id))
+        _ -> e.kicked || !List.is_empty(inbox_of(w, id))
       }
     }
   }
@@ -249,6 +254,21 @@ pub fn sleep_ms(w: World, id: Int, now: Int64) -> Int {
     Some(e) where e.kind == TimerKind && e.active -> Int.max(1, Int64.to_int(e.next_due_ms - now))
     _ -> POLL_MS
   }
+}
+
+## Makes subscription `id` drop what publisher `publisher` sends it (rclem_slot_ignore).
+pub fn ignore(w: World, id: Int, publisher: Int) -> World {
+  with_entity(w, id, |e| Entity(ignored: [publisher, ..e.ignored], ..e))
+}
+
+## Wakes a waiter on `id` once, as if something had arrived (rclem_slot_notify).
+pub fn kick(w: World, id: Int) -> World {
+  with_entity(w, id, |e| Entity(kicked: True, ..e))
+}
+
+## Consumes the wake that `kick` left, as a park consumes `pending` in C.
+pub fn unkick(w: World, id: Int) -> World {
+  with_entity(w, id, |e| Entity(kicked: False, ..e))
 }
 
 pub fn shut_down(w: World) -> World {

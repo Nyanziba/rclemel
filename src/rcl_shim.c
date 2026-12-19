@@ -137,6 +137,8 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->burst = 0;
     s->yield = false;
     s->taken_at = 0;
+    s->ignored = NULL;
+    s->n_ignored = 0;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -908,7 +910,12 @@ void rclem_slot_close(int64_t h) {
   /* 3. Finalize. */
   switch (kind) {
     case RCLEM_PUBLISHER: ignore(rcl_publisher_fini(&s->rcl.publisher, node)); break;
-    case RCLEM_SUBSCRIPTION: ignore(rcl_subscription_fini(&s->rcl.subscription, node)); break;
+    case RCLEM_SUBSCRIPTION:
+      ignore(rcl_subscription_fini(&s->rcl.subscription, node));
+      free(s->ignored);
+      s->ignored = NULL;
+      s->n_ignored = 0;
+      break;
     case RCLEM_SERVICE: ignore(rcl_service_fini(&s->rcl.service, node)); break;
     case RCLEM_CLIENT: {
       ignore(rcl_client_fini(&s->rcl.client, node));
@@ -970,6 +977,12 @@ static bool burst_spent(rclem_slot *s) {
   return true;
 }
 
+static bool ignored_publisher(const rclem_slot *s, const rmw_gid_t *gid) {
+  for (size_t i = 0; i < s->n_ignored; i++)
+    if (memcmp(s->ignored[i].data, gid->data, RMW_GID_STORAGE_SIZE) == 0) return true;
+  return false;
+}
+
 em_bytes rclem_slot_take(int64_t h, bool capped) {
   int32_t st;
   rclem_slot *s = live_slot(h, RCLEM_SUBSCRIPTION, &st);
@@ -979,8 +992,13 @@ em_bytes rclem_slot_take(int64_t h, bool capped) {
   rcl_allocator_t alloc = rcl_get_default_allocator(); /* malloc: the runtime frees with free */
   if (rmw_serialized_message_init(&msg, 0, &alloc) != RMW_RET_OK)
     return fail_rcl("rmw_serialized_message_init"), no_bytes(RCLEM_ERROR);
-  rmw_message_info_t info = rmw_get_zero_initialized_message_info();
-  rcl_ret_t r = rcl_take_serialized_message(&s->rcl.subscription, &msg, &info, NULL);
+  rmw_message_info_t info;
+  rcl_ret_t r;
+  do {
+    info = rmw_get_zero_initialized_message_info();
+    msg.buffer_length = 0;
+    r = rcl_take_serialized_message(&s->rcl.subscription, &msg, &info, NULL);
+  } while (r == RCL_RET_OK && msg.buffer_length > 0 && ignored_publisher(s, &info.publisher_gid));
   if (r == RCL_RET_SUBSCRIPTION_TAKE_FAILED || (r == RCL_RET_OK && msg.buffer_length == 0)) {
     ignore(rmw_serialized_message_fini(&msg));
     s->burst = 0;
@@ -1261,6 +1279,30 @@ int32_t rclem_slot_matched(int64_t h) {
 int64_t rclem_slot_taken_at(int64_t h) {
   rclem_slot *s = lookup(h);
   return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_at : 0;
+}
+
+/* Runtime thread: a message reached the subscription without rmw (Rcl.Intra). */
+void rclem_slot_notify(int64_t h) {
+  rclem_slot *s = lookup(h);
+  if (s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION) rclem_notify(&s->wake);
+}
+
+/* Runtime thread: from now on, take drops the samples that `pub_h` sends `sub_h` through rmw. */
+int32_t rclem_slot_ignore(int64_t sub_h, int64_t pub_h) {
+  int32_t st;
+  rclem_slot *sub = live_slot(sub_h, RCLEM_SUBSCRIPTION, &st);
+  if (!sub) return st;
+  rclem_slot *pub = live_slot(pub_h, RCLEM_PUBLISHER, &st);
+  if (!pub) return st;
+  rmw_gid_t gid;
+  if (rmw_get_gid_for_publisher(rcl_publisher_get_rmw_handle(&pub->rcl.publisher), &gid) !=
+      RMW_RET_OK)
+    return fail_rcl("rmw_get_gid_for_publisher");
+  rmw_gid_t *grown = realloc(sub->ignored, (sub->n_ignored + 1) * sizeof *grown);
+  if (!grown) return fail_msg("out of memory");
+  grown[sub->n_ignored++] = gid;
+  sub->ignored = grown;
+  return RCLEM_OK;
 }
 
 /* ---- Parking (runtime thread) ---- */
