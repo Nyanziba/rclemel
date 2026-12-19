@@ -11,6 +11,7 @@ rclemela/
   src/rcl/qos.emel         Rcl.Qos: Qos and the usual profiles
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
   src/rcl/sim.emel         Rcl.Sim: the in-memory graph behind TestRos, as pure functions
+  src/rcl/params.emel      Rcl.Params: parameter values, typed reads, which sections name a node
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
   src/std_msgs.emel, src/example_interfaces.emel   hand-written messages in the generated shape
   src/examples/*.emel      the programs below
@@ -279,6 +280,50 @@ with Process, Rcl(executor: WaitSet), Node(name: "ticker") { ... }  # the Emela-
 Both run node code the same way: the Emela scheduler is the executor; only the source of wake-ups
 differs.
 
+## Parameters
+
+A node reads the parameters given at launch: `--ros-args -p name:=value` and
+`--params-file file.yaml`. They are read-only. `Node` reads them once, when it opens. The default,
+or the expected type, sets the type that a read returns.
+
+```emela
+import Rcl.{Events, Node, Rcl}
+import Std.Console.{Console}
+import Std.Process.{Process}
+
+pub fn main() {
+  with Process, Rcl(executor: Events), Node(name: "driver") {
+    console <- Console
+    speed = Rcl.param("speed", default: 0.3)          # Float
+    waypoints = Rcl.param("waypoints", default: [0])  # List[Int]
+    robot: String = Rcl.required_param("robot")       # fails with MissingParam if not given
+    console.print_line("#{robot}: #{speed} #{waypoints}")
+  }
+}
+```
+
+In the Ros layer, the same reads are `Ros.param` and `Ros.required_param`. See
+`src/examples/param_echo.emel`:
+
+```sh
+./run.sh run -- param_echo --ros-args -p robot:=r1 -p speed:=0.5 -p waypoints:="[1, 2, 3]"
+./run.sh run -- param_echo --ros-args --params-file params.yaml
+```
+
+- A parameter can be read as Bool, Int, Float, String, or a List of any of them.
+- Types are strict, as in rclcpp. `-p speed:=1` is an integer, so a Float read fails with
+  `ParamTypeMismatch(name:, expected: "double", actual: IntegerParam(1))`. Write `1.0`.
+- A node gets the values of each YAML section that names it: `/**`, a `*` segment, or its fully
+  qualified name after `__ns` and `__node` remapping. A later section overrides an earlier one. A
+  `-p` value goes into the `/**` section, so a section for the node's own name in a params file
+  overrides it, as in rclcpp.
+- Tests give values with `Rcl.simulate_with(sections, body)`, where each section is
+  `Section(node: "/**", values: [("speed", DoubleParam(0.5))])`. They can also use
+  `Ros.simulate_with(name, [("speed", DoubleParam(0.5))], body)`. A simulated node is named
+  `/name`.
+- Not in this stage: setting values, change events, the parameter services that `ros2 param` uses,
+  and `use_sim_time`. These need the generated rcl_interfaces types (#5).
+
 ## Testing node logic without ROS
 
 `Rcl.simulate(body)` opens `TestRos` (an in-memory graph), `TestClock` (virtual time from 0) and the
@@ -378,7 +423,7 @@ DDS; timers are due on virtual time and skip missed periods; delivery takes at m
 
 ```sh
 ./run.sh build                    # native build with rcl (paths as ~/rclemela/run.sh)
-./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion
+./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion | param_echo
 emela test                        # native, needs neither ROS headers nor libraries
 emela test --target js            # same tests on Node.js
 ```
