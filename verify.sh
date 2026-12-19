@@ -21,7 +21,7 @@ if [ -x target/emela/native/main ]; then
   M=target/emela/native/main
   T="timeout --preserve-status -s INT"
   echo "names: rcl and Rcl.Names on the cases of Examples.NameCases"
-  $M names_check 2>/dev/null | tail -1; echo "exit ${PIPESTATUS[0]}"
+  $M names_check 2>/dev/null; names=$?; echo "exit $names"
   for pair in "listener ticker" "listener_ws ticker_ws" "listener_ws ticker" "listener ticker_ws"; do
     set -- $pair
     $T 5 $M $1 > l.log 2>&1 & L=$!
@@ -42,3 +42,4 @@ if [ -x target/emela/native/main ]; then
   echo "SIGINT while a client waits for a server that never comes (wait_for_service resolves with Shutdown):"
   $T 0.5 $M add_client_forever; echo "exit $?"
 fi
+[ "${names:-0}" -eq 0 ] || exit 1

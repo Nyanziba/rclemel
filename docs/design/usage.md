@@ -306,9 +306,10 @@ Launch arguments rename, move and remap the node, as in rclcpp:
   gives it the program's arguments, so tests see the same names. `Sim.messages(world, topic)` takes the
   fully qualified name.
 - `./run.sh run -- names_check` resolves the cases in `src/examples/name_cases.emel` with rcl and with
-  `Rcl.Names`, and fails if either differs from the expected result.
-- TestRos reads only `-r` and `--remap` inside `--ros-args`. rcl also reads the deprecated bare
-  `from:=to` outside `--ros-args`; TestRos does not.
+  `Rcl.Names`, and fails if either differs from the expected result. `verify.sh` runs it.
+- A `rostopic://` or `rosservice://` rule (`-r rostopic://chatter:=talk`) applies only to topics or
+  only to services. rcl still reads the deprecated bare `from:=to` outside `--ros-args`, and so does
+  TestRos.
 
 ## Testing node logic without ROS
 

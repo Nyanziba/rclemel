@@ -51,13 +51,9 @@ pub error NamesDisagree(cases: Int) derive Show
 pub fn main() -> () fails NamesDisagree uses { Async, Console, ProcessHost } {
   console <- Console
   name_misses = List.filter_map(NameCases.names(), |c| {
-    (topic, service) = by_rcl(c)
+    rcl = by_rcl(c)
     names = NameCases.by_names(c)
-    if topic == c.expected && service == c.expected && names == c.expected {
-      None
-    } else {
-      Some("#{c}: rcl topic #{topic}, rcl service #{service}, Names #{names}")
-    }
+    if rcl == (c.topic, c.service) && names == rcl { None } else { Some("#{c}: rcl #{rcl}, Names #{names}") }
   })
   node_misses = List.filter_map(NameCases.nodes(), |c| {
     rcl = node_by_rcl(c)

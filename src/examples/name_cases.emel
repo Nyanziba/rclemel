@@ -3,11 +3,19 @@
 # them on ROS.
 
 import Rcl.Names
-import Rcl.Names.{InvalidName}
+import Rcl.Names.{InvalidName, NameKind, ServiceName, TopicName}
 
-## The topic `input` of a node opened as `node` in `namespace`, with the program's arguments `args`,
-## resolves to `expected`; None means that rcl refuses it.
-pub type NameCase(args: List[String], node: String, namespace: String, input: String, expected: Option[String])
+## The name `input` of a node opened as `node` in `namespace`, with the program's arguments `args`,
+## resolves to `topic` as a topic name and to `service` as a service name; None means that rcl
+## refuses it.
+pub type NameCase(
+  args: List[String],
+  node: String,
+  namespace: String,
+  input: String,
+  topic: Option[String],
+  service: Option[String],
+)
   derive Eq, Show
 
 ## A node opened as `node` in `namespace` with the program's arguments `args` gets the name and
@@ -16,15 +24,26 @@ pub type NodeCase(args: List[String], node: String, namespace: String, expected:
   derive Eq, Show
 
 fn at(namespace: String, input: String, expected: String) -> NameCase {
-  NameCase(args: [], node: "talker", namespace:, input:, expected: Some(expected))
+  NameCase(args: [], node: "talker", namespace:, input:, topic: Some(expected), service: Some(expected))
 }
 
-fn refused(input: String) -> NameCase {
-  NameCase(args: [], node: "talker", namespace: "/robot", input:, expected: None)
+fn refused_at(namespace: String, input: String) -> NameCase {
+  NameCase(args: [], node: "talker", namespace:, input:, topic: None, service: None)
 }
+
+fn refused(input: String) -> NameCase { refused_at("/robot", input) }
 
 fn remapped(rules: List[String], node: String, namespace: String, input: String, expected: String) -> NameCase {
-  NameCase(args: ["--ros-args", ..rules], node:, namespace:, input:, expected: Some(expected))
+  NameCase(args: ["--ros-args", ..rules], node:, namespace:, input:, topic: Some(expected), service: Some(expected))
+}
+
+fn scoped(rule: String, topic: String, service: String) -> NameCase {
+  NameCase(args: ["--ros-args", "-r", rule], node: "talker", namespace: "/", input: "chatter", topic: Some(topic), service: Some(service))
+}
+
+## A name of `n` letters.
+fn long(n: Int) -> String {
+  String.concat(List.map(List.range(0, n), |_| "t"))
 }
 
 pub fn names() -> List[NameCase] {
@@ -45,6 +64,11 @@ pub fn names() -> List[NameCase] {
     at("/robot", "{ns}/x", "/robot/x"),
     at("/robot", "{namespace}/x", "/robot/x"),
     at("/a/b", "c/d", "/a/b/c/d"),
+    at("/", "a{node}", "/atalker"),
+    at("/", long(246), "/#{long(246)}"),
+    refused_at("/", long(247)),
+    refused_at("/", "{ns}/x"),
+    refused_at("/", "{ns}"),
     refused(""),
     refused("foo//bar"),
     refused("foo/"),
@@ -68,7 +92,14 @@ pub fn names() -> List[NameCase] {
     remapped(["-r", "chatter:=a", "-r", "chatter:=b"], "talker", "/", "chatter", "/a"),
     remapped(["-r", "~/state:=s"], "talker", "/robot", "~/state", "/robot/s"),
     remapped(["-r", "chatter:=~/c"], "talker", "/robot", "chatter", "/robot/talker/c"),
-    NameCase(args: ["--ros-args", "-r", "chatter:={node}/c"], node: "talker", namespace: "/", input: "chatter", expected: None),
+    NameCase(args: ["--ros-args", "-r", "chatter:={node}/c"], node: "talker", namespace: "/", input: "chatter", topic: None, service: None),
+    remapped(["-r", "a:=b", "-r", "b:=c"], "talker", "/", "a", "/b"),
+    remapped(["-r", "chatter:=a", "-r", "talker:chatter:=b"], "talker", "/", "chatter", "/a"),
+    scoped("rostopic://chatter:=talk", "/talk", "/chatter"),
+    scoped("rosservice://chatter:=talk", "/chatter", "/talk"),
+    scoped("talker:rostopic://chatter:=talk", "/talk", "/chatter"),
+    scoped("listener:rosservice://chatter:=talk", "/chatter", "/chatter"),
+    NameCase(args: ["chatter:=talk"], node: "talker", namespace: "/", input: "chatter", topic: Some("/talk"), service: Some("/talk")),
     remapped(["-r", "__ns:=/x"], "talker", "/robot", "chatter", "/x/chatter"),
     remapped(["-r", "__ns:=/x"], "talker", "/robot", "~/state", "/x/talker/state"),
     remapped(["-r", "__node:=t2"], "talker", "/", "~/state", "/t2/state"),
@@ -107,14 +138,25 @@ pub fn nodes() -> List[NodeCase] {
     opened(["-r", "__node:=t2", "-r", "talker:__ns:=/x"], "talker", "/", Some(("t2", "/"))),
     opened(["-r", "__ns:=x"], "talker", "/", None),
     opened(["-r", "chatter"], "talker", "/", None),
+    opened(["-r"], "talker", "/", None),
+    opened(["-r", "__ns:=/x/"], "talker", "/", None),
+    opened([], long(255), "/", Some((long(255), "/"))),
+    opened([], long(256), "/", None),
+    opened([], "talker", "/#{long(244)}", Some(("talker", "/#{long(244)}"))),
+    opened([], "talker", "/#{long(245)}", None),
   ]
 }
 
-## What `Rcl.Names` resolves the case's input to; None where it refuses.
-pub fn by_names(c: NameCase) -> Option[String] {
+## What `Rcl.Names` resolves the case's input to, as a topic and as a service; None where it
+## refuses.
+pub fn by_names(c: NameCase) -> (Option[String], Option[String]) {
+  (resolved(c, TopicName), resolved(c, ServiceName))
+}
+
+fn resolved(c: NameCase, kind: NameKind) -> Option[String] {
   {
     rules = Names.rules(c.args)
-    Some(Names.resolve(rules, c.input, Names.node_name(rules, c.node, c.namespace)))
+    Some(Names.resolve(rules, c.input, kind, Names.node_name(rules, c.node, c.namespace)))
   } escape {
     InvalidName(..) -> None
   }

@@ -13,7 +13,7 @@ import Std.Map.{Map}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message}
 import Rcl.Names
-import Rcl.Names.{InvalidName, NodeName, Rule}
+import Rcl.Names.{InvalidName, NameKind, NodeName, Rule}
 
 ## Virtual milliseconds a waiter sleeps before it looks at the World again, when nothing it waits
 ## for has a due time. Delivery inside a test therefore takes at most this long in virtual time.
@@ -89,8 +89,8 @@ pub fn node_name(w: World, id: Int) -> NodeName {
 }
 
 ## The fully qualified name that the topic or service `name` of node `id` resolves to.
-pub fn resolve(w: World, id: Int, name: String) -> String fails InvalidName {
-  Names.resolve(w.rules, name, node_name(w, id))
+pub fn resolve(w: World, id: Int, name: String, kind: NameKind) -> String fails InvalidName {
+  Names.resolve(w.rules, name, kind, node_name(w, id))
 }
 
 ## Removes the node and the entities still open in it, as C does.
@@ -283,6 +283,7 @@ pub fn is_shut_down(w: World) -> Bool {
 
 ## The CDR of every publication on `topic` (fully qualified, such as `/chatter`), oldest first.
 pub fn sent_on(w: World, topic: String) -> List[Bytes] {
+  if !String.starts_with(topic, "/") { panic("Sim.sent_on takes a fully qualified topic, not `#{topic}`") }
   w.sent |> List.filter(|s| s.topic == topic) |> List.map(|s| s.cdr) |> List.reverse
 }
 
