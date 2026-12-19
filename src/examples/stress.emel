@@ -5,7 +5,8 @@
 # 0.15 ms of arithmetic on each message, next to a 10 ms timer (a backlog it cannot clear must not
 # starve the timer); `hammer` calls add_two_ints with 1 ms timeouts. SIGINT may land anywhere: each
 # mode prints its counts and exits 0 when it ends on Shutdown. `late_us` is the mean of a tick's
-# actual minus expected call time.
+# actual minus expected call time. `lost_wakeup` calls `slow_adds` twice at once and interrupts the
+# call that the response wakes before it runs; the other call must still be answered.
 
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import Rcl.{
@@ -15,6 +16,7 @@ import Rcl.{
   Node,
   Publisher,
   Rcl,
+  Service,
   Shutdown,
   Subscribe,
   Subscription,
@@ -23,13 +25,17 @@ import Rcl.{
 }
 import Rcl.Qos
 import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
 import Std.Console.{Console}
 import Std.Duration
+import Std.Instant.{Instant}
 import Std.Process.{Process}
 import Std.Task.{Task}
 
 const WAITS_PER_ROUND: Int = 200
 const WORK: Int = 20000
+
+pub error SiblingFailed derive Show
 
 pub fn flood(executor: Executor) {
   with Process, Rcl(executor:), Node(name: "stress_pub") {
@@ -173,5 +179,82 @@ fn calling(add: use Call[AddTwoIntsRequest, AddTwoIntsResponse]) {
       Some(None)    -> next(answered:, cut: cut + 1)
       None          -> (answered, cut)
     }
+  }
+}
+
+## Answers a == 1 after 200 ms; never answers anything else.
+pub fn slow_adds(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "stress_slow_adds") {
+    clock <- Clock
+    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_slow_add", qos: Qos.services()) {
+      loop next() {
+        go_on = {
+          incoming = add.receive()
+          if incoming.request.a == Int64.from_int(1) {
+            clock.sleep(200)
+            add.respond(incoming, AddTwoIntsResponse(sum: incoming.request.a))
+          } else {
+            ()
+          }
+          True
+        } escape {
+          Shutdown -> False
+        }
+        if go_on { next() } else { () }
+      }
+    }
+  }
+}
+
+## Call A (a == 1) at 0 ms and call B (a == 2, never answered) at 50 ms on one client. A's response
+## at about 200 ms wakes B, the newer call. B's sibling spins the runtime thread from 150 ms to 700 ms
+## and then fails, which interrupts B while its wake-up is still queued. A must still be answered,
+## when the spin ends.
+pub fn lost_wakeup(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "stress_lost_wakeup") {
+    console <- Console
+    clock <- Clock
+    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_slow_add", qos: Qos.services()) {
+      add.wait_for_service()
+      clock.sleep(500)
+      t0 = now_ms()
+      (a, b) = Task.both(
+        || Task.timeout(3000, || add.call(AddTwoIntsRequest(a: 1, b: 0)).sum),
+        || {
+          clock.sleep(50)
+          {
+            Task.both(
+              || add.call(AddTwoIntsRequest(a: 2, b: 0)).sum,
+              || {
+                clock.sleep(100)
+                n = spin_until(t0 + Int64.from_int(700))
+                if n >= 0 { fail SiblingFailed } else { Int64.from_int(n) }
+              },
+            )
+            "B was not interrupted"
+          } escape {
+            SiblingFailed -> "B interrupted"
+          }
+        },
+      )
+      dt = now_ms() - t0
+      a match {
+        Some(_) -> console.print_line("lost_wakeup: A answered at #{dt} ms; #{b}")
+        None -> console.print_line("lost_wakeup: A TIMED OUT at #{dt} ms; #{b}")
+      }
+    }
+  }
+}
+
+fn now_ms() {
+  clock <- Clock
+  Instant.to_unix_milliseconds(clock.now())
+}
+
+## Busy until `deadline` (unix ms) without yielding: the number of iterations.
+fn spin_until(deadline: Int64) {
+  clock <- Clock
+  loop next(i: 0) {
+    if Instant.to_unix_milliseconds(clock.now()) >= deadline { i } else { next(i: i + 1) }
   }
 }
