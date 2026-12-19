@@ -60,7 +60,7 @@ import Rcl.QosEvent.{
   RequestedEvent,
   RequestedIncompatibleKind,
 }
-import Rcl.Sim.{ClientKind, POLL_MS, PublisherKind, ServiceKind, SubscriptionKind, TimerKind, World}
+import Rcl.Sim.{ClientKind, POLL_MS, PublisherKind, Refused, ServiceKind, SubscriptionKind, TimerKind, World}
 
 # ---- Errors ----
 
@@ -191,6 +191,12 @@ pub enum Spec {
   ## NodeId given to `open` is not used) and closes with it. One per entity and kind: a second, or a
   ## publisher's kind on a subscription, is an RclError.
   EventSpec(of: Slot, kind: EventKind)
+}
+
+## Causes of QoS events that an in-memory graph cannot have. Only `TestRos` provides it.
+pub effect Faults {
+  ## Every subscription on `topic` reports `count` more lost messages.
+  fn lose_messages(topic: String, count: Int) -> ()
 }
 
 ## The key of a wait that is not a client call.
@@ -973,7 +979,7 @@ fn last_error() -> String
 ## Runs `body` against a fresh in-memory graph (`TestRos`) on virtual time that starts at 0
 ## (`TestClock`), and returns its value with the final world (`Rcl.Sim.sent_on` reads what was
 ## published). Node code inside is the same code that runs under `Rcl`.
-pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Wait, Clock, R }) -> (A, World)
+pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Wait, Faults, Clock, R }) -> (A, World)
   fails E
   uses { Async, R } {
   start = Instant.from_unix_milliseconds(0)
@@ -984,8 +990,9 @@ pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Wait, Clock, 
 ## An in-memory ROS graph on virtual time, for `emela test` without ROS (on every target). Topics,
 ## services and timers behave as in `Rcl` (see `Rcl.Sim`), but nothing leaves the process and time is
 ## `Clock`'s. Open it through `simulate`, which provides `TestClock` and the `World` state; the world
-## that comes back records every publication.
-pub handler TestRos: Ros + Port + Wait {
+## that comes back records every publication. QoS events follow from the QoS values on virtual time
+## (see `Rcl.Sim`), except lost messages, which a test causes with `Faults`.
+pub handler TestRos: Ros + Port + Wait + Faults {
   fn shutdown() {
     st <- State[World]
     st.update(Sim.shut_down)
@@ -1027,15 +1034,20 @@ pub handler TestRos: Ros + Port + Wait {
     now = Instant.to_unix_milliseconds(clock.now())
     w = live()
     refuse_qos(spec)
-    (kind, name, type_name, depth, period) = spec match {
-      PublisherSpec(topic:, type_name:, qos:) -> (PublisherKind, topic, type_name, Qos.depth(qos), 0)
-      SubscriptionSpec(topic:, type_name:, qos:) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
-      ServiceSpec(name:, type_name:, qos:) -> (ServiceKind, name, type_name, Qos.depth(qos), 0)
-      ClientSpec(name:, type_name:, qos:) -> (ClientKind, name, type_name, Qos.depth(qos), 0)
-      TimerSpec(period_ms:) -> (TimerKind, "", "", 0, period_ms)
-      EventSpec(..) -> fail RclError(message: "QoS events are not simulated yet")
+    (w2, id) = spec match {
+      PublisherSpec(topic:, type_name:, qos:) -> Sim.add_entity(w, Int64.to_int(node.raw), PublisherKind, topic, type_name, qos, 0, now)
+      SubscriptionSpec(topic:, type_name:, qos:) -> {
+        Sim.add_entity(w, Int64.to_int(node.raw), SubscriptionKind, topic, type_name, qos, 0, now)
+      }
+      ServiceSpec(name:, type_name:, qos:) -> Sim.add_entity(w, Int64.to_int(node.raw), ServiceKind, name, type_name, qos, 0, now)
+      ClientSpec(name:, type_name:, qos:) -> Sim.add_entity(w, Int64.to_int(node.raw), ClientKind, name, type_name, qos, 0, now)
+      TimerSpec(period_ms:) -> Sim.add_entity(w, Int64.to_int(node.raw), TimerKind, "", "", Qos.keep_last(1), period_ms, now)
+      EventSpec(of:, kind:) -> {
+        Sim.add_event(w, Int64.to_int(of.raw), kind, now) escape {
+          Refused(message:) -> fail RclError(message:)
+        }
+      }
     }
-    (w2, id) = Sim.add_entity(w, Int64.to_int(node.raw), kind, name, type_name, depth, period, now)
     store(w2)
     Slot(raw: Int64.from_int(id))
   }
@@ -1052,7 +1064,9 @@ pub handler TestRos: Ros + Port + Wait {
   }
 
   fn take(slot, _capped) {
-    (w, got) = Sim.take(open_world(slot), Int64.to_int(slot.raw))
+    clock <- Clock
+    now = Instant.to_unix_milliseconds(clock.now())
+    (w, got) = Sim.take(open_world(slot), Int64.to_int(slot.raw), now)
     store(w)
     got
   }
@@ -1111,9 +1125,24 @@ pub handler TestRos: Ros + Port + Wait {
     Sim.taken_at(st.get(), Int64.to_int(slot.raw)) |> Option.map(Instant.from_unix_milliseconds)
   }
 
-  fn take_event(_slot) { None }
+  fn take_event(slot) {
+    clock <- Clock
+    now = Instant.to_unix_milliseconds(clock.now())
+    (w, got) = Sim.take_event(open_world(slot), Int64.to_int(slot.raw), now)
+    store(w)
+    got
+  }
 
-  fn assert_liveliness(_slot) { () }
+  fn assert_liveliness(slot) {
+    clock <- Clock
+    now = Instant.to_unix_milliseconds(clock.now())
+    store(Sim.assert_liveliness(open_world(slot), Int64.to_int(slot.raw), now))
+  }
+
+  fn lose_messages(topic, count) {
+    st <- State[World]
+    st.update(|w| Sim.lose(w, topic, count))
+  }
 
   # Looks, and sleeps on virtual time until the next due time (or POLL_MS) when nothing is there.
   # Sleeping on Clock keeps the wait interruptible, so a group that ends stops it cleanly. A wait on
