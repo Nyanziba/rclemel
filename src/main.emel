@@ -8,6 +8,7 @@ import Examples.Stress
 import Examples.Talker
 import Examples.Ticker
 import Examples.Turtle
+import Examples.TurtleRos
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import Rcl.{
   Client,
@@ -41,6 +42,7 @@ fn main() {
       Some("add_client_forever") -> client_waiting_forever()
       Some("fusion") -> Fusion.main()
       Some("turtle") -> Turtle.main()
+      Some("turtle_ros") -> TurtleRos.main()
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
@@ -49,7 +51,7 @@ fn main() {
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|*_ws|stress_{pub,sub,drain,call} [ws]",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]",
       )
     }
   }

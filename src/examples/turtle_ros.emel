@@ -1,0 +1,29 @@
+# turtle_ros: the turtle example on the Ros layer. The topics are values; the node publishes a
+# command from the newest pose every 100 ms and says when turtlesim goes away and comes back.
+# `steer` is the one from `Examples.Turtle`, so both versions drive the same way.
+
+import Examples.Turtle
+import GeometryMsgs.{Twist}
+import Ros
+import Ros.{Topic}
+import TurtlesimMsgs.{Pose}
+import Std.Console.{Console}
+import Std.Duration
+import Std.Process.{Process}
+
+pub const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")
+
+pub const CMD: Topic[Twist] = Ros.topic("/turtle1/cmd_vel")
+
+## The node: registers its callbacks and returns; `Ros.run` keeps them going until shutdown.
+pub fn node() {
+  console <- Console
+  POSE.on_found(|| console.print_line("turtlesim is there"))
+  POSE.on_lost(|| console.print_line("turtlesim is gone"))
+  Ros.every(Duration.milliseconds(100), || CMD.publish(Turtle.steer(POSE.latest())))
+  ()
+}
+
+pub fn main() {
+  with Process { Ros.run("emela_turtle", node) }
+}
