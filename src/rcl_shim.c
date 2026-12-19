@@ -3,6 +3,7 @@
  * Data structures and the protocol are documented in rcl_shim.h; this file follows it. */
 #include "rcl_shim.h"
 
+#include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <sched.h>
@@ -137,6 +138,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->burst = 0;
     s->yield = false;
     s->taken_at = 0;
+    s->taken_source_at = 0;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -680,10 +682,28 @@ void rclem_node_close(int64_t h) {
 
 /* ---- Type support by name: "pkg/msg/Name", "pkg/srv/Name" (as `ros2 topic` finds it) ---- */
 
+/* pkg/kind/Name with letters, digits and underscores only: the name picks a library to dlopen. */
+static bool is_type_name(const char *s) {
+  if (strlen(s) > 500) return false; /* the parts must fit sscanf's buffers below */
+  int slashes = 0, run = 0;
+  for (; *s; s++) {
+    if (*s == '/') {
+      if (run == 0 || ++slashes > 2) return false;
+      run = 0;
+    } else if (isalnum((unsigned char)*s) || *s == '_') {
+      run++;
+    } else {
+      return false;
+    }
+  }
+  return slashes == 2 && run > 0;
+}
+
 static void *typesupport_symbol(const char *library_suffix, const char *type_name,
                                 const char *symbol_kind, const char *name_suffix) {
   char pkg[256], kind[32], name[256];
-  if (sscanf(type_name, "%255[^/]/%31[^/]/%255s", pkg, kind, name) != 3) {
+  if (!is_type_name(type_name) ||
+      sscanf(type_name, "%255[^/]/%31[^/]/%255s", pkg, kind, name) != 3) {
     fail_msg("bad interface type name `%s` (want pkg/msg/Name or pkg/srv/Name)", type_name);
     return NULL;
   }
@@ -705,6 +725,13 @@ static const rosidl_message_type_support_t *message_types(const char *type_name,
   typedef const rosidl_message_type_support_t *(*get_fn)(void);
   get_fn f = (get_fn)typesupport_symbol("rosidl_typesupport_c", type_name, "message", sfx);
   return f ? f() : NULL;
+}
+
+int32_t rclem_message_type_check(const char *type_name) {
+  set_status(RCLEM_OK);
+  if (message_types(type_name, "")) return RCLEM_OK;
+  if (tl_status != RCLEM_ERROR) fail_msg("no message type support for `%s`", type_name);
+  return RCLEM_ERROR;
 }
 
 static bool service_types(const char *type_name, rclem_srv_types *out) {
@@ -993,6 +1020,7 @@ em_bytes rclem_slot_take(int64_t h, bool capped) {
   }
   if (capped) s->burst++;
   s->taken_at = info.received_timestamp;
+  s->taken_source_at = info.source_timestamp;
   return (em_bytes){msg.buffer, msg.buffer_length}; /* ownership passes to the runtime */
 }
 
@@ -1261,6 +1289,13 @@ int32_t rclem_slot_matched(int64_t h) {
 int64_t rclem_slot_taken_at(int64_t h) {
   rclem_slot *s = lookup(h);
   return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_at : 0;
+}
+
+/* When the message that the last take returned was published (rmw's source_timestamp, ns since
+ * the Unix epoch); 0 if unknown. */
+int64_t rclem_slot_taken_source_at(int64_t h) {
+  rclem_slot *s = lookup(h);
+  return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_source_at : 0;
 }
 
 /* ---- Parking (runtime thread) ---- */

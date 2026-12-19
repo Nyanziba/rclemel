@@ -4,6 +4,7 @@
 import Examples.AddTwoInts
 import Examples.Fusion
 import Examples.Listener
+import Examples.RawRelay
 import Examples.Stress
 import Examples.Talker
 import Examples.Ticker
@@ -46,14 +47,25 @@ fn main() {
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
+      Some("raw_relay") -> relay_from_args(args.list(), RawRelay.main)
+      Some("raw_relay_ros") -> relay_from_args(args.list(), RawRelay.main_ros)
       Some("stress_pub") -> Stress.flood(executor_named(args.get(1)))
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]|raw_relay[_ros] TYPE FROM TO",
       )
     }
+  }
+}
+
+## `raw_relay TYPE FROM TO`: runs `relay` with the three names.
+fn relay_from_args(args: List[String], relay: fn(String, String, String) -> ()) -> () uses { Console } {
+  console <- Console
+  args match {
+    [_, type_name, from, to] -> relay(type_name, from, to)
+    _ -> console.print_error_line("usage: main raw_relay|raw_relay_ros TYPE FROM TO")
   }
 }
 

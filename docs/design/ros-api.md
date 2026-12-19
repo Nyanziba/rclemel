@@ -113,6 +113,14 @@ pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback
 pub fn close[M: Message](topic: Topic[M]) -> ()
 pub fn every(period: Duration, f: fn() -> ()) -> Callback fails Shutdown | RclError
 pub fn cancel(callback: Callback) -> ()
+
+## A topic whose type is named at run time, used as CDR (usage.md, Raw CDR).
+pub type RawTopic(name: String, type_name: String, qos: Qos) derive Eq, Show
+pub fn raw_topic(name: String, type_name: String) -> RawTopic        # Qos.keep_last(10)
+pub fn publish_raw(topic: RawTopic, cdr: Bytes) -> () fails Shutdown | RclError | UnknownType
+pub fn latest_raw(topic: RawTopic) -> RawMessage fails Shutdown | RclError | UnknownType
+pub fn on_raw(topic: RawTopic, f: fn(RawMessage) -> ()) -> Callback fails Shutdown | RclError | UnknownType
+pub fn close_raw(topic: RawTopic) -> ()
 ```
 
 `Body...` is what `Ros.run` provides to its body, written out so that its `with` can remove it:
@@ -126,7 +134,7 @@ The node's entities are one value in `State[Graph]`:
 type Graph(next_id: Int, topics: Map[String, Opened], callbacks: Map[Int, Registered])
 type Opened(reader: Option[Reader], writer: Option[Slot])     # per topic key
 type Reader(slot: Slot, newest: Option[Received])           # newest message ever taken
-type Received(cdr: Bytes, at: Instant)                     # at: when it arrived
+type Received(message: RawMessage, at: Instant)            # the CDR and its times; at: when it arrived
 enum Registered {
   Messages(key: String, slot: Slot)   # on: its own subscription
   Ticks(slot: Slot)                   # every: its timer
@@ -135,7 +143,7 @@ enum Registered {
 ```
 
 The topic key is the name, the message type and the QoS. Two `Topic` values that are equal share
-one reader and one writer. The same name with another QoS is another reader and writer.
+one reader and one writer, and so does a `RawTopic` with the same name, type name and QoS. The same name with another QoS is another reader and writer.
 
 ## How it maps onto Rcl
 
