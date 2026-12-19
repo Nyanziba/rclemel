@@ -15,7 +15,7 @@ import Std.Duration
 import Std.FileSystem.{FileSystem}
 
 ## Reads the config at `path`, then runs `node` (listener, ticker or echo) under it. A config that
-## names an unknown executor or layer fails here, before the context opens.
+## names an unknown executor, layer or key fails here, before the context opens.
 pub fn main(path: String, node: String) {
   fs <- FileSystem
   console <- Console

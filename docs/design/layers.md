@@ -53,7 +53,7 @@ also sees CDR bytes, which a recorder can write as they are.
 
 `layers` lists layers from the outside in. A call from the node reaches the innermost layer first
 and the base last, and its result comes back through the outermost layer first. `trace` writes a
-line after the operation returns, so a line means the operation succeeded, and of two traces the
+line after the operation returns, so a line means the operation returned without failing at the layers outside the trace, and of two traces the
 outer one writes first. `test/layers_test.emel` checks this with two traces from a config.
 
 Against a layer that drops publishes:
@@ -85,8 +85,7 @@ effects as a type parameter (E4009). So every layer forwards each `Port` operati
   from inside `publish`. It buffers in `State` and writes when the run ends, or it suspends on the
   `Wait` side.
 - A delay belongs on `Wait`, the one suspension point. A timing layer handles `Port + Wait`.
-  `stack` takes and provides both, and a `Port + Wait` handler in its match type-checks (checked
-  by making `Tracer` one, then reverting).
+  `stack` takes and provides both.
 - A delay layer must never reorder messages (decided 2026-12-20). A delay holds back the messages
   of a topic as a queue, so a later message waits at least as long as an earlier one.
 - In a layer handler with a type parameter, do not use a value of that type inside `loop`

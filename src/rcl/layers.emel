@@ -56,7 +56,7 @@ pub enum Base {
 ## A layer between the node and the base. Config: an object with one key, the layer's name, whose
 ## value holds the layer's fields.
 pub enum Layer {
-  ## Writes each operation that reaches it to stderr as `[tag] ...`, then forwards it. Config:
+  ## Forwards each operation, then writes it to stderr as `[tag] ...` once it returns. Config:
   ## `{"trace": {}}` or `{"trace": {"tag": "wire"}}`; the tag defaults to `trace`.
   Trace(tag: String)
 } derive Eq, Show

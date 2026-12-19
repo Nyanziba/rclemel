@@ -24,11 +24,12 @@ expect "exit" "$?" 0
 expect "heard" "$(grep -c '^heard echo' "$tmp/out")" 3
 expect "publish lines, outer then inner" "$(grep '\] publish ' "$tmp/err" | cut -d']' -f1 | tr -d '[' | tr '\n' ' ')" "outer inner outer inner outer inner "
 
-for bad in unknown_layer unknown_executor unknown_field; do
+for pair in unknown_layer:UnknownLayer unknown_executor:UnknownExecutor unknown_field:UnknownField; do
+  bad=${pair%%:*} want=${pair##*:}
   echo "=== $bad: fails before the context opens"
   $M layered "$tmp/$bad.json" listener 2> "$tmp/err"
   expect "exit" "$?" 1
-  head -1 "$tmp/err"
+  expect "error" "$(grep -oE 'Unknown(Layer|Executor|Field)' "$tmp/err" | head -1)" "$want"
 done
 
 echo "=== events: traced listener <- plain ticker"
