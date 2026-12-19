@@ -11,6 +11,7 @@ rclemela/
   src/rcl/qos.emel         Rcl.Qos: Qos and the usual profiles
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
   src/rcl/sim.emel         Rcl.Sim: the in-memory graph behind TestRos, as pure functions
+  src/rcl/log.emel         Rcl.Log: severities and logger levels, as rcutils has them
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
   src/std_msgs.emel, src/example_interfaces.emel   hand-written messages in the generated shape
   src/examples/*.emel      the programs below
@@ -279,6 +280,31 @@ with Process, Rcl(executor: WaitSet), Node(name: "ticker") { ... }  # the Emela-
 Both run node code the same way: the Emela scheduler is the executor; only the source of wake-ups
 differs.
 
+## Logging
+
+Each node logs through its own logger, as `RCLCPP_INFO(node->get_logger(), ...)` does. Under `Rcl`,
+rcutils prints each record, publishes it on `/rosout`, and applies `--log-level`.
+
+```emela
+with Process, Rcl(executor: Events), Node(name: "talker") {
+  Rcl.log_info("started")             # [INFO] [...] [talker]: started
+  Rcl.log(Warn, "battery at #{p}%")   # the same, with the severity as a value
+  Rcl.set_log_level(Debug)            # this node's logger shows debug records from now on
+}
+```
+
+- The functions are `log_debug`, `log_info`, `log_warn`, `log_error` and `log_fatal`, plus
+  `log(severity, message)`. `error` is a keyword in Emela, so there is no `Rcl.error`.
+- The `Ros` layer has the same functions: `Ros.log_info("tick")`.
+- `--ros-args --log-level debug` sets the default level. `--log-level talker:=debug` sets the level
+  of one logger. A logger without a level of its own takes its nearest ancestor's (`a.b` is a child
+  of `a`), as in rcutils.
+- TestRos keeps each record that passes its logger's level. `Sim.logs(world)` returns them, oldest
+  first, as `Logged(logger:, severity:, message:, at_ms:)`. TestRos does not read `--log-level`; a
+  test sets a level with `Rcl.set_log_level`.
+- `./run.sh run -- logs` logs a record at each severity once a second, for trying out levels and
+  `ros2 topic echo /rosout`.
+
 ## Testing node logic without ROS
 
 `Rcl.simulate(body)` opens `TestRos` (an in-memory graph), `TestClock` (virtual time from 0) and the
@@ -378,7 +404,7 @@ DDS; timers are due on virtual time and skip missed periods; delivery takes at m
 
 ```sh
 ./run.sh build                    # native build with rcl (paths as ~/rclemela/run.sh)
-./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion
+./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion | logs
 emela test                        # native, needs neither ROS headers nor libraries
 emela test --target js            # same tests on Node.js
 ```
