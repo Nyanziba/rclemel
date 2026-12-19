@@ -1,5 +1,4 @@
 # The per-node state machine of the supervisor, as pure functions (docs/design/supervisor.md).
-# SKETCH: types and signatures are the contract; bodies marked SKETCH are to be filled in.
 
 import Std.Duration
 import Std.Duration.{Duration}
@@ -121,18 +120,127 @@ pub fn is_alive(proc: Proc) -> Bool { Option.is_some(pid(proc)) }
 ##   new deadline = now + stop_timeout, [Signal(pid, SIGTERM or SIGKILL)]. Kill stays Kill (re-send SIGKILL each deadline).
 ## - Events that do not apply to the phase (Exited in Stopped, Tick elsewhere): (proc, []).
 pub fn step(proc: Proc, event: Event, now: Instant) -> (Proc, List[Action]) {
-  # SKETCH
-  (proc, [])
+  event match {
+    Cmd(command:) -> commanded(proc, command, now)
+    Spawned(pid:) -> (Proc(phase: Running(pid:, since: now), starts: proc.starts + 1, ..proc), [])
+    SpawnFailed(reason:) -> (Proc(phase: Failed(reason: "spawn: #{reason}"), ..proc), [])
+    Exited(exit:) -> exited(proc, exit, now)
+    Tick -> ticked(proc, now)
+  }
+}
+
+fn commanded(proc: Proc, command: Command, now: Instant) -> (Proc, List[Action]) {
+  (proc.phase, command) match {
+    (Running(pid:, ..), Stop) -> interrupt(proc, pid, now, False)
+    (Running(pid:, ..), Restart) -> interrupt(Proc(retries: 0, ..proc), pid, now, True)
+    (Running(..), Start) -> (proc, [])
+    (Stopping(pid:, since:, step:, deadline:, ..), Stop) -> {
+      (Proc(phase: Stopping(pid:, since:, step:, deadline:, then_start: False), ..proc), [])
+    }
+    (Stopping(pid:, since:, step:, deadline:, ..), _) -> {
+      (Proc(phase: Stopping(pid:, since:, step:, deadline:, then_start: True), retries: 0, ..proc), [])
+    }
+    (Backoff(..), Stop) -> (Proc(phase: Stopped, ..proc), [])
+    (_, Stop) -> (proc, [])
+    (_, _) -> (Proc(retries: 0, ..proc), [Spawn])
+  }
+}
+
+fn interrupt(proc: Proc, pid: Int, now: Instant, then_start: Bool) -> (Proc, List[Action]) {
+  deadline = Instant.add(now, proc.spec.stop_timeout)
+  phase = Stopping(pid:, since: now, step: Interrupt, deadline:, then_start:)
+  (Proc(phase:, ..proc), [Signal(pid:, signal: sigint())])
+}
+
+fn exited(proc: Proc, exit: Exit, now: Instant) -> (Proc, List[Action]) {
+  proc.phase match {
+    Running(since:, ..) -> {
+      record = ExitRecord(at: now, exit:, uptime: Instant.since(now, since))
+      failure = is_failure(exit)
+      policy = proc.spec.policy
+      respawn = policy.respawn match {
+        Always -> True
+        OnFailure -> failure
+        Never -> False
+      }
+      allowed = policy.max_retries < 0 || proc.retries < policy.max_retries
+      (phase, retries) = if respawn && allowed {
+        (Backoff(until: Instant.add(now, policy.delay)), proc.retries + 1)
+      } else if respawn {
+        (Failed(reason: "gave up after #{proc.retries} restarts: #{describe(exit)}"), proc.retries)
+      } else if failure {
+        (Failed(reason: describe(exit)), proc.retries)
+      } else {
+        (Stopped, proc.retries)
+      }
+      (Proc(phase:, retries:, last_exit: Some(record), ..proc), [Report(record:, failure:, next: phase)])
+    }
+    Stopping(since:, then_start:, ..) -> {
+      record = ExitRecord(at: now, exit:, uptime: Instant.since(now, since))
+      next = Proc(phase: Stopped, last_exit: Some(record), ..proc)
+      if then_start { (next, [Spawn]) } else { (next, []) }
+    }
+    _ -> (proc, [])
+  }
+}
+
+fn ticked(proc: Proc, now: Instant) -> (Proc, List[Action]) {
+  proc.phase match {
+    Backoff(until:) -> if reached(now, until) { (proc, [Spawn]) } else { (proc, []) }
+    Stopping(pid:, since:, step:, deadline:, then_start:) -> if reached(now, deadline) {
+      (next_step, signal) = step match {
+        Interrupt -> (Terminate, sigterm())
+        _ -> (Kill, sigkill())
+      }
+      phase = Stopping(pid:, since:, step: next_step, deadline: Instant.add(now, proc.spec.stop_timeout), then_start:)
+      (Proc(phase:, ..proc), [Signal(pid:, signal:)])
+    } else {
+      (proc, [])
+    }
+    _ -> (proc, [])
+  }
+}
+
+fn reached(now: Instant, t: Instant) -> Bool {
+  Instant.to_unix_milliseconds(now) >= Instant.to_unix_milliseconds(t)
 }
 
 ## "exit code 3", "killed by SIGSEGV (11)": the reason text for records and Failed.
 pub fn describe(exit: Exit) -> String {
-  # SKETCH
-  ""
+  exit match {
+    Code(code:) -> "exit code #{code}"
+    Killed(signal:) -> signal_name(signal) match {
+      Some(name) -> "killed by #{name} (#{signal})"
+      None -> "killed by signal #{signal}"
+    }
+  }
+}
+
+fn signal_name(signal: Int) -> Option[String] {
+  signal match {
+    1 -> Some("SIGHUP")
+    2 -> Some("SIGINT")
+    3 -> Some("SIGQUIT")
+    4 -> Some("SIGILL")
+    6 -> Some("SIGABRT")
+    7 -> Some("SIGBUS")
+    8 -> Some("SIGFPE")
+    9 -> Some("SIGKILL")
+    11 -> Some("SIGSEGV")
+    13 -> Some("SIGPIPE")
+    14 -> Some("SIGALRM")
+    15 -> Some("SIGTERM")
+    _ -> None
+  }
 }
 
 ## The state name in status replies: "stopped", "running", "stopping", "backoff", "failed".
 pub fn phase_name(phase: Phase) -> String {
-  # SKETCH
-  ""
+  phase match {
+    Stopped -> "stopped"
+    Running(..) -> "running"
+    Stopping(..) -> "stopping"
+    Backoff(..) -> "backoff"
+    Failed(..) -> "failed"
+  }
 }
