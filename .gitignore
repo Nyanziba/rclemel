@@ -2,3 +2,4 @@ target/
 build/
 install/
 log/
+*.log

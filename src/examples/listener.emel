@@ -1,0 +1,21 @@
+# listener: prints every message on /chatter until Ctrl-C.
+
+import Rcl.{Events, Node, Rcl, Subscribe, Subscription}
+import Rcl.Qos
+import StdMsgs.{StringMsg}
+import Std.Console.{Console}
+import Std.Process.{Process}
+
+## The node logic, against the effect: tests run it under `Rcl.simulate`.
+pub fn listen(chatter: use Subscribe[StringMsg]) {
+  console <- Console
+  Rcl.each(chatter, |msg| console.print_line("I heard: [#{msg.data}]"))
+}
+
+pub fn main() {
+  with Process, Rcl(executor: Events), Node(name: "listener") {
+    with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+      listen(chatter)
+    }
+  }
+}

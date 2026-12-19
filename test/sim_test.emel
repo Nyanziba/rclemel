@@ -1,0 +1,51 @@
+# The routing rules of the simulated graph, as pure functions.
+
+import Rcl.Sim.{PublisherKind, ServiceKind, ClientKind, SubscriptionKind, TimerKind}
+import Std.Bytes.{Bytes}
+
+@test
+fn keep_last_drops_the_oldest() {
+  w = Sim.empty()
+  (w, p) = Sim.add_entity(w, 1, PublisherKind, "t", "x/msg/Y", 10, 0, 0)
+  (w, s) = Sim.add_entity(w, 1, SubscriptionKind, "t", "x/msg/Y", 2, 0, 0)
+  w = List.fold([1, 2, 3], from: w, f: |acc, n| Sim.publish(acc, p, Bytes.hex("0#{n}"), 0))
+  (w, a) = Sim.take(w, s)
+  (w, b) = Sim.take(w, s)
+  (_, c) = Sim.take(w, s)
+  assert [a, b, c] == [Some(Bytes.hex("02")), Some(Bytes.hex("03")), None]
+}
+
+@test
+fn responses_go_back_to_the_caller_by_sequence() {
+  w = Sim.empty()
+  (w, srv) = Sim.add_entity(w, 1, ServiceKind, "add", "x/srv/A", 10, 0, 0)
+  (w, cli) = Sim.add_entity(w, 2, ClientKind, "add", "x/srv/A", 10, 0, 0)
+  (w, seq1) = Sim.send_request(w, cli, Bytes.hex("01"))
+  (w, seq2) = Sim.send_request(w, cli, Bytes.hex("02"))
+  (w, r1) = Sim.take_request(w, srv)
+  (w, r2) = Sim.take_request(w, srv)
+  w = r2 match {
+    Some((h, _)) -> Sim.send_response(w, srv, h, Bytes.hex("22"))
+    None -> w
+  }
+  w = r1 match {
+    Some((h, _)) -> Sim.send_response(w, srv, h, Bytes.hex("11"))
+    None -> w
+  }
+  (w, first) = Sim.take_response(w, cli, seq1)
+  (_, second) = Sim.take_response(w, cli, seq2)
+  assert (first, second) == (Some(Bytes.hex("11")), Some(Bytes.hex("22")))
+}
+
+@test
+fn a_late_timer_skips_missed_periods() {
+  w = Sim.empty()
+  (w, t) = Sim.add_entity(w, 1, TimerKind, "", "", 0, 100, 0)
+  (w, early) = Sim.fire_timer(w, t, 50)
+  (w, late) = Sim.fire_timer(w, t, 350)
+  (_, next) = Sim.fire_timer(w, t, 399)
+  assert early == None
+  assert late == Some((100, 350))
+  assert next == None
+  assert Sim.ready(Sim.empty(), t, 0, 0) == False
+}

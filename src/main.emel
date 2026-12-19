@@ -1,32 +1,71 @@
-# talker: publishes std_msgs/msg/String on /chatter, like demo_nodes_cpp's talker.
+# The examples of usage.md as one program: `./run.sh run -- talker` and so on. The `_ws` entries run
+# the same node code on `Rcl(executor: WaitSet)`: only the `with` item differs.
 
-import Rcl.{Publish, RclError, RclNode, RclPublisher}
-import StdMsgs
-import Std.Clock.{Clock, SystemClock}
-import Std.Console.{Console, SystemConsole}
+import Examples.AddTwoInts
+import Examples.Fusion
+import Examples.Listener
+import Examples.Talker
+import Examples.Ticker
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{Client, Events, Node, Publisher, Rcl, Service, Shutdown, Subscription, Timer, WaitSet}
+import Rcl.Qos
+import StdMsgs.{StringMsg}
+import Std.Console.{Console}
+import Std.Duration
+import Std.Process.{Args, Process}
 
-fn talk(chatter: use Publish, n: Int, last: Int) {
-  console <- Console
-  clock <- Clock
-  msg = "Hello from Emela: #{n}"
-  StdMsgs.publish_string(chatter, msg)
-  console.print_line("Publishing: '#{msg}'")
-  clock.sleep(500)
-  (n < last) match {
-    True -> talk(chatter, n + 1, last)
-    False -> ()
+fn main() {
+  with Process {
+    args <- Args
+    console <- Console
+    args.get(0) match {
+      Some("talker") -> Talker.main()
+      Some("listener") -> Listener.main()
+      Some("ticker") -> Ticker.main()
+      Some("add_server") -> AddTwoInts.server_main()
+      Some("add_client") -> AddTwoInts.client_main()
+      Some("add_client_forever") -> client_waiting_forever()
+      Some("fusion") -> Fusion.main()
+      Some("listener_ws") -> listener_on_wait_set()
+      Some("ticker_ws") -> ticker_on_wait_set()
+      Some("add_server_ws") -> add_server_on_wait_set()
+      _ -> console.print_error_line("usage: main talker|listener|ticker|add_server|add_client|fusion|*_ws")
+    }
   }
 }
 
-fn main() {
-  with SystemConsole, SystemClock {
+fn listener_on_wait_set() {
+  with Process, Rcl(executor: WaitSet), Node(name: "listener") {
+    with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+      Listener.listen(chatter)
+    }
+  }
+}
+
+fn ticker_on_wait_set() {
+  with Process, Rcl(executor: WaitSet), Node(name: "ticker") {
+    with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
+      Ticker.tick_talk(chatter, tick)
+    }
+  }
+}
+
+fn add_server_on_wait_set() {
+  with Process, Rcl(executor: WaitSet), Node(name: "add_two_ints_server") {
+    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+      AddTwoInts.serve_adds(add)
+    }
+  }
+}
+
+## Waits for a server that never comes; Ctrl-C resolves the wait with Shutdown, handled here.
+fn client_waiting_forever() {
+  with Process, Rcl(executor: Events), Node(name: "patient_client") {
     console <- Console
-    with node = RclNode(name: "emela_talker") {
-      with chatter = RclPublisher(node: node, topic: "chatter", type_name: "std_msgs/msg/String") {
-        talk(chatter, 1, 20)
+    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "nobody_serves_this", qos: Qos.services()) {
+      add.wait_for_service() escape {
+        Shutdown -> console.print_line("shut down while waiting for the service")
       }
-    } escape {
-      RclError(message:) -> console.print_error_line("rcl error: #{message}")
     }
   }
 }

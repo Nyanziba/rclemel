@@ -1,0 +1,30 @@
+# ticker: the timer-driven node (demo_nodes_cpp's talker). A Timer drives publication; the counter is
+# State, owned by the loop. Switch `Events` to `WaitSet` to run the same node on the rcl wait set.
+
+import Rcl.{Events, Node, Publish, Publisher, Rcl, Tick, Timer}
+import Rcl.Qos
+import StdMsgs.{StringMsg}
+import Std.Duration
+import Std.Process.{Process}
+import Std.State.{State}
+
+## Publishes "Hello World: n" on each tick, n from 1.
+pub fn tick_talk(chatter: use Publish[StringMsg], tick: use Tick) {
+  State.run(1, || {
+    Rcl.every(tick, |_| {
+      st <- State[Int]
+      n = st.get()
+      chatter.publish(StringMsg(data: "Hello World: #{n}"))
+      st.set(n + 1)
+    })
+  })
+  ()
+}
+
+pub fn main() {
+  with Process, Rcl(executor: Events), Node(name: "ticker") {
+    with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
+      tick_talk(chatter, tick)
+    }
+  }
+}

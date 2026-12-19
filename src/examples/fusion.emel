@@ -1,0 +1,62 @@
+# fusion: two subscriptions and a timer in one node, running concurrently. Each is a task; they share
+# the latest readings through State, which is atomic between suspension points (single-threaded
+# fibers), so no lock is needed. A Semaphore would make callbacks mutually exclusive across waits
+# (rclcpp's MutuallyExclusiveCallbackGroup); nothing here waits while holding state.
+
+import Rcl.{Events, Node, Publish, Publisher, Rcl, Subscribe, Subscription, Tick, Timer}
+import Rcl.Qos
+import StdMsgs.{Int32}
+import Std.Duration
+import Std.Process.{Process}
+import Std.State.{State}
+import Std.Task.{Task}
+
+## The latest range from each side, in millimetres.
+pub type Latest(left: Option[Int], right: Option[Int]) derive Eq, Show
+
+## The nearer of the two readings, once both have arrived.
+pub fn nearest(l: Latest) -> Option[Int] {
+  (l.left, l.right) match {
+    (Some(a), Some(b)) -> Some(Int.min(a, b))
+    _ -> None
+  }
+}
+
+pub fn fuse(
+  left: use Subscribe[Int32],
+  right: use Subscribe[Int32],
+  tick: use Tick,
+  out: use Publish[Int32],
+) {
+  State.run(Latest(left: None, right: None), || {
+    Task.all([
+      || Rcl.each(left, |m| {
+        st <- State[Latest]
+        st.update(|l| Latest(left: Some(m.data), ..l))
+      }),
+      || Rcl.each(right, |m| {
+        st <- State[Latest]
+        st.update(|l| Latest(right: Some(m.data), ..l))
+      }),
+      || Rcl.every(tick, |_| {
+        st <- State[Latest]
+        nearest(st.get()) match {
+          Some(d) -> out.publish(Int32(data: d))
+          None -> ()
+        }
+      }),
+    ])
+  })
+  ()
+}
+
+pub fn main() {
+  with Process, Rcl(executor: Events), Node(name: "fusion") {
+    sensors = Qos.sensor_data()
+    with left = Subscription[Int32](topic: "range/left", qos: sensors), right = Subscription[Int32](topic: "range/right", qos: sensors) {
+      with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)) {
+        fuse(left, right, tick, out)
+      }
+    }
+  }
+}

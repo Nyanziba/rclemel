@@ -1,0 +1,84 @@
+# QoS profiles. Every entity takes one explicitly, as rclcpp's `create_publisher(topic, qos)` does:
+# there is no hidden default to discover later. Deadline, lifespan and liveliness come later; the
+# C side passes rmw defaults for them.
+
+## How many samples the middleware keeps for a reader that has not taken them yet. This is the only
+## buffer between DDS and a waiting task: rclemela adds no queue of its own (pull model).
+pub enum History {
+  KeepLast(depth: Int)
+  KeepAll
+}
+  derive Eq, Show
+
+pub enum Reliability {
+  Reliable
+  BestEffort
+}
+  derive Eq, Show
+
+pub enum Durability {
+  Volatile
+  TransientLocal
+}
+  derive Eq, Show
+
+pub type Qos(history: History, reliability: Reliability, durability: Durability) derive Eq, Show
+
+## rclcpp's `QoS(depth)`: keep the last `depth`, reliable, volatile.
+pub fn keep_last(depth: Int) -> Qos {
+  Qos(history: KeepLast(depth:), reliability: Reliable, durability: Volatile)
+}
+
+## `rmw_qos_profile_sensor_data`: keep the last 5, best effort, volatile.
+pub fn sensor_data() -> Qos {
+  Qos(history: KeepLast(depth: 5), reliability: BestEffort, durability: Volatile)
+}
+
+## `rmw_qos_profile_services_default`: keep the last 10, reliable, volatile.
+pub fn services() -> Qos {
+  Qos(history: KeepLast(depth: 10), reliability: Reliable, durability: Volatile)
+}
+
+## A latched topic: the last `depth` samples are delivered to late joiners.
+pub fn transient_local(depth: Int) -> Qos {
+  Qos(history: KeepLast(depth:), reliability: Reliable, durability: TransientLocal)
+}
+
+## The same profile, best effort.
+pub fn best_effort(qos: Qos) -> Qos {
+  Qos(reliability: BestEffort, ..qos)
+}
+
+# ---- The C encoding (used by the Rcl handler only) ----
+
+## 0 keep last, 1 keep all.
+pub fn history_code(qos: Qos) -> Int {
+  qos.history match {
+    KeepLast(_) -> 0
+    KeepAll -> 1
+  }
+}
+
+## The depth, 0 for keep all.
+pub fn depth(qos: Qos) -> Int {
+  qos.history match {
+    KeepLast(depth:) -> depth
+    KeepAll -> 0
+  }
+}
+
+## 0 reliable, 1 best effort.
+pub fn reliability_code(qos: Qos) -> Int {
+  qos.reliability match {
+    Reliable -> 0
+    BestEffort -> 1
+  }
+}
+
+## 0 volatile, 1 transient local.
+pub fn durability_code(qos: Qos) -> Int {
+  qos.durability match {
+    Volatile -> 0
+    TransientLocal -> 1
+  }
+}

@@ -1,0 +1,118 @@
+# Node logic from the examples, run against the simulated graph on virtual time: the same functions
+# that `main` runs under `Rcl(executor: Events)`.
+
+import Examples.AddTwoInts
+import Examples.Fusion
+import Examples.Listener
+import Examples.Ticker
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{Client, Node, Publisher, Ros, Service, Subscription, Timer}
+import Rcl.Qos
+import Rcl.Sim
+import StdMsgs.{Int32, StringMsg}
+import Std.Clock.{Clock}
+import Std.Console.{TestConsole}
+import Std.Duration
+import Std.State.{State}
+import Std.Task.{Task}
+
+@test
+fn ticker_publishes_once_per_period() {
+  (_, world) = Rcl.simulate(|| {
+    ros <- Ros
+    clock <- Clock
+    with Node(name: "ticker") {
+      with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
+        with tasks = Task.Group {
+          tasks.start(|| Ticker.tick_talk(chatter, tick))
+          clock.sleep(1600)
+          ros.shutdown()
+        }
+      }
+    }
+  })
+  sent: List[StringMsg] = Sim.messages(world, "chatter")
+  assert sent == [StringMsg(data: "Hello World: 1"), StringMsg(data: "Hello World: 2"), StringMsg(data: "Hello World: 3")]
+}
+
+@test
+fn listener_prints_what_it_hears() {
+  (_, lines) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with TestConsole, Node(name: "listener") {
+        with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+          with tasks = Task.Group {
+            tasks.start(|| Listener.listen(chatter))
+            feed.publish(StringMsg(data: "one"))
+            feed.publish(StringMsg(data: "two"))
+            clock.sleep(10)
+            ros.shutdown()
+          }
+        }
+      }
+    })
+  })
+  assert lines == ["I heard: [one]", "I heard: [two]"]
+}
+
+@test
+fn add_two_ints_answers_a_client() {
+  (sum, _) = Rcl.simulate(|| {
+    with Node(name: "server") {
+      with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+        with tasks = Task.Group {
+          tasks.start(|| AddTwoInts.serve_adds(add))
+          with Node(name: "client") {
+            with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+              AddTwoInts.ask(client, 2, 3)
+            }
+          }
+        }
+      }
+    }
+  })
+  assert sum == Some(5)
+}
+
+@test
+fn a_client_without_a_server_times_out() {
+  (sum, _) = Rcl.simulate(|| {
+    with Node(name: "client") {
+      with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "nobody", qos: Qos.services()) {
+        AddTwoInts.ask(client, 2, 3)
+      }
+    }
+  })
+  assert sum == None
+}
+
+@test
+fn fusion_publishes_the_nearest_reading_on_each_tick() {
+  (_, world) = Rcl.simulate(|| {
+    ros <- Ros
+    clock <- Clock
+    with Node(name: "fusion") {
+      q = Qos.sensor_data()
+      with left = Subscription[Int32](topic: "l", qos: q), right = Subscription[Int32](topic: "r", qos: q) {
+        with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "out", qos: q) {
+          with feed_l = Publisher[Int32](topic: "l", qos: q), feed_r = Publisher[Int32](topic: "r", qos: q) {
+            with tasks = Task.Group {
+              tasks.start(|| Fusion.fuse(left, right, tick, out))
+              feed_l.publish(Int32(data: 700))
+              clock.sleep(150)
+              feed_r.publish(Int32(data: 300))
+              clock.sleep(100)
+              feed_l.publish(Int32(data: 200))
+              clock.sleep(100)
+              ros.shutdown()
+            }
+          }
+        }
+      }
+    }
+  })
+  out: List[Int32] = Sim.messages(world, "out")
+  assert out == [Int32(data: 300), Int32(data: 200)]
+}

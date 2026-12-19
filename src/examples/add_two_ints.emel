@@ -1,0 +1,44 @@
+# A service server and a client for example_interfaces/srv/AddTwoInts.
+
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{Call, Client, Events, Node, Rcl, RclError, Serve, Service, Shutdown}
+import Rcl.Interface.{CdrError}
+import Rcl.Qos
+import Std.Console.{Console}
+import Std.Process.{Process}
+import Std.Task.{Task}
+
+## The server logic: answers every request until shutdown.
+pub fn serve_adds(add: use Serve[AddTwoIntsRequest, AddTwoIntsResponse]) {
+  Rcl.serve(add, |req| AddTwoIntsResponse(sum: req.a + req.b))
+}
+
+## The client logic: wait for the server and call it, giving up after a second. `Task.timeout`
+## interrupts whichever wait is pending; an abandoned call's response is dropped in C.
+pub fn ask(add: use Call[AddTwoIntsRequest, AddTwoIntsResponse], a: Int64, b: Int64) -> Option[Int64]
+  fails Shutdown | CdrError | RclError {
+  Task.timeout(1000, || {
+    add.wait_for_service()
+    add.call(AddTwoIntsRequest(a:, b:)).sum
+  })
+}
+
+pub fn server_main() {
+  with Process, Rcl(executor: Events), Node(name: "add_two_ints_server") {
+    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+      serve_adds(add)
+    }
+  }
+}
+
+pub fn client_main() {
+  with Process, Rcl(executor: Events), Node(name: "add_two_ints_client") {
+    console <- Console
+    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+      ask(add, 2, 3) match {
+        Some(sum) -> console.print_line("Result of add_two_ints: #{sum}")
+        None -> console.print_error_line("add_two_ints did not answer in time")
+      }
+    }
+  }
+}

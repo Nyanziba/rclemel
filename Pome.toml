@@ -1,0 +1,7 @@
+[pome]
+name = "github.com/Nyanziba/rclemela"
+version = "0.1.0"
+emela = "0.29.1"
+
+[build]
+target = "native"

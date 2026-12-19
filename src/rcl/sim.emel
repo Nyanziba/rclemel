@@ -1,0 +1,274 @@
+# The in-memory ROS graph behind `TestRos`: pure functions over a `World` value.
+#
+# TestRos (in `Rcl`) keeps a World in `State[World]` and time in `Clock`; this module only says what
+# each operation does to the World. Topics route a publication to every subscription with the same
+# name and type, keeping at most `depth` samples (KEEP_LAST drops the oldest, as DDS does). Services
+# route a request to the server with the same name, and the response back to the calling client by
+# sequence number. Timers are due on virtual time. Nothing here suspends or has effects, so the
+# routing rules are tested directly.
+
+import Std.Bytes.{Bytes}
+import Std.Map.{Map}
+import Rcl.Cdr
+import Rcl.Interface.{CdrError, Message}
+
+## Virtual milliseconds a waiter sleeps before it looks at the World again, when nothing it waits
+## for has a due time. Delivery inside a test therefore takes at most this long in virtual time.
+pub const POLL_MS: Int = 1
+
+pub enum Kind {
+  PublisherKind
+  SubscriptionKind
+  ServiceKind
+  ClientKind
+  TimerKind
+}
+  derive Eq
+
+type Entity(
+  node: Int,
+  kind: Kind,
+  name: String,
+  type_name: String,
+  depth: Int,
+  period_ms: Int64,
+  next_due_ms: Int64,
+  active: Bool,
+)
+
+## A sample waiting for an entity: a message, a request (with the header that routes its response),
+## or a response (with the sequence number of its request).
+type Sample(seq: Int64, header: Bytes, cdr: Bytes)
+
+## One publication, as a test sees it afterwards.
+pub type Sent(topic: String, type_name: String, cdr: Bytes, at_ms: Int64) derive Eq, Show
+
+pub opaque type World(
+  next_id: Int,
+  next_seq: Int64,
+  nodes: Map[Int, String],
+  entities: Map[Int, Entity],
+  inbox: Map[Int, List[Sample]],
+  sent: List[Sent],
+  shutdown: Bool,
+)
+
+pub fn empty() -> World {
+  World(
+    next_id: 1,
+    next_seq: 1,
+    nodes: Map.empty(),
+    entities: Map.empty(),
+    inbox: Map.empty(),
+    sent: [],
+    shutdown: False,
+  )
+}
+
+pub fn add_node(w: World, name: String) -> (World, Int) {
+  id = w.next_id
+  (World(next_id: id + 1, nodes: Map.insert(w.nodes, id, name), ..w), id)
+}
+
+pub fn remove_node(w: World, id: Int) -> World {
+  World(nodes: Map.remove(w.nodes, id), ..w)
+}
+
+pub fn add_entity(
+  w: World,
+  node: Int,
+  kind: Kind,
+  name: String,
+  type_name: String,
+  depth: Int,
+  period_ms: Int64,
+  now: Int64,
+) -> (World, Int) {
+  id = w.next_id
+  e = Entity(
+    node:,
+    kind:,
+    name:,
+    type_name:,
+    depth:,
+    period_ms:,
+    next_due_ms: now + period_ms,
+    active: True,
+  )
+  (World(next_id: id + 1, entities: Map.insert(w.entities, id, e), ..w), id)
+}
+
+pub fn remove_entity(w: World, id: Int) -> World {
+  World(entities: Map.remove(w.entities, id), inbox: Map.remove(w.inbox, id), ..w)
+}
+
+## Delivers to every subscription on the same topic and type, and records the publication.
+pub fn publish(w: World, id: Int, cdr: Bytes, now: Int64) -> World {
+  Map.get(w.entities, id) match {
+    None -> w
+    Some(p) -> {
+      readers = Map.filter(w.entities, |_, e| {
+        e.kind == SubscriptionKind && e.name == p.name && e.type_name == p.type_name
+      })
+      inbox = Map.fold(readers, from: w.inbox, f: |acc, rid, e| {
+        push(acc, rid, Sample(seq: 0, header: Bytes.empty(), cdr:), e.depth)
+      })
+      sent = [Sent(topic: p.name, type_name: p.type_name, cdr:, at_ms: now), ..w.sent]
+      World(inbox:, sent:, ..w)
+    }
+  }
+}
+
+pub fn take(w: World, id: Int) -> (World, Option[Bytes]) {
+  (w2, got) = pop(w, id, |_| True)
+  (w2, Option.map(got, |s| s.cdr))
+}
+
+## Sends a request to the server of the same name, if there is one (as in DDS, a request sent before a
+## server exists is lost), and returns its sequence number.
+pub fn send_request(w: World, id: Int, cdr: Bytes) -> (World, Int64) {
+  seq = w.next_seq
+  w2 = World(next_seq: seq + 1, ..w)
+  server = Map.get(w.entities, id) |> Option.and_then(|c| find_server(w, c.name))
+  server match {
+    None -> (w2, seq)
+    Some(sid) -> {
+      header = Cdr.writer().write_i32(id).write_i64(seq).finish()
+      (World(inbox: push(w2.inbox, sid, Sample(seq:, header:, cdr:), 0), ..w2), seq)
+    }
+  }
+}
+
+## The next request: its routing header and its CDR.
+pub fn take_request(w: World, id: Int) -> (World, Option[(Bytes, Bytes)]) {
+  (w2, got) = pop(w, id, |_| True)
+  (w2, Option.map(got, |s| (s.header, s.cdr)))
+}
+
+## Routes a response back to the client and sequence number in `header`.
+pub fn send_response(w: World, id: Int, header: Bytes, cdr: Bytes) -> World {
+  route = {
+    r = Cdr.reader(header)
+    (client, r2) = r.read_i32()
+    (seq, _) = r2.read_i64()
+    Some((client, seq))
+  } escape {
+    _ -> None
+  }
+  route match {
+    Some((client, seq)) where Map.contains(w.entities, client) -> {
+      World(inbox: push(w.inbox, client, Sample(seq:, header: Bytes.empty(), cdr:), 0), ..w)
+    }
+    _ -> w
+  }
+}
+
+pub fn take_response(w: World, id: Int, seq: Int64) -> (World, Option[Bytes]) {
+  (w2, got) = pop(w, id, |s| s.seq == seq)
+  (w2, Option.map(got, |s| s.cdr))
+}
+
+## Fires the timer if it is due: returns the expected and the actual call times, and schedules the
+## next call one period after the expected one, skipping periods that were missed entirely (rcl does
+## the same).
+pub fn fire_timer(w: World, id: Int, now: Int64) -> (World, Option[(Int64, Int64)]) {
+  Map.get(w.entities, id) match {
+    Some(t) where t.active && t.next_due_ms <= now -> {
+      missed = (now - t.next_due_ms) / t.period_ms
+      next = t.next_due_ms + (missed + 1) * t.period_ms
+      t2 = Entity(next_due_ms: next, ..t)
+      (World(entities: Map.insert(w.entities, id, t2), ..w), Some((t.next_due_ms, now)))
+    }
+    _ -> (w, None)
+  }
+}
+
+pub fn cancel_timer(w: World, id: Int) -> World {
+  with_entity(w, id, |t| Entity(active: False, ..t))
+}
+
+pub fn reset_timer(w: World, id: Int, now: Int64) -> World {
+  with_entity(w, id, |t| Entity(active: True, next_due_ms: now + t.period_ms, ..t))
+}
+
+pub fn server_ready(w: World, id: Int) -> Bool {
+  Map.get(w.entities, id) |> Option.and_then(|c| find_server(w, c.name)) |> Option.is_some
+}
+
+## Whether a waiter on `id` (with `key`, the sequence number for a client) would find something now.
+pub fn ready(w: World, id: Int, key: Int64, now: Int64) -> Bool {
+  Map.get(w.entities, id) match {
+    None -> False
+    Some(e) -> {
+      e.kind match {
+        TimerKind -> e.active && e.next_due_ms <= now
+        ClientKind -> List.any(inbox_of(w, id), |s| s.seq == key)
+        _ -> !List.is_empty(inbox_of(w, id))
+      }
+    }
+  }
+}
+
+## How long a waiter on `id` sleeps before it looks again: until the timer is due, or POLL_MS.
+pub fn sleep_ms(w: World, id: Int, now: Int64) -> Int {
+  Map.get(w.entities, id) match {
+    Some(e) where e.kind == TimerKind && e.active -> Int.max(1, Int64.to_int(e.next_due_ms - now))
+    _ -> POLL_MS
+  }
+}
+
+pub fn shut_down(w: World) -> World {
+  World(shutdown: True, ..w)
+}
+
+pub fn is_shut_down(w: World) -> Bool {
+  w.shutdown
+}
+
+## The CDR of every publication on `topic`, oldest first.
+pub fn sent_on(w: World, topic: String) -> List[Bytes] {
+  w.sent |> List.filter(|s| s.topic == topic) |> List.map(|s| s.cdr) |> List.reverse
+}
+
+## Every publication on `topic`, oldest first, decoded as `M`.
+pub fn messages[M: Message](w: World, topic: String) -> List[M] fails CdrError {
+  List.map(sent_on(w, topic), |b| Message.decode(b))
+}
+
+# ---- helpers ----
+
+fn inbox_of(w: World, id: Int) -> List[Sample] {
+  Option.or(Map.get(w.inbox, id), [])
+}
+
+## Appends to the inbox of `id`, keeping the newest `depth` samples when `depth` > 0.
+fn push(inbox: Map[Int, List[Sample]], id: Int, s: Sample, depth: Int) -> Map[Int, List[Sample]] {
+  q = List.append(Option.or(Map.get(inbox, id), []), [s])
+  extra = List.length(q) - depth
+  Map.insert(inbox, id, if depth > 0 && extra > 0 { List.drop(q, extra) } else { q })
+}
+
+## Removes and returns the oldest sample of `id` that satisfies `f`.
+fn pop(w: World, id: Int, f: fn(Sample) -> Bool) -> (World, Option[Sample]) {
+  q = inbox_of(w, id)
+  List.find_index(q, f) match {
+    None -> (w, None)
+    Some(i) -> {
+      rest = List.append(List.take(q, i), List.drop(q, i + 1))
+      (World(inbox: Map.insert(w.inbox, id, rest), ..w), List.get(q, i))
+    }
+  }
+}
+
+fn find_server(w: World, name: String) -> Option[Int] {
+  Map.to_list(w.entities)
+    |> List.find(|(_, e)| e.kind == ServiceKind && e.name == name)
+    |> Option.map(|(sid, _)| sid)
+}
+
+fn with_entity(w: World, id: Int, f: fn(Entity) -> Entity) -> World {
+  Map.get(w.entities, id) match {
+    Some(e) -> World(entities: Map.insert(w.entities, id, f(e)), ..w)
+    None -> w
+  }
+}

@@ -1,0 +1,36 @@
+# ROS interface types as Emela types.
+#
+# A message type is an ordinary Emela type with an `impl T: Message`. Phases 1 and 2 write the impls
+# by hand (see `StdMsgs`, `ExampleInterfaces`); phase 4 (rosidl_generator_emela) generates the same
+# shape, so code that names `Publisher[StringMsg]` does not change when generation arrives.
+#
+# Only `Bytes` (CDR with its 4-byte encapsulation header) crosses into C. Encoding and decoding are
+# Emela, so node logic and its codecs run under `emela test` on every target, without ROS.
+
+import Std.Bytes.{Bytes}
+
+## The ROS name of an interface type (`std_msgs/msg/String`, `example_interfaces/srv/AddTwoInts_Request`),
+## tagged with the Emela type it names. The tag lets a generic handler ask for the name of `M` with
+## `name: TypeName[M] = Message.type_name()`.
+pub type TypeName[M](name: String)
+
+## The bytes are not a CDR encoding of the expected type.
+pub error CdrError(reason: String) derive Show
+
+## A ROS message type: its name, and its CDR codec. Requests and responses of services are messages
+## too; their names end in `_Request` and `_Response`.
+pub trait Message {
+  fn type_name() -> TypeName[Self]
+  ## The CDR encoding, encapsulation header included (what rmw serializes).
+  fn encode(self) -> Bytes
+  fn decode(cdr: Bytes) -> Self fails CdrError
+}
+
+## The service type that a request and a response type belong to: `pkg/srv/Name` when they are
+## `pkg/srv/Name_Request` and `pkg/srv/Name_Response`, None otherwise.
+pub fn service_type_name[Q, A](request: TypeName[Q], response: TypeName[A]) -> Option[String] {
+  String.split(request.name, "_Request") match {
+    [base, ""] where "#{base}_Response" == response.name -> Some(base)
+    _ -> None
+  }
+}

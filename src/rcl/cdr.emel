@@ -1,0 +1,141 @@
+# CDR (XCDR1, little endian) in Emela, for hand-written codecs now and generated ones in phase 4.
+#
+#   cdr = Cdr.writer().write_i64(a).write_i64(b).finish()
+#   r = Cdr.reader(cdr)
+#   (a, r) = r.read_i64()
+#
+# Offsets for alignment count from the end of the 4-byte encapsulation header, as rmw does.
+# Emela 0.29 has no IEEE-754 bit casts, so float64/float32 go through two `uses {}` host helpers
+# (C and JS), which keeps codecs pure and runnable under `emela test` on both targets.
+
+import Std.Bytes.{Bytes}
+import Rcl.Interface.{CdrError}
+
+## A CDR encoding being written: its chunks, newest first, and the offset after the header.
+pub opaque type Writer(parts: List[Bytes], offset: Int)
+
+## A CDR encoding being read: the bytes after the header and the read position.
+pub opaque type Reader(body: Bytes, pos: Int)
+
+## Starts an encoding with the CDR_LE encapsulation header.
+pub fn writer() -> Writer {
+  Writer(parts: [bytes_of([0, 1, 0, 0])], offset: 0)
+}
+
+pub fn finish(w: Writer) -> Bytes {
+  Bytes.concat(List.reverse(w.parts))
+}
+
+pub fn write_bool(w: Writer, v: Bool) -> Writer {
+  put(w, bytes_of([if v { 1 } else { 0 }]))
+}
+
+pub fn write_u8(w: Writer, n: Int) -> Writer {
+  put(w, bytes_of([Int.bit_and(n, 255)]))
+}
+
+pub fn write_i32(w: Writer, n: Int) -> Writer {
+  put(align(w, 4), le32(n))
+}
+
+pub fn write_i64(w: Writer, n: Int64) -> Writer {
+  lo = Int64.to_int(n)
+  hi = Int64.to_int(Int64.shift_right(n, 32))
+  put(align(w, 8), Bytes.append(le32(lo), le32(hi)))
+}
+
+pub fn write_f64(w: Writer, x: Float) -> Writer {
+  write_i64(w, f64_to_bits(x))
+}
+
+## A string: uint32 length including the NUL, the UTF-8 bytes, the NUL.
+pub fn write_string(w: Writer, s: String) -> Writer {
+  body = Bytes.encode_utf8(s)
+  w |> write_i32(Bytes.size(body) + 1) |> put(Bytes.append(body, bytes_of([0])))
+}
+
+## Checks the encapsulation header (CDR_LE only, as Fast DDS writes it).
+pub fn reader(cdr: Bytes) -> Reader fails CdrError {
+  Bytes.to_list(Bytes.slice(cdr, 0, 4)) match {
+    [0, 1, _, _] -> Reader(body: Bytes.slice(cdr, 4, Bytes.size(cdr)), pos: 0)
+    _ -> fail CdrError(reason: "not a little-endian CDR encapsulation")
+  }
+}
+
+pub fn read_bool(r: Reader) -> (Bool, Reader) fails CdrError {
+  (b, r2) = take(r, 1)
+  (Bytes.get(b, 0) != Some(0), r2)
+}
+
+pub fn read_i32(r: Reader) -> (Int, Reader) fails CdrError {
+  (b, r2) = take(skip_to(r, 4), 4)
+  (from_le32(b), r2)
+}
+
+pub fn read_i64(r: Reader) -> (Int64, Reader) fails CdrError {
+  (b, r2) = take(skip_to(r, 8), 8)
+  lo = Int64.bit_and(Int64.from_int(from_le32(Bytes.slice(b, 0, 4))), 4294967295)
+  hi = Int64.shift_left(Int64.from_int(from_le32(Bytes.slice(b, 4, 8))), 32)
+  (Int64.bit_or(hi, lo), r2)
+}
+
+pub fn read_f64(r: Reader) -> (Float, Reader) fails CdrError {
+  (bits, r2) = read_i64(r)
+  (f64_from_bits(bits), r2)
+}
+
+pub fn read_string(r: Reader) -> (String, Reader) fails CdrError {
+  (n, r2) = read_i32(r)
+  if n < 1 { fail CdrError(reason: "string length #{n}") }
+  (b, r3) = take(r2, n)
+  Bytes.decode_utf8(Bytes.slice(b, 0, n - 1)) match {
+    Some(s) -> (s, r3)
+    None -> fail CdrError(reason: "string is not UTF-8")
+  }
+}
+
+## The IEEE-754 bits of a float64. Pure: declared `uses {}` (12.2), so codecs can call it anywhere.
+@external(c, "./cdr_float.c", "rclem_f64_to_bits")
+@external(js, "./cdr_float.mjs", "f64ToBits")
+fn f64_to_bits(x: Float) -> Int64 uses {}
+
+@external(c, "./cdr_float.c", "rclem_f64_from_bits")
+@external(js, "./cdr_float.mjs", "f64FromBits")
+fn f64_from_bits(bits: Int64) -> Float uses {}
+
+# ---- helpers ----
+
+fn put(w: Writer, b: Bytes) -> Writer {
+  Writer(parts: [b, ..w.parts], offset: w.offset + Bytes.size(b))
+}
+
+fn align(w: Writer, n: Int) -> Writer {
+  pad = (n - w.offset % n) % n
+  if pad == 0 { w } else { put(w, bytes_of(List.map(List.range(0, pad), |_| 0))) }
+}
+
+fn skip_to(r: Reader, n: Int) -> Reader {
+  Reader(pos: r.pos + (n - r.pos % n) % n, ..r)
+}
+
+fn take(r: Reader, n: Int) -> (Bytes, Reader) fails CdrError {
+  if r.pos + n > Bytes.size(r.body) {
+    fail CdrError(reason: "truncated at byte #{r.pos}")
+  }
+  (Bytes.slice(r.body, r.pos, r.pos + n), Reader(pos: r.pos + n, ..r))
+}
+
+fn le32(n: Int) -> Bytes {
+  bytes_of(List.map([0, 8, 16, 24], |s| Int.bit_and(Int.shift_right(n, s), 255)))
+}
+
+fn from_le32(b: Bytes) -> Int {
+  List.fold(List.reverse(Bytes.to_list(b)), from: 0, f: |acc, x| Int.bit_or(Int.shift_left(acc, 8), x))
+}
+
+fn bytes_of(xs: List[Int]) -> Bytes {
+  Bytes.from_list(xs) match {
+    Some(b) -> b
+    None -> panic("a byte out of range")
+  }
+}
