@@ -5,6 +5,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -73,15 +74,21 @@ static int64_t handle_of(rclem_slot *s) {
   return ((int64_t)atomic_load(&s->generation) << 32) | (int64_t)(s->index + 1);
 }
 
-/* Lock-free: safe from DDS threads. NULL for a stale or free handle. */
-static rclem_slot *lookup(int64_t h) {
+/* Lock-free: the slot a handle points at, whatever its generation; NULL if never allocated. */
+static rclem_slot *slot_at(int64_t h) {
   if (h <= 0) return NULL;
-  uint32_t idx = (uint32_t)(h & 0xffffffff) - 1, gen = (uint32_t)(h >> 32);
+  uint32_t idx = (uint32_t)(h & 0xffffffff) - 1;
   if (idx >= (uint32_t)RCLEM_CHUNK * RCLEM_MAX_CHUNKS) return NULL;
   rclem_slot *chunk = atomic_load(&table.chunks[idx / RCLEM_CHUNK]);
-  if (!chunk) return NULL;
-  rclem_slot *s = &chunk[idx % RCLEM_CHUNK];
-  if (atomic_load(&s->generation) != gen || atomic_load(&s->kind) == RCLEM_FREE) return NULL;
+  return chunk ? &chunk[idx % RCLEM_CHUNK] : NULL;
+}
+
+/* Lock-free: safe from DDS threads. NULL for a stale or free handle. */
+static rclem_slot *lookup(int64_t h) {
+  rclem_slot *s = slot_at(h);
+  if (!s || atomic_load(&s->generation) != (uint32_t)(h >> 32) ||
+      atomic_load(&s->kind) == RCLEM_FREE)
+    return NULL;
   return s;
 }
 
@@ -156,6 +163,24 @@ static void claim_and_complete(rclem_waiter *w, int32_t status) {
 static void rclem_notify(rclem_waiter *w) {
   atomic_store(&w->pending, 1);
   claim_and_complete(w, RCLEM_OK);
+}
+
+/* Any thread: the entity may have data. A client wakes ONE parked call, which drains for all. */
+static void notify_ready(rclem_slot *s) {
+  if (atomic_load(&s->kind) != RCLEM_CLIENT) {
+    rclem_notify(&s->wake);
+    return;
+  }
+  atomic_store(&s->wake.pending, 1);
+  pthread_mutex_lock(&s->calls_lock);
+  for (rclem_call *c = s->calls; c; c = c->next) {
+    em_task *t = atomic_exchange(&c->waiter.task, NULL);
+    if (t) {
+      em_complete_int(t, RCLEM_OK);
+      break;
+    }
+  }
+  pthread_mutex_unlock(&s->calls_lock);
 }
 
 static void keepalive_cb(em_task *task, void *ctx) {
@@ -404,21 +429,7 @@ static void *wait_main(void *arg) {
         ready = ctx->ws.timers[k] == &s->rcl.timer;
       if (!ready) continue;
       s->watched = false;
-      if (atomic_load(&s->kind) == RCLEM_CLIENT) {
-        /* Wake one parked call; it drains for all (rcl_shim.h, client). */
-        atomic_store(&s->wake.pending, 1);
-        pthread_mutex_lock(&s->calls_lock);
-        for (rclem_call *c = s->calls; c; c = c->next) {
-          em_task *t = atomic_exchange(&c->waiter.task, NULL);
-          if (t) {
-            em_complete_int(t, RCLEM_OK);
-            break;
-          }
-        }
-        pthread_mutex_unlock(&s->calls_lock);
-      } else {
-        rclem_notify(&s->wake);
-      }
+      notify_ready(s);
     }
   }
   pthread_mutex_unlock(&ctx->ws_lock);
@@ -489,22 +500,12 @@ static void arm_wait_set(rclem_slot *s, em_task *task) {
 
 static void on_rmw_event(const void *user_data, size_t number_of_events) {
   (void)number_of_events; /* a hint: the waiter takes until empty */
-  rclem_slot *s = lookup((int64_t)(intptr_t)user_data);
-  if (!s) return; /* closed meanwhile */
-  if (atomic_load(&s->kind) == RCLEM_CLIENT) {
-    atomic_store(&s->wake.pending, 1);
-    pthread_mutex_lock(&s->calls_lock);
-    for (rclem_call *c = s->calls; c; c = c->next) {
-      em_task *t = atomic_exchange(&c->waiter.task, NULL);
-      if (t) {
-        em_complete_int(t, RCLEM_OK);
-        break;
-      }
-    }
-    pthread_mutex_unlock(&s->calls_lock);
-    return;
-  }
-  rclem_notify(&s->wake);
+  int64_t h = (int64_t)(intptr_t)user_data;
+  rclem_slot *s = slot_at(h);
+  if (!s) return;
+  atomic_fetch_add(&s->cb_busy, 1);
+  if (lookup(h) == s && !atomic_load(&s->closed)) notify_ready(s); /* else closed or freed */
+  atomic_fetch_sub(&s->cb_busy, 1);
 }
 
 /* ---- Context ---- */
@@ -843,16 +844,17 @@ void rclem_slot_close(int64_t h) {
   if (!s) return;
   rcl_node_t *node = s->node ? &s->node->rcl.node : NULL;
   int kind = atomic_load(&s->kind);
-  /* 1. No new wake-ups: clear the rmw callback (Fast DDS takes the listener mutex, so a callback in
-   *    progress finishes first; a later one would find a bumped generation anyway). */
+  /* 1. No new wake-ups: clear the rmw callback. */
   if (s->readiness == RCLEM_BY_RMW) {
     if (kind == RCLEM_SUBSCRIPTION) ignore(set_sub_cb(&s->rcl.subscription, NULL, NULL));
     if (kind == RCLEM_SERVICE) ignore(set_srv_cb(&s->rcl.service, NULL, NULL));
     if (kind == RCLEM_CLIENT) ignore(set_cli_cb(&s->rcl.client, NULL, NULL));
   }
   if (s->readiness == RCLEM_BY_WAIT_SET) ws_leave(s->ctx, s);
-  /* 2. Nobody can be waiting (the with that owned the entity has ended), but resolve defensively. */
+  /* 2. Nobody can be waiting (the with that owned the entity has ended), but resolve defensively.
+   *    shutdown_slot sets closed; then wait out a callback that counted itself before it saw that. */
   shutdown_slot(s);
+  while (atomic_load(&s->cb_busy) > 0) sched_yield();
   /* 3. Finalize. */
   switch (kind) {
     case RCLEM_PUBLISHER: ignore(rcl_publisher_fini(&s->rcl.publisher, node)); break;

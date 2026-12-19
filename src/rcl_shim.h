@@ -90,13 +90,21 @@
  *
  * Slots live in a process-wide table of chunks that are never freed while the process runs; a
  * handle is (generation << 32) | (index + 1). rmw callbacks get the handle as user_data, not a
- * pointer, and look the slot up: a callback that races with close finds a bumped generation and
- * does nothing. Close order: clear the rmw callback (setter with NULL), leave the wait set (and wait
- * until the wait thread is out of rcl_wait), complete any parked task with SHUTDOWN, rcl_*_fini,
- * bump the generation, free. Emela's with nesting guarantees entities close before their node, and
+ * pointer. A callback counts itself in the slot's cb_busy (the slot memory is never freed, so this
+ * is safe for any handle), then acts only if the handle is current and the slot not closed. Close
+ * sets closed and waits for cb_busy to reach 0, so no callback touches an entity after its close
+ * returns, even under an RMW that may still be inside the callback when the setter returns (both
+ * sides are seq_cst: either the callback sees closed, or close sees it counted). Taken from
+ * candidate A. Close order: clear the rmw callback (setter with NULL), leave the wait set (and wait
+ * until the wait thread is out of rcl_wait), complete any parked task with SHUTDOWN and set closed,
+ * wait for cb_busy == 0, rcl_*_fini, bump the generation, free. Emela's with nesting guarantees entities close before their node, and
  * nodes before the context; context_close joins the threads, then rcl_shutdown, rcl_context_fini.
  *
  * Locks, in order: rmw listener mutex -> calls_lock -> em_inbox_lock (inside em_complete_*);
+ * em_inbox_lock is a leaf (the runtime calls nothing and takes no lock under it), and no shim lock is
+ * held across an rcl call that may take an rmw mutex, so the DDS thread cannot close a cycle through
+ * us. (rmw_fastrtps has a cycle of its own between the reader's mutex and the callback mutex; it is
+ * there whenever an on-new-data callback is registered, whatever the callback does. See PR #1.)
  * sig.lock -> table.lock -> calls_lock; ws_lock -> calls_lock -> em_inbox_lock. The wait thread
  * holds ws_lock while it builds the wait set and while it notifies, never across rcl_wait. The
  * runtime thread holds ws_lock only to edit membership and for the close handshake (trigger the
@@ -197,6 +205,7 @@ typedef struct rclem_slot {
   struct rclem_slot *node; /* the owning node, for entities */
   rclem_readiness readiness;
   atomic_int closed; /* closing or context shut down: parks complete with SHUTDOWN */
+  atomic_int cb_busy; /* rmw callbacks running now; never reset (a stale one may still count) */
 
   rclem_waiter wake;        /* subscription, service, timer: the one waiter */
   rclem_waiter server_wake; /* client: wait_for_service */

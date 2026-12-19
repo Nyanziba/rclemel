@@ -258,8 +258,10 @@ does); codecs in Emela so generated types run under `emela test` on js.
   `self` of a generic handler (worked around by copying `self.slot` out). Report upstream?
 - The parenthesized multi-line `with (...)` of spec 8.3 is not implemented in 0.29.1; nodes with
   many entities get long lines or nested withs until it is.
-- Lock order rmw listener mutex -> `calls_lock` -> `em_inbox_lock` is believed safe; the subscriber
-  listener of rmw_fastrtps_cpp was not read.
+- Lock order rmw listener mutex -> `calls_lock` -> `em_inbox_lock`: no cycle passes through the
+  shim's locks (TSan under stress.sh, and `em_inbox_lock` is a leaf). rmw_fastrtps has a lock-order
+  cycle of its own (reader mutex and `on_new_message_m_`) whenever an on-new-data callback is
+  registered; it has not hung a run without TSan (PR #1).
 - `simulate` writes the private `Port` in a pub signature; 0.29.1 accepts it. If a later compiler
   rejects private effects in public signatures, `Port` becomes pub and documented as an SPI.
 - Wait-thread `rcl_wait` failure path is a TODO (should complete every watched waiter with ERROR).
