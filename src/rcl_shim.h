@@ -112,8 +112,10 @@
  * calls_lock while calling rcl (a DDS thread may hold the listener mutex and want calls_lock).
  *
  * Errors: rcutils' error state is per thread. Every external captures it into thread-local storage
- * at the failing call (rclem_last_error) and resets it; the wait thread's errors go to the context
- * and wake every waiter with ERROR.
+ * at the failing call (rclem_last_error) and resets it. A failed rcl_wait stops the wait thread: it
+ * records the text in ws_error, sets ws_failed and wakes every task parked on a member; their next
+ * park (and any later park of a wait-set entity) fails with that text, set on the runtime thread.
+ * arm_wait_set checks ws_failed under ws_lock, so a park that races the failure still wakes.
  */
 #ifndef RCLEM_SHIM_H
 #define RCLEM_SHIM_H
@@ -253,6 +255,7 @@ struct rclem_ctx {
   bool ws_running;
   bool ws_in_wait; /* the wait thread is inside rcl_wait with a snapshot of members */
   uint64_t ws_epoch; /* bumped each time the wait thread leaves rcl_wait */
+  atomic_int ws_failed; /* rcl_wait failed and the wait thread stopped; ws_error says why */
   rcl_guard_condition_t ws_wake;
   rcl_wait_set_t ws;
   rclem_slot *ws_members; /* slots served by the wait thread */

@@ -264,7 +264,6 @@ does); codecs in Emela so generated types run under `emela test` on js.
   registered; it has not hung a run without TSan (PR #1).
 - `simulate` writes the private `Port` in a pub signature; 0.29.1 accepts it. If a later compiler
   rejects private effects in public signatures, `Port` becomes pub and documented as an SPI.
-- Wait-thread `rcl_wait` failure path is a TODO (should complete every watched waiter with ERROR).
 - Is a single consumer per subscription acceptable, or should `take` serialize concurrent takers?
 
 ## Next implementation step

@@ -356,6 +356,18 @@ static void request_shutdown(rclem_ctx *ctx) {
 
 /* ---- The wait thread ---- */
 
+/* The wait thread failed (ws_lock held): wake every task parked on a member, client calls included.
+ * Their next park fails with ws_error (rclem_slot_park). */
+static void ws_fail_members(rclem_ctx *ctx) {
+  for (rclem_slot *s = ctx->ws_members; s; s = s->ws_next) {
+    s->watched = false;
+    rclem_notify(&s->wake);
+    pthread_mutex_lock(&s->calls_lock);
+    for (rclem_call *c = s->calls; c; c = c->next) claim_and_complete(&c->waiter, RCLEM_OK);
+    pthread_mutex_unlock(&s->calls_lock);
+  }
+}
+
 static void *wait_main(void *arg) {
   rclem_ctx *ctx = arg;
   rcl_allocator_t alloc = rcl_get_default_allocator();
@@ -409,9 +421,9 @@ static void *wait_main(void *arg) {
       snprintf(ctx->ws_error, sizeof ctx->ws_error, "rcl_wait: %s",
                rcutils_error_is_set() ? rcutils_get_error_string().str : "unknown error");
       rcutils_reset_error();
-      /* TODO: complete every watched waiter with RCLEM_ERROR (the error text is ws_error, which
-       * rclem_last_error reports when tl_error is empty) and stop serving. */
-      continue;
+      atomic_store(&ctx->ws_failed, 1);
+      ws_fail_members(ctx);
+      break;
     }
     /* Ready entities: stop watching and notify, timers first. The runtime resumes tasks in the order
      * of their completions, so a timer runs before the subscriptions that were ready with it.
@@ -490,11 +502,13 @@ static void ws_leave(rclem_ctx *ctx, rclem_slot *s) {
   pthread_mutex_unlock(&ctx->ws_lock);
 }
 
-/* park's arm_after for wait-set entities: watch, and make the wait thread rebuild. */
+/* park's arm_after for wait-set entities: watch, and make the wait thread rebuild. If the wait thread
+ * has failed, nobody will look: pending makes park complete the task, and its next park fails. */
 static void arm_wait_set(rclem_slot *s, em_task *task) {
   (void)task;
   pthread_mutex_lock(&s->ctx->ws_lock);
   s->watched = true;
+  if (atomic_load(&s->ctx->ws_failed)) atomic_store(&s->wake.pending, 1);
   pthread_mutex_unlock(&s->ctx->ws_lock);
   ignore(rcl_trigger_guard_condition(&s->ctx->ws_wake));
 }
@@ -1238,6 +1252,10 @@ void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
   rclem_slot *s = lookup(h);
   if (!s) {
     em_complete_int(task, fail_msg("stale entity handle"));
+    return;
+  }
+  if (s->readiness == RCLEM_BY_WAIT_SET && atomic_load(&s->ctx->ws_failed)) {
+    em_complete_int(task, fail_msg("%s", s->ctx->ws_error));
     return;
   }
   int kind = atomic_load(&s->kind);
