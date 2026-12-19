@@ -71,7 +71,7 @@ and give each process its enclave:
 ```sh
 ros2 security create_keystore ~/keystore
 ros2 security create_enclave ~/keystore /talker_listener/talker
-export ROS_SECURITY_KEYSTORE=~/keystore ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce
+export ROS_SECURITY_KEYSTORE=$HOME/keystore ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce
 ./run.sh run -- talker --ros-args --enclave /talker_listener/talker
 ```
 
@@ -95,5 +95,5 @@ Under `Enforce`, these mistakes make `Rcl` or the entity fail with an `RclError`
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
 - `./security_smoke.sh` runs Emela and rclcpp demo nodes under SROS2 `Enforce` (`ROS_DOMAIN_ID`, 77
   by default). It checks that secured nodes talk in both directions. It also checks that an
-  unsecured node and a node signed by another CA get nothing, and that an enclave without
-  permission is refused.
+  unsecured listener gets nothing, that a secured listener gets nothing from a talker signed by
+  another CA, and that the three errors above happen.

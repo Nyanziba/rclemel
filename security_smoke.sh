@@ -49,8 +49,8 @@ T=(timeout -k 10 --preserve-status -s INT)
 fails=0
 
 # case_ <name> heard|silent|refused <listener command> -- <talker command>
-# Every case needs the talker to have published. Its exit code is only printed: the rclcpp demo
-# talker can take over 3 s to stop after SIGINT with security on.
+# Every case needs the talker to have published at least 3 times. Its exit code is only printed:
+# with security on, the rclcpp demo talker can take over 10 s to stop after SIGINT.
 #   heard    the listener got at least one message
 #   silent   the listener ran until SIGINT (exit 0) and got nothing
 #   refused  the listener failed creating its subscription (access control) and got nothing
@@ -69,11 +69,11 @@ case_() {
   local le=$? heard
   heard=$(grep -c 'I heard' "$WORK/l.log")
   local ok=no
-  if grep -q Publishing "$WORK/t.log"; then
+  if [ "$(grep -c Publishing "$WORK/t.log")" -ge 3 ]; then
     case $expect in
       heard) [ "$heard" -gt 0 ] && ok=yes ;;
       silent) [ "$heard" -eq 0 ] && [ $le -eq 0 ] && ok=yes ;;
-      refused) [ "$heard" -eq 0 ] && [ $le -ne 0 ] && grep -q 'rcl_subscription_init' "$WORK/l.log" && ok=yes ;;
+      refused) [ "$heard" -eq 0 ] && [ $le -ne 0 ] && grep -q 'rcl_subscription_init: create_datareader() could not create data reader' "$WORK/l.log" && ok=yes ;;
     esac
   fi
   [ $ok = yes ] || fails=$((fails + 1))
@@ -115,6 +115,17 @@ if [ $code -ne 0 ] && grep -q 'RclError(message: "rcl_init: SECURITY ERROR' <<< 
 else
   fails=$((fails + 1))
   echo "FAIL refused Emela talker with a missing enclave, exit $code"
+  head -8 <<< "$out"
+fi
+
+# Enforce with no --enclave: enclave / has no keys, so the node fails to open.
+out=$("${SECURE[@]}" timeout 5 "$M" talker 2>&1)
+code=$?
+if [ $code -ne 0 ] && grep -q "rcl_node_init: couldn't find all security files" <<< "$out"; then
+  echo "PASS refused Emela talker with no --enclave, exit $code"
+else
+  fails=$((fails + 1))
+  echo "FAIL refused Emela talker with no --enclave, exit $code"
   head -8 <<< "$out"
 fi
 
