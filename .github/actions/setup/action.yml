@@ -14,7 +14,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ~/.emela
-        key: emela-${{ env.EMELA_VERSION }}-${{ hashFiles('Pome.toml') }}
+        key: emela-${{ env.EMELA_VERSION }}-${{ env.EMELA_SHA256 }}-${{ hashFiles('Pome.toml') }}
     - name: Emela ${{ env.EMELA_VERSION }}
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash

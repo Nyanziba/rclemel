@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -65,7 +65,7 @@ jobs:
         run: EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build
       - name: stress.sh on the TSan build
         env:
-          TSAN_OPTIONS: log_path=/tmp/tsan/report
+          TSAN_OPTIONS: log_path=/tmp/tsan/report suppressions=tools/tsan.supp
         run: mkdir -p /tmp/tsan && ./stress.sh
       - uses: actions/upload-artifact@v4
         if: failure()

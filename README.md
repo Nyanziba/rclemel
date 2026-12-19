@@ -69,7 +69,8 @@ in `~/.emela/bin/emela`.
   It exits 1 when a check fails.
 - `./stress.sh [rounds]` loads the wake protocol: cancels racing completions, SIGINT mid-stream, a
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
-  `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
+  `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first, and run with
+  `TSAN_OPTIONS=suppressions=tools/tsan.supp` to mute rmw_fastrtps's own lock-order cycle.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
 - CI (`.github/workflows/ci.yml`) runs these scripts, and `driven_smoke.sh` where it exists, on
   every pull request (drafts too) and on pushes to main, in the `ros:lyrical-ros-base` container on
