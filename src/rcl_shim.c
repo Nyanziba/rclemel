@@ -165,7 +165,8 @@ static void rclem_notify(rclem_waiter *w) {
   claim_and_complete(w, RCLEM_OK);
 }
 
-/* Any thread: the entity may have data. A client wakes ONE parked call, which drains for all. */
+/* Any thread: the entity may have data. A client wakes every parked call and the first to run
+ * drains for all: a call woken alone may be interrupted before it runs, stranding the rest. */
 static void notify_ready(rclem_slot *s) {
   if (atomic_load(&s->kind) != RCLEM_CLIENT) {
     rclem_notify(&s->wake);
@@ -173,13 +174,7 @@ static void notify_ready(rclem_slot *s) {
   }
   atomic_store(&s->wake.pending, 1);
   pthread_mutex_lock(&s->calls_lock);
-  for (rclem_call *c = s->calls; c; c = c->next) {
-    em_task *t = atomic_exchange(&c->waiter.task, NULL);
-    if (t) {
-      em_complete_int(t, RCLEM_OK);
-      break;
-    }
-  }
+  for (rclem_call *c = s->calls; c; c = c->next) claim_and_complete(&c->waiter, RCLEM_OK);
   pthread_mutex_unlock(&s->calls_lock);
 }
 
@@ -1242,8 +1237,8 @@ em_bytes rclem_slot_take_response(int64_t h, int64_t seq) {
     p = &c->next;
   }
   pthread_mutex_unlock(&s->calls_lock);
-  /* The wait thread stops watching a ready client and wakes one call. If that call is served and
-   * leaves, the calls still parked need the client watched again, or their responses sit unread. */
+  /* The wait thread stops watching a ready client. Calls still parked when this one leaves need
+   * the client watched again, or their responses sit unread. */
   if (others_parked && s->readiness == RCLEM_BY_WAIT_SET) arm_wait_set(s, NULL);
   if (failed) return no_bytes(fail_msg("rmw_serialize: could not serialize the response"));
   if (!out.data) set_status(RCLEM_EMPTY);

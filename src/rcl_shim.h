@@ -73,14 +73,16 @@
  *               into a struct allocated with introspection size_of/init, rmw_serialize to CDR,
  *               returned as [n][request header (gid, sequence)][CDR]. The header round-trips
  *               through Emela, so C keeps no table of pending requests.
- * client        Readiness wakes ONE parked call (under calls_lock); that call's next
- *               rclem_slot_take_response drains every available response (rcl_take_response, no
- *               lock held while calling rcl), files each under its sequence number, and completes
- *               the other calls whose responses arrived. WaitSet: if calls are still parked after
- *               that take, it watches the client again (the wait thread stopped watching when it
- *               woke the one call). A cancelled call is freed by the next send or drain; its
- *               response, if it comes, matches no call and is dropped. A call whose request could
- *               not be sent is freed at once.
+ * client        Readiness wakes every parked call (under calls_lock). The first to run drains
+ *               every available response in rclem_slot_take_response (rcl_take_response, no lock
+ *               held while calling rcl), files each under its sequence number, and completes the
+ *               calls whose responses arrived; the others find nothing and park again. Waking one
+ *               call is not enough: it may be interrupted before it runs (the runtime discards its
+ *               completion), and then nobody drains. WaitSet: a call that parks again watches the
+ *               client again, and so does a take that leaves calls parked (the wait thread stopped
+ *               watching when it woke them). A cancelled call is freed by the next send or drain;
+ *               its response, if it comes, matches no call and is dropped. A call whose request
+ *               could not be sent is freed at once.
  * timer         Events: a timerfd (CLOCK_MONOTONIC, the clock of RCL_STEADY_TIME) armed with
  *               rcl_timer_get_time_until_next_call in ns, or disarmed while the timer is cancelled.
  *               park registers em_on_readable on it; the callback checks rcl_timer_is_ready
