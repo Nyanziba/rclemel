@@ -44,6 +44,13 @@ pub fn each[M: Message](topic: Topic[M], qos: Qos) -> Entry {
   Entry(line: "subscription #{topic.name} #{t.name} #{qos_fields(qos)} rclemel_on_message")
 }
 
+## `each` for a program's own adapter: the samples go to the export `adapter`, an `@export` fn that
+## calls `handle` (a program binds each adapter to one fn, so a second message handler needs one).
+pub fn each_to[M: Message](topic: Topic[M], qos: Qos, adapter: String) -> Entry {
+  t: TypeName[M] = Message.type_name()
+  Entry(line: "subscription #{topic.name} #{t.name} #{qos_fields(qos)} #{adapter}")
+}
+
 ## A timer that hands the latest sample of `latest` to the `@entry(Driven.on_tick)` fn every
 ## `period`. Ticks before the first sample are skipped.
 pub fn every[M](period: Duration, latest: Topic[M]) -> Entry {
@@ -89,9 +96,10 @@ pub fn on_tick[M: Message, E](app: fn(M) -> List[Out] fails E uses {}, latest: B
   handle(app, latest)
 }
 
-## Empty bytes ask which type the handler takes (C checks it against the table before rcl_init);
-## otherwise the sample is decoded as that type and the handler's messages become the reply.
-fn handle[M: Message, E](app: fn(M) -> List[Out] fails E uses {}, cdr: Bytes) -> Bytes {
+## The body of an adapter. Empty bytes ask which type the handler takes (C checks it against the
+## table before rcl_init); otherwise the sample is decoded as that type and the handler's messages
+## become the reply.
+pub fn handle[M: Message, E](app: fn(M) -> List[Out] fails E uses {}, cdr: Bytes) -> Bytes {
   t: TypeName[M] = Message.type_name()
   if Bytes.is_empty(cdr) {
     record("t", t.name)
