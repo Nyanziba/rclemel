@@ -12,8 +12,9 @@ ROS=${ROS_PREFIX:-/opt/ros/lyrical}
 source "$ROS/setup.bash"
 args=""
 for d in "$ROS"/include/*/; do args+=" -I$d"; done
+args+=" $PWD/src/driven/rclemel_driven.c"
 args+=" -L$ROS/lib -Wl,-rpath,$ROS/lib -lrcl -lrmw -lrmw_implementation -lrcutils -lrosidl_runtime_c -ldl ${EMELA_CC_EXTRA:-}"
-args+=" -Wl,--wrap=main -rdynamic $PWD/src/driven/rclemel_driven.c"
+args+=" -Wl,--wrap=main -rdynamic"
 export EMELA_CC_ARGS="$args"
 export FASTDDS_BUILTIN_TRANSPORTS=${FASTDDS_BUILTIN_TRANSPORTS:-SHM}
 cmd=${1:-run}; shift || true
