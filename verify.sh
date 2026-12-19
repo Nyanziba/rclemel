@@ -6,6 +6,7 @@ step() { echo "=== $*"; }
 step "emela check"; $E check; echo "exit $?"
 step "emela test --target js (no ROS, no C)"; $E test --target js 2>&1 | tail -3
 step "emela test --target native (no ROS headers or libraries)"; env -u EMELA_CC_ARGS $E test --target native 2>&1 | tail -3
+step "web build: the browser entry on Rosbridge (js)"; (cd web && $E build --target js 2>&1 | tail -3); echo "exit $?"
 step "native build with rcl"; ./run.sh build > build.log 2>&1; echo "exit $?"
 grep -E "error|rcl_shim\.c" build.log | head -30
 ls -la target/emela/native/main 2>&1
