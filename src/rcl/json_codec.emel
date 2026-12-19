@@ -3,8 +3,9 @@
 # Node code and the entity handlers speak CDR through `Port`, whatever the context. Over rosbridge a
 # message travels as JSON instead, so the context converts at its edge, by the ROS type name of the
 # entity: CDR to JSON on the way out, JSON to CDR on the way in. A message type takes part when it
-# derives `Encode` and `Decode` (its fields are the ROS fields, so the JSON is rosbridge's), and the
-# program lists it with `JsonCodec.of`. rosidl_generator_emela (#5) can generate both.
+# derives `Encode` and `Decode` (its fields are the ROS fields, which is rosbridge's JSON for the
+# hand-written types; `uint8[]` and `char[]`, which rosbridge sends as base64, will need more), and
+# the program lists it with `JsonCodec.of`. rosidl_generator_emela (#5) can generate both.
 
 import Std.Bytes.{Bytes}
 import Std.Dynamic.{DecodeError, Decode, Dynamic, Encode}

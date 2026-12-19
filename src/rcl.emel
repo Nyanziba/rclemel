@@ -957,8 +957,10 @@ type Bridge
 ## codec fails with RclError. Over rosbridge, nodes are only scopes (the graph sees the rosbridge
 ## node), QoS is the depth and whether it is transient local, `matched` fails, `taken_at` is None,
 ## and a client's server counts as ready (a call to a missing service fails with rosbridge's error).
-## Shutdown is `ros.shutdown()`, the bridge closing, or `shutdownAll()` of `rcl/rosbridge.mjs` (what
-## a page's Stop button calls); if rosbridge closes the connection, waits fail with RclError.
+## Shutdown is `ros.shutdown()` or `shutdownAll()` of `rcl/rosbridge.mjs` (what a page's Stop button
+## calls). If rosbridge closes the connection, waits and later operations fail with RclError, and
+## `wait_for_shutdown` returns. Two services of one name on one connection are refused (rosbridge
+## keeps one per name).
 pub handler Rosbridge(bridge: Bridge, codecs: Map[String, JsonCodec]): Ros + Port + Wait {
   init(url: String, codecs: List[JsonCodec]) {
     bridge = bridge_connect(url)
@@ -987,6 +989,7 @@ pub handler Rosbridge(bridge: Bridge, codecs: Map[String, JsonCodec]): Ros + Por
 
   fn open(node, spec) {
     b = self.bridge
+    bridge_check(b, bridge_status(b))
     raw = spec match {
       PublisherSpec(topic:, type_name:, qos:) -> {
         _ = codec_named(self.codecs, type_name)
@@ -1016,6 +1019,7 @@ pub handler Rosbridge(bridge: Bridge, codecs: Map[String, JsonCodec]): Ros + Por
 
   fn publish(slot, cdr) {
     b = self.bridge
+    bridge_check(b, bridge_status(b))
     json = to_json(codec_named(self.codecs, slot_type(b, slot)), cdr)
     bridge_check(b, bridge_publish(b, slot.raw, json))
   }

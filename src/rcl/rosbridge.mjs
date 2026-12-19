@@ -16,8 +16,9 @@ const CLIENT = 3;
 
 const bridges = new Set();
 
-// Resolves when the socket is open, or with the bridge in the error state when it cannot be.
-export function connect(url) {
+// Resolves when the socket is open, or with the bridge in the error state when it cannot be. A
+// shutdown while connecting resolves it shut down; an abandoned connect closes the socket.
+export function connect(url, signal) {
   return new Promise((resolve) => {
     const b = {
       ws: null,
@@ -38,21 +39,28 @@ export function connect(url) {
       return;
     }
     b.ws = ws;
+    b.settle = () => resolve(b);
+    bridges.add(b);
+    signal?.addEventListener("abort", () => {
+      if (b.state === "connecting") shutdown(b);
+    });
     ws.onopen = () => {
+      if (b.state !== "connecting") return;
       b.state = "open";
-      bridges.add(b);
       resolve(b);
     };
     ws.onmessage = (ev) => route(b, ev.data);
     ws.onerror = () => {
       if (b.state !== "connecting") return;
       b.state = "closed";
+      bridges.delete(b);
       b.error = `cannot connect to ${url}`;
       resolve(b);
     };
     ws.onclose = (ev) => {
       if (b.state === "connecting") {
         b.state = "closed";
+        bridges.delete(b);
         b.error = `cannot connect to ${url}`;
         resolve(b);
         return;
@@ -68,7 +76,7 @@ export function connect(url) {
 }
 
 export function connectError(b) {
-  return b.state === "open" ? "" : b.error;
+  return b.state === "closed" ? b.error : "";
 }
 
 export function lastError(b) {
@@ -82,10 +90,11 @@ export function shutdownAll() {
 
 export function shutdown(b) {
   if (b.state === "shutdown") return;
-  const wasOpen = b.state === "open";
+  const was = b.state;
   b.state = "shutdown";
   bridges.delete(b);
-  if (wasOpen) b.ws.close();
+  if (was === "open" || was === "connecting") b.ws.close();
+  if (was === "connecting") b.settle();
   wakeEverything(b);
 }
 
@@ -129,6 +138,10 @@ export function nodeClose(b, node) {
 export function entityOpen(b, node, kind, name, type, depth, latch) {
   const st = status(b);
   if (st !== OK) return 0n;
+  if (kind === SERVICE && [...b.slots.values()].some((o) => o.kind === SERVICE && o.name === name)) {
+    b.error = `${name} is already served on this rosbridge connection`;
+    return 0n;
+  }
   const id = b.nextSlot++;
   const s = { node, kind, name, type, depth, waiters: new Set(), inbox: [], seq: 0, responses: new Map() };
   const rid = `rclemel:${id}`;
@@ -142,7 +155,7 @@ export function entityOpen(b, node, kind, name, type, depth, latch) {
 export function timerOpen(b, node, periodMs) {
   if (status(b) !== OK) return 0n;
   const id = b.nextSlot++;
-  const period = Number(periodMs);
+  const period = Math.max(1, Number(periodMs));
   b.slots.set(id, { node, kind: "timer", waiters: new Set(), period, due: Date.now() + period, canceled: false, expected: 0, actual: 0 });
   return BigInt(id);
 }
@@ -333,8 +346,9 @@ function route(b, data) {
   if (typeof data !== "string") return;
   let m;
   try {
-    m = JSON.parse(data);
-  } catch {
+    m = JSON.parse(data, exactNumbers);
+  } catch (e) {
+    console.warn(`rclemel: dropped a rosbridge frame that does not parse (${e.message})`);
     return;
   }
   if (m.op === "publish") {
@@ -361,5 +375,15 @@ function route(b, data) {
     wake(s, OK);
   } else if (m.op === "status" && m.level === "error") {
     b.error = String(m.msg);
+    console.warn(`rclemel: rosbridge: ${b.error}`);
   }
+}
+
+// Keeps integers beyond 2^53 (int64, uint64 fields) as their digits when the frame is written back
+// out as text for Emela, whose JSON numbers are exact.
+function exactNumbers(_key, value, context) {
+  if (typeof value === "number" && !Number.isSafeInteger(value) && context?.source && JSON.rawJSON && /^-?\d+$/.test(context.source)) {
+    return JSON.rawJSON(context.source);
+  }
+  return value;
 }
