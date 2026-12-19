@@ -15,8 +15,9 @@
 #   time for `emela test`. Node code never names any of them.
 # - `Node(name:)` provides `NodeScope` by name; every entity opened inside it belongs to that node.
 # - Entities are handlers with a lifetime: `Publisher[M]`, `Subscription[M]`, `Timer`, `Service[Q, A]`,
-#   `Client[Q, A]`. Leaving the `with` destroys the entity; the with nesting is the destruction order
-#   rcl needs (entities, then nodes, then the context).
+#   `Client[Q, A]`, and `RawPublisher` / `RawSubscription` for CDR of a type named at run time.
+#   Leaving the `with` destroys the entity; the with nesting is the destruction order rcl needs
+#   (entities, then nodes, then the context).
 # - There are no callbacks. A task waits with a suspend operation (`take`, `tick`, `receive`, `call`);
 #   concurrency is `Task.Group` / `Task.all`; mutual exclusion across waits is a `Semaphore`.
 # - Shutdown (SIGINT, SIGTERM, `ros.shutdown()`) closes the context like a closed `Queue`: every wait
@@ -44,6 +45,10 @@ pub error Shutdown derive Show
 
 ## rcl or rmw refused: the text is rcutils' error string, captured on the thread that failed.
 pub error RclError(message: String) derive Show
+
+## A raw entity was opened with a type name that has no message type support here: the package is
+## not installed, it has no such message, or the name is not `pkg/msg/Name`.
+pub error UnknownType(type_name: String, reason: String) derive Show
 
 # ---- The context ----
 
@@ -93,6 +98,13 @@ pub effect Subscribe[M] {
   ## The next message if one has arrived.
   fn try_take() -> Option[M] fails Shutdown | CdrError | RclError
 }
+
+## A message as its CDR (encapsulation header included), with what the middleware said about it.
+pub type RawMessage(cdr: Bytes, info: MessageInfo) derive Eq, Show
+
+## When a message was published (`source_ns`, by the publisher's clock) and when it arrived
+## (`received_ns`), in nanoseconds since the Unix epoch. None when the middleware did not say.
+pub type MessageInfo(source_ns: Option[Int64], received_ns: Option[Int64]) derive Eq, Show
 
 ## One call of a timer: when it was due and when it ran, in nanoseconds of the timer's clock.
 pub type TimerEvent(expected_ns: Int64, actual_ns: Int64) derive Eq, Show
@@ -178,6 +190,11 @@ pub effect Port {
   ## When the message that the last `take` of a subscription returned arrived (rmw's
   ## received_timestamp); None if the middleware did not say.
   fn taken_at(slot: Slot) -> Option[Instant]
+  ## Fails unless `type_name` names a message type that this context can open. Raw entities call it
+  ## before they open, since their type name comes from the program at run time.
+  fn check_type(type_name: String) -> () fails UnknownType
+  ## When the message that the last `take` of a subscription returned was published and arrived.
+  fn taken_info(slot: Slot) -> MessageInfo
 }
 
 pub effect Wait {
@@ -265,6 +282,66 @@ pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
       Some(b) -> Some(Message.decode(b))
       None -> None
     }
+  }
+}
+
+## Publishes CDR on a topic whose type is named at run time (`"std_msgs/msg/String"`). The bytes go
+## to rmw as they are; subscriptions of that type, typed or raw, receive them. Opening fails with
+## UnknownType when the type is not installed.
+pub handler RawPublisher(slot: Slot): Publish[Bytes] {
+  init(topic: String, type_name: String, qos: Qos) {
+    port <- Port
+    node <- NodeScope
+    port.check_type(type_name)
+    Self(slot: port.open(node.id(), PublisherSpec(topic:, type_name:, qos:)))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  fn publish(message) {
+    port <- Port
+    port.publish(self.slot, message)
+  }
+}
+
+## Receives the CDR of each message on a topic whose type is named at run time, from typed and raw
+## publishers alike, with when it was published and arrived. Nothing is decoded, so `take` never
+## fails with CdrError. Opening fails with UnknownType when the type is not installed.
+pub handler RawSubscription(slot: Slot): Subscribe[RawMessage] {
+  init(topic: String, type_name: String, qos: Qos) {
+    port <- Port
+    node <- NodeScope
+    port.check_type(type_name)
+    Self(slot: port.open(node.id(), SubscriptionSpec(topic:, type_name:, qos:)))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  suspend fn take(resume) {
+    port <- Port
+    waits <- Wait
+    slot = self.slot
+    cdr = loop next() {
+      port.take(slot, True) match {
+        Some(b) -> b
+        None -> {
+          waits.wait(slot, NO_KEY)
+          next()
+        }
+      }
+    }
+    resume(RawMessage(cdr:, info: port.taken_info(slot)))
+  }
+
+  fn try_take() {
+    port <- Port
+    port.take(self.slot, False) |> Option.map(|b| RawMessage(cdr: b, info: port.taken_info(self.slot)))
   }
 }
 
@@ -544,6 +621,17 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
     if ns > 0 { Some(Instant.from_unix_milliseconds(ns / 1000000)) } else { None }
   }
 
+  fn check_type(type_name) {
+    if message_type_check(type_name) != 0 { fail UnknownType(type_name:, reason: last_error()) }
+  }
+
+  fn taken_info(slot) {
+    MessageInfo(
+      source_ns: known_ns(slot_taken_source_at(slot.raw)),
+      received_ns: known_ns(slot_taken_at(slot.raw)),
+    )
+  }
+
   suspend fn wait(slot, key, resume) {
     check(slot_park(slot.raw, key))
     resume(())
@@ -572,6 +660,11 @@ fn history(q: Qos) -> Int { Qos.history_code(q) }
 fn reliability(q: Qos) -> Int { Qos.reliability_code(q) }
 
 fn durability(q: Qos) -> Int { Qos.durability_code(q) }
+
+## A timestamp from C, where 0 means the middleware did not say.
+fn known_ns(ns: Int64) -> Option[Int64] {
+  if ns > 0 { Some(ns) } else { None }
+}
 
 ## Raises the failure that `status` reports.
 fn raise(status: Int) -> Never fails Shutdown | RclError {
@@ -722,6 +815,13 @@ fn slot_matched(slot: Int64) -> Int
 
 @external(c, "./rcl_shim.c", "rclem_slot_taken_at")
 fn slot_taken_at(slot: Int64) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_slot_taken_source_at")
+fn slot_taken_source_at(slot: Int64) -> Int64
+
+## 0 if `type_name` has message type support; otherwise `last_error` says why not.
+@external(c, "./rcl_shim.c", "rclem_message_type_check")
+fn message_type_check(type_name: String) -> Int
 
 @external(c, "./rcl_shim.c", "rclem_slot_park")
 suspend fn slot_park(slot: Int64, key: Int64) -> Int
@@ -876,6 +976,21 @@ pub handler TestRos: Ros + Port + Wait {
   fn taken_at(slot) {
     st <- State[World]
     Sim.taken_at(st.get(), Int64.to_int(slot.raw)) |> Option.map(Instant.from_unix_milliseconds)
+  }
+
+  # Without type support to look up, a name of the right shape is a known type.
+  fn check_type(type_name) {
+    String.split(type_name, "/") match {
+      [pkg, kind, name] where pkg != "" && kind != "" && name != "" -> ()
+      _ -> fail UnknownType(type_name:, reason: "not an interface type name (pkg/msg/Name)")
+    }
+  }
+
+  # Delivery is instant on virtual time: a message arrives when it is published.
+  fn taken_info(slot) {
+    st <- State[World]
+    at = Sim.taken_at(st.get(), Int64.to_int(slot.raw)) |> Option.map(|ms| ms * 1000000)
+    MessageInfo(source_ns: at, received_ns: at)
   }
 
   # Looks, and sleeps on virtual time until the next due time (or POLL_MS) when nothing is there.

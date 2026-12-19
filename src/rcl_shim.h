@@ -240,6 +240,7 @@ typedef struct rclem_slot {
   int timer_fd;                                   /* Events timers; -1 otherwise */
   uint32_t burst;                                 /* takes in a row, runtime thread only */
   int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
+  int64_t taken_source_at; /* its source_timestamp, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
 } rclem_slot;
 
@@ -282,6 +283,8 @@ bool rclem_context_is_shutdown(void *ctx);
 void rclem_context_park(void *ctx, em_task *task);
 
 int64_t rclem_node_open(void *ctx, const char *name);
+/* RCLEM_OK if `type_name` (pkg/msg/Name) has message type support here; RCLEM_ERROR otherwise. */
+int32_t rclem_message_type_check(const char *type_name);
 void rclem_node_close(int64_t node);
 
 int64_t rclem_publisher_open(int64_t node, const char *topic, const char *type_name, int32_t history,
@@ -311,6 +314,7 @@ void rclem_slot_timer_reset(int64_t slot);
 bool rclem_slot_server_ready(int64_t slot);
 int32_t rclem_slot_matched(int64_t slot);
 int64_t rclem_slot_taken_at(int64_t slot);
+int64_t rclem_slot_taken_source_at(int64_t slot);
 void rclem_slot_park(int64_t slot, int64_t key, em_task *task);
 void rclem_slot_park_server(int64_t slot, em_task *task);
 

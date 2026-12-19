@@ -137,6 +137,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->burst = 0;
     s->yield = false;
     s->taken_at = 0;
+    s->taken_source_at = 0;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -707,6 +708,13 @@ static const rosidl_message_type_support_t *message_types(const char *type_name,
   return f ? f() : NULL;
 }
 
+int32_t rclem_message_type_check(const char *type_name) {
+  set_status(RCLEM_OK);
+  if (message_types(type_name, "")) return RCLEM_OK;
+  if (tl_status != RCLEM_ERROR) fail_msg("no message type support for `%s`", type_name);
+  return RCLEM_ERROR;
+}
+
 static bool service_types(const char *type_name, rclem_srv_types *out) {
   typedef const rosidl_service_type_support_t *(*get_srv)(void);
   get_srv f = (get_srv)typesupport_symbol("rosidl_typesupport_c", type_name, "service", "");
@@ -993,6 +1001,7 @@ em_bytes rclem_slot_take(int64_t h, bool capped) {
   }
   if (capped) s->burst++;
   s->taken_at = info.received_timestamp;
+  s->taken_source_at = info.source_timestamp;
   return (em_bytes){msg.buffer, msg.buffer_length}; /* ownership passes to the runtime */
 }
 
@@ -1261,6 +1270,13 @@ int32_t rclem_slot_matched(int64_t h) {
 int64_t rclem_slot_taken_at(int64_t h) {
   rclem_slot *s = lookup(h);
   return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_at : 0;
+}
+
+/* When the message that the last take returned was published (rmw's source_timestamp, ns since
+ * the Unix epoch); 0 if unknown. */
+int64_t rclem_slot_taken_source_at(int64_t h) {
+  rclem_slot *s = lookup(h);
+  return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_source_at : 0;
 }
 
 /* ---- Parking (runtime thread) ---- */
