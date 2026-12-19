@@ -20,6 +20,13 @@ if [ -x target/emela/native/main ]; then
   export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM
   M=target/emela/native/main
   T="timeout --preserve-status -s INT"
+  echo "logs: --log-level emela_logs:=error keeps error and fatal only; /rosout carries them"
+  $T 1.5 $M logs --ros-args --log-level emela_logs:=error > g.log 2>&1
+  echo "error $(grep -c 'error record' g.log), fatal $(grep -c 'fatal record' g.log), warn $(grep -c 'warn record' g.log), info $(grep -c 'info record' g.log)"
+  $T 12 $M logs > /dev/null 2>&1 & G=$!
+  sleep 1
+  timeout -s INT 8 ros2 topic echo --once --no-daemon /rosout rcl_interfaces/msg/Log 2>&1 | grep -E "^name:"
+  kill -INT $G; wait $G
   for pair in "listener ticker" "listener_ws ticker_ws" "listener_ws ticker" "listener ticker_ws"; do
     set -- $pair
     $T 5 $M $1 > l.log 2>&1 & L=$!

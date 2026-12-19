@@ -302,6 +302,9 @@ with Process, Rcl(executor: Events), Node(name: "talker") {
 - TestRos keeps each record that passes its logger's level. `Sim.logs(world)` returns them, oldest
   first, as `Logged(logger:, severity:, message:, at_ms:)`. TestRos does not read `--log-level`; a
   test sets a level with `Rcl.set_log_level`.
+- Logging is set up by the first `Rcl` context of the process, so only its `--log-level` applies.
+  If the log directory (`~/.ros/log`) is not writable, the context fails to start; pass
+  `--ros-args --disable-external-lib-logs` there.
 - `./run.sh run -- logs` logs a record at each severity once a second, for trying out levels and
   `ros2 topic echo /rosout`.
 
