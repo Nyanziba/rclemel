@@ -1,5 +1,5 @@
 #!/bin/bash
-#   ./layers.sh            build, then run each case
+#   ./layers.sh            build, then run each case; exits 1 if any expectation fails
 #   ./layers.sh --no-build
 cd "$(dirname "$0")"
 [ "$1" = "--no-build" ] || { ./run.sh build > build.log 2>&1 || { tail -30 build.log; exit 1; }; }
@@ -8,33 +8,54 @@ export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM
 M=target/emela/native/main
 T="timeout --preserve-status -s INT"
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+failed=0
+expect() {
+  if [ "$2" = "$3" ]; then echo "ok   $1: $2"; else echo "FAIL $1: got $2, want $3"; failed=1; fi
+}
 printf '{"executor": "waitset", "layers": [{"trace": {"tag": "ws"}}]}' > "$tmp/waitset.json"
 printf '{"executor": "events", "layers": [{"record": {"path": "run.trace"}}]}' > "$tmp/unknown_layer.json"
 printf '{"executor": "static"}' > "$tmp/unknown_executor.json"
+printf '{"executor": "events", "layers": [{"trace": {"tga": "x"}}]}' > "$tmp/unknown_field.json"
 
 echo "=== test base inside the real binary (TestRos arm of Layers.run)"
-$M layered config/test.json echo > "$tmp/out" 2> "$tmp/err"; echo "exit $?"
-cat "$tmp/out"; grep -E '\] (open|publish) ' "$tmp/err"
+$M layered config/test.json echo > "$tmp/out" 2> "$tmp/err"
+expect "exit" "$?" 0
+expect "heard" "$(grep -c '^heard echo' "$tmp/out")" 3
+expect "publish lines, outer then inner" "$(grep '\] publish ' "$tmp/err" | cut -d']' -f1 | tr -d '[' | tr '\n' ' ')" "outer inner outer inner outer inner "
 
-for bad in unknown_layer unknown_executor; do
+for bad in unknown_layer unknown_executor unknown_field; do
   echo "=== $bad: fails before the context opens"
-  $M layered "$tmp/$bad.json" listener; echo "exit $?"
+  $M layered "$tmp/$bad.json" listener 2> "$tmp/err"
+  expect "exit" "$?" 1
+  head -1 "$tmp/err"
 done
 
 echo "=== events: traced listener <- plain ticker"
 $T 5 $M layered config/trace.json listener > "$tmp/out" 2> "$tmp/err" & L=$!
 sleep 1
 $T 3 $M ticker > /dev/null 2>&1
-wait $L; echo "listener exit $?, heard $(grep -c 'I heard' "$tmp/out"), traced takes $(grep -c '\] take ' "$tmp/err")"
-head -3 "$tmp/err"
+wait $L
+expect "listener exit" "$?" 0
+heard=$(grep -c 'I heard' "$tmp/out")
+expect "traced takes equal messages heard" "$(grep -c '\] take ' "$tmp/err")" "$heard"
+[ "$heard" -ge 4 ] || { echo "FAIL heard only $heard"; failed=1; }
 
 echo "=== waitset: traced ticker -> plain listener"
 $T 5 $M listener > "$tmp/out" 2>&1 & L=$!
 sleep 1
-$T 3 $M layered "$tmp/waitset.json" ticker > /dev/null 2> "$tmp/err"; t=$?
-wait $L; echo "ticker exit $t, listener exit $?, heard $(grep -c 'I heard' "$tmp/out"), traced publishes $(grep -c '\] publish ' "$tmp/err")"
-head -3 "$tmp/err"
+$T 3 $M layered "$tmp/waitset.json" ticker > /dev/null 2> "$tmp/err"
+expect "ticker exit" "$?" 0
+wait $L
+expect "listener exit" "$?" 0
+published=$(grep -c '\] publish ' "$tmp/err")
+heard=$(grep -c 'I heard' "$tmp/out")
+[ "$published" -ge 4 ] && [ "$heard" -ge 4 ] && echo "ok   traced publishes $published, heard $heard" || { echo "FAIL traced publishes $published, heard $heard"; failed=1; }
 
 echo "=== events: echo through a trace"
-$M layered config/trace.json echo 2> "$tmp/err"; echo "exit $?, traced publishes $(grep -c '\] publish ' "$tmp/err")"
-rm -rf "$tmp"
+$M layered config/trace.json echo > "$tmp/out" 2> "$tmp/err"
+expect "exit" "$?" 0
+expect "heard" "$(grep -c '^heard echo' "$tmp/out")" 3
+expect "traced publishes" "$(grep -c '\] publish ' "$tmp/err")" 3
+
+exit $failed

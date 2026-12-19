@@ -2,9 +2,11 @@
 # stacks the layers from the outside in, and where a trace sits relative to a dropping layer decides
 # what it sees.
 
-import Rcl.{Node, Port, Publisher, RclError, Shutdown, Subscription, WaitSet}
+import Examples.AddTwoInts
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{Client, Node, Port, Publisher, RclError, Service, Shutdown, Subscription, WaitSet}
 import Rcl.Layers
-import Rcl.Layers.{Config, Real, Simulated, Trace, UnknownExecutor, UnknownLayer}
+import Rcl.Layers.{Config, Real, Simulated, Trace, UnknownExecutor, UnknownField, UnknownLayer}
 import Rcl.Interface.{CdrError}
 import Rcl.Qos
 import Rcl.Sim
@@ -13,6 +15,7 @@ import Std.Clock.{Clock}
 import Std.Dynamic.{DecodeError}
 import Std.Process.{StderrText, TestStderr}
 import Std.State.{State}
+import Std.Task.{Task}
 
 @test
 fn a_config_lists_its_layers_from_the_outside_in() {
@@ -59,14 +62,35 @@ fn a_layer_with_two_keys_is_rejected() {
 }
 
 @test
+fn a_misspelled_key_fails_with_its_name() {
+  outcome = {
+    Layers.parse("{\"executor\": \"test\", \"layer\": [{\"trace\": {}}]}")
+    "parsed"
+  } escape {
+    UnknownField(name:, of:) -> "unknown field #{name} of #{of}"
+  }
+  assert outcome == "unknown field layer of config"
+}
+
+@test
+fn a_misspelled_layer_field_fails_with_its_name() {
+  outcome = {
+    Layers.parse("{\"executor\": \"test\", \"layers\": [{\"trace\": {\"tga\": \"wire\"}}]}")
+    "parsed"
+  } escape {
+    UnknownField(name:, of:) -> "unknown field #{name} of #{of}"
+  }
+  assert outcome == "unknown field tga of trace"
+}
+
+@test
 fn the_config_stacks_the_layers_from_the_outside_in() {
   config = Layers.parse(
     "{\"executor\": \"test\", \"layers\": [{\"trace\": {\"tag\": \"outer\"}}, {\"trace\": {\"tag\": \"inner\"}}]}",
   )
   ((heard, _), err) = State.run(StderrText(text: ""), || with TestStderr { Layers.simulate(config.layers, send_and_hear) })
   assert heard == ["m1", "m2", "m3", "m4"]
-  assert tags_of(err, "publish") == ["inner", "outer", "inner", "outer", "inner", "outer", "inner", "outer"]
-  assert tags_of(err, "open") == ["outer", "inner", "outer", "inner"]
+  assert tags_of(err, "publish") == ["outer", "inner", "outer", "inner", "outer", "inner", "outer", "inner"]
 }
 
 @test
@@ -87,6 +111,31 @@ fn a_trace_inside_a_dropping_layer_sees_everything_the_node_sends() {
   assert heard == ["m1", "m3"]
   assert List.length(Sim.sent_on(world, "/scan")) == 2
   assert tags_of(err, "publish") == ["intent", "intent", "intent", "intent"]
+}
+
+@test
+fn a_service_call_goes_through_the_trace() {
+  ((sum, _), err) = State.run(StderrText(text: ""), || with TestStderr {
+    Layers.simulate([Trace(tag: "t")], || {
+      with Node(name: "server") {
+        with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+          with tasks = Task.Group {
+            tasks.start(|| AddTwoInts.serve_adds(add))
+            with Node(name: "client") {
+              with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+                AddTwoInts.ask(client, 2, 3)
+              }
+            }
+          }
+        }
+      }
+    })
+  })
+  assert sum == Some(5)
+  assert tags_of(err, "take_request") == ["t"]
+  assert tags_of(err, "send_response") == ["t"]
+  assert tags_of(err, "send_request") == ["t"]
+  assert tags_of(err, "take_response") == ["t"]
 }
 
 fn send_and_hear() -> List[String] fails Shutdown | RclError | CdrError {

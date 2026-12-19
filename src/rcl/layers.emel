@@ -70,9 +70,14 @@ pub error UnknownExecutor(name: String) derive Show
 ## A layer's key names no `Layer`.
 pub error UnknownLayer(name: String) derive Show
 
+## The key `name` is not a field of `of`: the config, or the layer named `of`.
+pub error UnknownField(name: String, of: String) derive Show
+
 ## Reads a config from JSON text: `executor` is required, `layers` defaults to none.
-pub fn parse(text: String) -> Config fails SyntaxError | DecodeError | UnknownExecutor | UnknownLayer {
+pub fn parse(text: String) -> Config
+  fails SyntaxError | DecodeError | UnknownExecutor | UnknownLayer | UnknownField {
   doc = Json.parse(text)
+  only(doc, "config", ["executor", "layers"])
   base = Dynamic.field(doc, "executor", Dynamic.string) match {
     "events" -> Real(executor: Events)
     "waitset" -> Real(executor: WaitSet)
@@ -87,15 +92,29 @@ pub fn parse(text: String) -> Config fails SyntaxError | DecodeError | UnknownEx
   Config(base:, layers:)
 }
 
-fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer {
+fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer | UnknownField {
   one_key = d match {
     Fields(m) -> Map.to_list(m)
     _ -> []
   }
   one_key match {
-    [("trace", v)] -> Trace(tag: Option.or(Option.map(Dynamic.lookup(v, "tag"), Dynamic.string), "trace"))
+    [("trace", v)] -> {
+      only(v, "trace", ["tag"])
+      Trace(tag: Option.or(Option.map(Dynamic.lookup(v, "tag"), Dynamic.string), "trace"))
+    }
     [(name, _)] -> fail UnknownLayer(name:)
     _ -> fail DecodeError(expected: "an object with one key, the layer's name", actual: d, path: [])
+  }
+}
+
+fn only(d: Dynamic, of: String, fields: List[String]) -> () fails UnknownField {
+  keys = d match {
+    Fields(m) -> List.map(Map.to_list(m), |(k, _)| k)
+    _ -> []
+  }
+  List.find(keys, |k| !List.any(fields, |f| f == k)) match {
+    Some(name) -> fail UnknownField(name:, of:)
+    None -> ()
   }
 }
 
@@ -123,16 +142,17 @@ pub fn simulate[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Rcl
 }
 
 ## Runs `body` inside `layers`, the first outermost.
-pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, R }) -> A
+pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, R }) -> A
   fails E
-  uses { Port, Stderr, R } {
+  uses { Port, Wait, Stderr, R } {
   layers match {
     [] -> body()
     [Trace(tag:), ..rest] -> with Tracer(tag:) { stack(rest, body) }
   }
 }
 
-## The handler of `Layer.Trace`. Queries (`server_ready`, `matched`, `taken_at`) and takes that
+## The handler of `Layer.Trace`. A line means the operation returned, so of two traces the one
+## nearer the base writes first. Queries (`server_ready`, `matched`, `taken_at`) and takes that
 ## return nothing pass without a line.
 pub handler Tracer(tag: String): Port {
   init(tag: String) { Self(tag:) }
@@ -146,8 +166,8 @@ pub handler Tracer(tag: String): Port {
 
   fn close_node(node) {
     outer <- Port
-    note(self.tag, "close_node")
     outer.close_node(node)
+    note(self.tag, "close_node")
   }
 
   fn open(node, spec) {
@@ -159,14 +179,14 @@ pub handler Tracer(tag: String): Port {
 
   fn close(slot) {
     outer <- Port
-    note(self.tag, "close #{slot}")
     outer.close(slot)
+    note(self.tag, "close #{slot}")
   }
 
   fn publish(slot, cdr) {
     outer <- Port
-    note(self.tag, "publish #{slot} #{Bytes.size(cdr)} bytes")
     outer.publish(slot, cdr)
+    note(self.tag, "publish #{slot} #{Bytes.size(cdr)} bytes")
   }
 
   fn take(slot, capped) {
@@ -191,8 +211,8 @@ pub handler Tracer(tag: String): Port {
 
   fn send_response(slot, header, cdr) {
     outer <- Port
-    note(self.tag, "send_response #{slot} #{Bytes.size(cdr)} bytes")
     outer.send_response(slot, header, cdr)
+    note(self.tag, "send_response #{slot} #{Bytes.size(cdr)} bytes")
   }
 
   fn send_request(slot, cdr) {
@@ -224,14 +244,14 @@ pub handler Tracer(tag: String): Port {
 
   fn cancel_timer(slot) {
     outer <- Port
-    note(self.tag, "cancel_timer #{slot}")
     outer.cancel_timer(slot)
+    note(self.tag, "cancel_timer #{slot}")
   }
 
   fn reset_timer(slot) {
     outer <- Port
-    note(self.tag, "reset_timer #{slot}")
     outer.reset_timer(slot)
+    note(self.tag, "reset_timer #{slot}")
   }
 
   fn server_ready(slot) {

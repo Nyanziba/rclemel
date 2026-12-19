@@ -30,7 +30,9 @@ also sees CDR bytes, which a recorder can write as they are.
 
 1. Add a case to `Layer`, with the fields its config holds.
 2. Add its parse case to `parse_layer`: the key is the layer's name and the value holds its fields.
-3. Write its handler of `Port`. Each operation does its work and forwards to `outer <- Port`.
+3. Write its handler of `Port`, or of `Port + Wait` if it suspends or watches wake-ups (a delay, a
+   record of wake order). Each operation does its work and forwards to `outer <- Port` (or
+   `outer <- Wait`). `stack` already lets `Wait` through, so its signature does not change.
 4. Add its arm to `stack`. The match is exhaustive, so step 1 without this step does not compile.
 5. Add what the handler requires (for example `State[Int]` for a seeded generator) to the `uses` of
    `stack`, `simulate` and `run`.
@@ -38,7 +40,8 @@ also sees CDR bytes, which a recorder can write as they are.
 ## What the types guarantee, and what the config chooses
 
 - The config can only choose among handlers compiled into the program. An unknown name fails at
-  startup with `UnknownExecutor` or `UnknownLayer`. Every `Layer` the parser can return has a
+  startup with `UnknownExecutor`, `UnknownLayer` or `UnknownField` (a misspelled key, which would
+  otherwise run a fault test with no faults). Every `Layer` the parser can return has a
   handler, because the match in `stack` is exhaustive.
 - Node code is typed against `Port`, `Wait` and the entity effects only. The `uses` of `run` is the
   union of every layer's requirements, whether or not the config uses that layer.
@@ -48,10 +51,10 @@ also sees CDR bytes, which a recorder can write as they are.
 
 ## Order
 
-`layers` lists layers from the outside in. A call from the node reaches the innermost layer first,
-and a result returns through the outermost layer last. A layer that writes before it forwards
-(`trace` on `publish`) therefore writes inner first. A layer that writes after the call returns
-(`trace` on `open`) writes outer first. `test/layers_test.emel` checks both.
+`layers` lists layers from the outside in. A call from the node reaches the innermost layer first
+and the base last, and its result comes back through the outermost layer first. `trace` writes a
+line after the operation returns, so a line means the operation succeeded, and of two traces the
+outer one writes first. `test/layers_test.emel` checks this with two traces from a config.
 
 Against a layer that drops publishes:
 
@@ -81,8 +84,9 @@ effects as a type parameter (E4009). So every layer forwards each `Port` operati
 - `Port` operations are `fn`, so they cannot suspend (E4303). A record layer cannot write a file
   from inside `publish`. It buffers in `State` and writes when the run ends, or it suspends on the
   `Wait` side.
-- A delay belongs on `Wait`, the one suspension point. A timing layer handles `Port + Wait`, and
-  `stack` provides both for that arm.
+- A delay belongs on `Wait`, the one suspension point. A timing layer handles `Port + Wait`.
+  `stack` takes and provides both, and a `Port + Wait` handler in its match type-checks (checked
+  by making `Tracer` one, then reverting).
 - In a layer handler with a type parameter, do not use a value of that type inside `loop`
   (emela-lang/emela#1150). The build fails on js and native.
 - `run` links rcl because of the `Real` arm, even for a `test` config. Tests under `emela test`

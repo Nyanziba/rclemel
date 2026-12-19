@@ -299,10 +299,11 @@ to the `Port` outside it, so it sees every publish, take, request and timer of e
 - `executor` is `events`, `waitset` (`Rcl(executor:)`) or `test` (TestRos on virtual time).
 - `layers` lists the layers from the outside in. The node's operations reach the last one first.
   It defaults to none, which is the production setting.
-- The one layer so far is `trace`: it writes each operation to stderr as `[tag] ...` and forwards
-  it. The tag defaults to `trace`.
-- An unknown executor or layer fails with `UnknownExecutor(name:)` or `UnknownLayer(name:)` before
-  the context opens. A layer that is not an object with one key fails with `DecodeError`.
+- The one layer so far is `trace`. It forwards each operation, then writes it to stderr as
+  `[tag] ...`. The tag defaults to `trace`.
+- An unknown executor, layer or key fails with `UnknownExecutor(name:)`, `UnknownLayer(name:)` or
+  `UnknownField(name:, of:)` before the context opens. A layer that is not an object with one key
+  fails with `DecodeError`.
 
 `src/examples/layered.emel` runs the examples' node logic under a config:
 
