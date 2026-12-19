@@ -4,10 +4,23 @@
 import Examples.AddTwoInts
 import Examples.Fusion
 import Examples.Listener
+import Examples.Stress
 import Examples.Talker
 import Examples.Ticker
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
-import Rcl.{Client, Events, Node, Publisher, Rcl, Service, Shutdown, Subscription, Timer, WaitSet}
+import Rcl.{
+  Client,
+  Events,
+  Executor,
+  Node,
+  Publisher,
+  Rcl,
+  Service,
+  Shutdown,
+  Subscription,
+  Timer,
+  WaitSet,
+}
 import Rcl.Qos
 import StdMsgs.{StringMsg}
 import Std.Console.{Console}
@@ -29,8 +42,20 @@ fn main() {
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
-      _ -> console.print_error_line("usage: main talker|listener|ticker|add_server|add_client|fusion|*_ws")
+      Some("stress_pub") -> Stress.flood(executor_named(args.get(1)))
+      Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
+      Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
+      _ -> console.print_error_line(
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|*_ws|stress_{pub,sub,call} [ws]",
+      )
     }
+  }
+}
+
+fn executor_named(name: Option[String]) -> Executor {
+  name match {
+    Some("ws") -> WaitSet
+    _          -> Events
   }
 }
 

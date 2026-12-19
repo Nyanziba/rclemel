@@ -1,0 +1,136 @@
+# stress: load for the wake protocol (stress.sh drives it). `flood` publishes as fast as it can;
+# `churn` runs subscribers that cut every wait short with a 1 ms Task.timeout (a cancel racing the
+# DDS thread's completion) and reopen their subscription every round (the callback is cleared while
+# samples arrive), next to a 10 ms timer; `hammer` calls add_two_ints with 1 ms timeouts. SIGINT
+# may land anywhere: each mode prints its counts and exits 0 when it ends on Shutdown.
+
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{
+  Call,
+  Client,
+  Executor,
+  Node,
+  Publisher,
+  Rcl,
+  Shutdown,
+  Subscribe,
+  Subscription,
+  Tick,
+  Timer,
+}
+import Rcl.Qos
+import StdMsgs.{StringMsg}
+import Std.Console.{Console}
+import Std.Duration
+import Std.Process.{Process}
+import Std.Task.{Task}
+
+const WAITS_PER_ROUND: Int = 200
+
+pub fn flood(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "stress_pub") {
+    console <- Console
+    with out = Publisher[StringMsg](topic: "stress", qos: Qos.keep_last(10)) {
+      sent = loop next(n: 0) {
+        go_on = {
+          out.publish(StringMsg(data: "#{n}"))
+          True
+        } escape {
+          Shutdown -> False
+        }
+        if go_on { next(n: n + 1) } else { n }
+      }
+      console.print_line("flood: sent #{sent}")
+    }
+  }
+}
+
+pub fn churn(executor: Executor, subscribers: Int) {
+  with Process, Rcl(executor:), Node(name: "stress_sub") {
+    console <- Console
+    with tick = Timer(period: Duration.milliseconds(10)) {
+      (counts, ticks) = Task.both(
+        || Task.all(List.map(List.range(0, subscribers), |_| || subscriber())),
+        || ticking(tick),
+      )
+      (rounds, got, cut) = List.fold(
+        counts,
+        from: (0, 0, 0),
+        f: |(r, g, c), (r2, g2, c2)| (r + r2, g + g2, c + c2),
+      )
+      console.print_line("churn: rounds #{rounds} taken #{got} cut #{cut} ticks #{ticks}")
+    }
+  }
+}
+
+## Rounds of: open the subscription, WAITS_PER_ROUND takes each cut at 1 ms, close it. Until shutdown.
+fn subscriber() {
+  loop next(rounds: 0, got: 0, cut: 0) {
+    outcome = {
+      with sub = Subscription[StringMsg](topic: "stress", qos: Qos.keep_last(10)) {
+        Some(round(sub))
+      }
+    } escape {
+      Shutdown -> None
+    }
+    outcome match {
+      Some((g, c)) -> next(rounds: rounds + 1, got: got + g, cut: cut + c)
+      None         -> (rounds, got, cut)
+    }
+  }
+}
+
+fn round(sub: use Subscribe[StringMsg]) {
+  loop next(i: 0, got: 0, cut: 0) {
+    if i == WAITS_PER_ROUND {
+      (got, cut)
+    } else {
+      Task.timeout(1, || sub.take()) match {
+        Some(_) -> next(i: i + 1, got: got + 1, cut:)
+        None    -> next(i: i + 1, got:, cut: cut + 1)
+      }
+    }
+  }
+}
+
+fn ticking(tick: use Tick) {
+  loop next(n: 0) {
+    go_on = {
+      tick.tick()
+      True
+    } escape {
+      Shutdown -> False
+    }
+    if go_on { next(n: n + 1) } else { n }
+  }
+}
+
+pub fn hammer(executor: Executor, callers: Int) {
+  with Process, Rcl(executor:), Node(name: "stress_client") {
+    console <- Console
+    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](
+      name: "add_two_ints",
+      qos: Qos.services(),
+    ) {
+      counts = Task.all(List.map(List.range(0, callers), |_| || calling(add)))
+      (answered, cut) = List.fold(counts, from: (0, 0), f: |(a, c), (a2, c2)| (a + a2, c + c2))
+      console.print_line("hammer: answered #{answered} cut #{cut}")
+    }
+  }
+}
+
+## Calls until shutdown, each call cut at 1 ms (an abandoned call's late response is dropped in C).
+fn calling(add: use Call[AddTwoIntsRequest, AddTwoIntsResponse]) {
+  loop next(answered: 0, cut: 0) {
+    outcome = {
+      Some(Task.timeout(1, || add.call(AddTwoIntsRequest(a: 2, b: 3)).sum))
+    } escape {
+      Shutdown -> None
+    }
+    outcome match {
+      Some(Some(_)) -> next(answered: answered + 1, cut:)
+      Some(None)    -> next(answered:, cut: cut + 1)
+      None          -> (answered, cut)
+    }
+  }
+}
