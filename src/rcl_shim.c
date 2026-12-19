@@ -793,12 +793,23 @@ int64_t rclem_publisher_open(int64_t node_h, const char *topic, const char *type
   return handle_of(s);
 }
 
-/* rcl_subscription_init keeps `opts` by value and finalizes it with the subscription, or when it
- * fails, so a content filter in it belongs to rcl from that call on. */
+/* rcl_subscription_init keeps `opts` by value once its node and topic name are valid, and then
+ * finalizes it with the subscription or on its own failure. Before that it returns without
+ * finalizing, so the topic name is resolved here first and `opts` is finalized on failures before
+ * the call. */
 static int64_t open_subscription(int64_t node_h, const char *topic, const char *type_name,
                                  rcl_subscription_options_t *opts) {
   rclem_slot *s = entity_slot(node_h, RCLEM_SUBSCRIPTION);
   if (!s) return ignore(rcl_subscription_options_fini(opts)), 0;
+  char *resolved = NULL;
+  if (rcl_node_resolve_name(&s->node->rcl.node, topic, opts->allocator, false, false, &resolved) !=
+      RCL_RET_OK) {
+    fail_rcl("topic name");
+    ignore(rcl_subscription_options_fini(opts));
+    slot_free(s);
+    return 0;
+  }
+  opts->allocator.deallocate(resolved, opts->allocator.state);
   if (!(s->msg_types = message_types(type_name, ""))) {
     ignore(rcl_subscription_options_fini(opts));
     slot_free(s);

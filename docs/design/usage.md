@@ -183,7 +183,7 @@ request cannot be answered by the wrong service or after the service is gone.
 
 ## Content-filtered subscription
 
-`FilteredSubscription[M]` is a `Subscription[M]` with a content filter: the WHERE part of a DDS SQL
+`FilteredSubscription[M]` provides `Subscribe[M]`, as `Subscription[M]` does, with a content filter: the WHERE part of a DDS SQL
 query over the message's fields, with `%0`, `%1`... parameters. The middleware evaluates it, so the
 messages it rejects never reach the task.
 
