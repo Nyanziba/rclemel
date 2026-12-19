@@ -111,9 +111,9 @@ fn client_waiting_forever() {
 @export(c, "rclemel_node")
 pub fn driven_node(name: String) -> String {
   name match {
-    "echo" -> EchoDriven.node()
+    "echo"   -> EchoDriven.node()
     "turtle" -> TurtleDriven.node()
-    _ -> ""
+    _        -> ""
   }
 }
 

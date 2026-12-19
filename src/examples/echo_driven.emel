@@ -12,13 +12,20 @@ pub const CHATTER: Topic[StringMsg] = Topic(name: "chatter")
 pub const UPPER: Topic[StringMsg] = Topic(name: "chatter_upper")
 
 pub fn node() -> String {
-  Driven.table("emela_echo", [
-    Driven.each(CHATTER, Qos.keep_last(10), call: "echo_upper"),
-    Driven.publisher(UPPER, Qos.keep_last(10)),
-  ])
+  Driven.table(
+    "emela_echo",
+    [
+      Driven.each(CHATTER, Qos.keep_last(10), call: "echo_upper"),
+      Driven.publisher(UPPER, Qos.keep_last(10)),
+    ],
+  )
 }
 
 ## The export `echo_upper`: one message in, the same text in capitals out.
 pub fn upper(cdr: Bytes) -> Bytes {
-  Driven.handle(cdr, CHATTER, |m| [Driven.send(UPPER, StringMsg(data: String.to_ascii_uppercase(m.data)))])
+  Driven.handle(
+    cdr,
+    CHATTER,
+    |m| [Driven.send(UPPER, StringMsg(data: String.to_ascii_uppercase(m.data)))],
+  )
 }

@@ -15,18 +15,22 @@ The turtle of `src/examples/turtle.emel`, driven from C. The C driver holds the 
 100 ms it calls the export `turtle_tick` with that pose and publishes what comes back.
 
 ```emela
-# src/examples/turtle_driven.emel
-const POSE: Topic[Pose] = Topic(name: "/turtle1/pose")
-const CMD: Topic[Twist] = Topic(name: "/turtle1/cmd_vel")
+# src/examples/turtle_driven.emel (imports left out)
+pub const POSE: Topic[Pose] = Topic(name: "/turtle1/pose")
+pub const CMD: Topic[Twist] = Topic(name: "/turtle1/cmd_vel")
 
 pub fn node() -> String {
-  Driven.table("emela_turtle", [
-    Driven.subscription(POSE, Qos.keep_last(10)),
-    Driven.publisher(CMD, Qos.keep_last(10)),
-    Driven.every(Duration.milliseconds(100), latest: POSE, call: "turtle_tick"),
-  ])
+  Driven.table(
+    "emela_turtle",
+    [
+      Driven.subscription(POSE, Qos.keep_last(10)),
+      Driven.publisher(CMD, Qos.keep_last(10)),
+      Driven.every(Duration.milliseconds(100), latest: POSE, call: "turtle_tick"),
+    ],
+  )
 }
 
+## The export `turtle_tick`: the latest pose in, one command out.
 pub fn tick(pose: Bytes) -> Bytes {
   Driven.handle(pose, POSE, |p| [Driven.send(CMD, Turtle.steer(p))])
 }
@@ -38,9 +42,9 @@ Exports must live in the entry module (E5102), so `src/main.emel` holds one line
 @export(c, "rclemel_node")
 pub fn driven_node(name: String) -> String {
   name match {
-    "echo" -> EchoDriven.node()
+    "echo"   -> EchoDriven.node()
     "turtle" -> TurtleDriven.node()
-    _ -> ""
+    _        -> ""
   }
 }
 
@@ -189,7 +193,8 @@ Every call goes through one function, `rcld_call`. It aborts with a message if i
 other than the loop's or while another call is in progress. With the four points above it never
 fires. It is there so that a future change that breaks the structure fails loudly instead of
 reaching the unspecified case of 16.7.6. `driven_smoke.sh` also greps the driver for rmw callback
-setters and for calls through the export pointers outside `rcld_call`.
+setters, for a second `pthread_create`, for an export call in the signal thread, and for an export
+call that skips `rcld_enter`.
 
 ## How C gets `main`
 

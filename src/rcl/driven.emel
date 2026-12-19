@@ -54,7 +54,7 @@ pub fn handle[I: Message](cdr: Bytes, from: Topic[I], f: fn(I) -> List[Out]) -> 
   }
   sample match {
     Some(m) -> reply(f(m))
-    None -> error_record("cannot decode a sample of #{from.name}")
+    None    -> error_record("cannot decode a sample of #{from.name}")
   }
 }
 
@@ -64,7 +64,9 @@ pub fn send[M: Message](to: Topic[M], message: M) -> Out {
 
 ## The reply of a handler export: one publish record per message, in order.
 pub fn reply(outs: List[Out]) -> Bytes {
-  Bytes.concat(List.map(outs, |o| Bytes.concat([tag("p"), field(Bytes.encode_utf8(o.topic)), field(o.cdr)])))
+  Bytes.concat(
+    List.map(outs, |o| Bytes.concat([tag("p"), field(Bytes.encode_utf8(o.topic)), field(o.cdr)])),
+  )
 }
 
 fn error_record(text: String) -> Bytes {
@@ -84,6 +86,6 @@ fn field(b: Bytes) -> Bytes {
   n = Bytes.size(b)
   Bytes.from_list(List.map([0, 8, 16, 24], |s| Int.bit_and(Int.shift_right(n, s), 255))) match {
     Some(len) -> Bytes.append(len, b)
-    None -> panic("a byte out of range")
+    None      -> panic("a byte out of range")
   }
 }

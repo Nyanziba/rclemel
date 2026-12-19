@@ -15,11 +15,14 @@ pub const POSE: Topic[Pose] = Topic(name: "/turtle1/pose")
 pub const CMD: Topic[Twist] = Topic(name: "/turtle1/cmd_vel")
 
 pub fn node() -> String {
-  Driven.table("emela_turtle", [
-    Driven.subscription(POSE, Qos.keep_last(10)),
-    Driven.publisher(CMD, Qos.keep_last(10)),
-    Driven.every(Duration.milliseconds(100), latest: POSE, call: "turtle_tick"),
-  ])
+  Driven.table(
+    "emela_turtle",
+    [
+      Driven.subscription(POSE, Qos.keep_last(10)),
+      Driven.publisher(CMD, Qos.keep_last(10)),
+      Driven.every(Duration.milliseconds(100), latest: POSE, call: "turtle_tick"),
+    ],
+  )
 }
 
 ## The export `turtle_tick`: the latest pose in, one command out.
