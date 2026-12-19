@@ -268,9 +268,8 @@ does); codecs in Emela so generated types run under `emela test` on js.
 
 ## Next implementation step
 
-Fill the two TODOs in `rcl_shim.c` (wait-thread error path, unwinding a failed `context_start`) and
-add a native integration test target that runs `verify.sh`'s smoke pairs under `ROS_DOMAIN_ID`
-isolation in CI.
+Add a native integration target that runs `verify.sh`'s smoke pairs, `stress.sh` and `faults.sh`
+under `ROS_DOMAIN_ID` isolation in CI.
 
 ## Verification
 
@@ -289,5 +288,9 @@ Ran on the WSL machine (ROS 2 Lyrical, emela 0.29.1+2ab6892) in `/tmp/arena-rcle
   add_two_ints server (Events and WaitSet) <- client: `Result of add_two_ints: 5`, exit 0; client
   with no server: `Task.timeout` fires after 1 s ("did not answer in time"), exit 0; SIGINT while a
   client sits in `wait_for_service`: the wait resolves with `Shutdown`, handled, exit 0.
-- Not verified: the rmw-UNSUPPORTED fallback path (Fast DDS supports every setter), the wait-thread
-  error path (TODO), behaviour under load, leak check (`EMELA_LEAK_CHECK`).
+- Since then, on `design/effects-first` (PR #1, numbers there): `stress.sh` puts load on the wake
+  protocol (cancels racing completions, SIGINT mid-stream, a backlog beside a timer) and found the
+  `ws_leave` hang; a TSan build under it reports no lock cycle through the shim; `faults.sh` drives
+  the `rcl_wait` failure and the `context_start` unwind by fault injection.
+- Not verified: the rmw-UNSUPPORTED fallback path (Fast DDS supports every setter), leak check
+  (`EMELA_LEAK_CHECK`).
