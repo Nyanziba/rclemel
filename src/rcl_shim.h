@@ -116,6 +116,7 @@
  * records the text in ws_error, sets ws_failed and wakes every task parked on a member; their next
  * park (and any later park of a wait-set entity) fails with that text, set on the runtime thread.
  * arm_wait_set checks ws_failed under ws_lock, so a park that races the failure still wakes.
+ * rclem_context_start releases what it acquired, in reverse order, when a step fails.
  */
 #ifndef RCLEM_SHIM_H
 #define RCLEM_SHIM_H

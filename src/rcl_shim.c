@@ -287,6 +287,15 @@ static bool signals_attach(rclem_ctx *ctx) {
       fail_msg("pipe: %s", strerror(errno));
       return false;
     }
+    int e = pthread_create(&sig.thread, NULL, signal_relay, NULL);
+    if (e != 0) {
+      close(sig.pipe[0]);
+      close(sig.pipe[1]);
+      sig.pipe[0] = sig.pipe[1] = -1;
+      pthread_mutex_unlock(&sig.lock);
+      fail_msg("pthread_create: signal relay: %s", strerror(e));
+      return false;
+    }
     atomic_store(&sig.got, 0);
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
@@ -294,7 +303,6 @@ static bool signals_attach(rclem_ctx *ctx) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, &sig.old_int);
     sigaction(SIGTERM, &sa, &sig.old_term);
-    pthread_create(&sig.thread, NULL, signal_relay, NULL);
     sig.installed = true;
   }
   ctx->next_live = sig.live;
@@ -469,9 +477,21 @@ static int32_t wait_thread_start(rclem_ctx *ctx) {
   ctx->ws_running = true;
   if (pthread_create(&ctx->ws_thread, NULL, wait_main, ctx) != 0) {
     ctx->ws_running = false;
+    ignore(rcl_wait_set_fini(&ctx->ws));
+    ignore(rcl_guard_condition_fini(&ctx->ws_wake));
     return fail_msg("pthread_create: wait thread");
   }
   return RCLEM_OK;
+}
+
+/* Runtime thread, once ctx->shutdown is set: ends the wait loop, joins and finalizes. */
+static void wait_thread_stop(rclem_ctx *ctx) {
+  if (!ctx->ws_running) return;
+  ignore(rcl_trigger_guard_condition(&ctx->ws_wake));
+  pthread_join(ctx->ws_thread, NULL);
+  ctx->ws_running = false;
+  ignore(rcl_wait_set_fini(&ctx->ws));
+  ignore(rcl_guard_condition_fini(&ctx->ws_wake));
 }
 
 static void ws_join(rclem_ctx *ctx, rclem_slot *s) {
@@ -546,6 +566,7 @@ void rclem_context_arg(void *p, const char *arg) {
   ctx->argv[ctx->argc++] = strdup(arg);
 }
 
+/* On failure, everything acquired so far is released in reverse order, so the caller only frees. */
 bool rclem_context_start(void *p) {
   rclem_ctx *ctx = p;
   rcl_allocator_t alloc = rcl_get_default_allocator();
@@ -555,26 +576,27 @@ bool rclem_context_start(void *p) {
   if (rcl_init(ctx->argc, (char const *const *)ctx->argv, &ctx->init_options, &ctx->rcl) !=
       RCL_RET_OK) {
     fail_rcl("rcl_init");
-    ignore(rcl_init_options_fini(&ctx->init_options));
-    return false;
+    goto fini_options;
   }
   if (rcl_clock_init(RCL_STEADY_TIME, &ctx->steady_clock, &alloc) != RCL_RET_OK) {
     fail_rcl("rcl_clock_init");
-    ignore(rcl_shutdown(&ctx->rcl));
-    ignore(rcl_context_fini(&ctx->rcl));
-    ignore(rcl_init_options_fini(&ctx->init_options));
-    return false;
+    goto shutdown_rcl;
   }
-  if (ctx->executor == RCLEM_WAITSET && wait_thread_start(ctx) != RCLEM_OK) {
-    ignore(rcl_clock_fini(&ctx->steady_clock));
-    ignore(rcl_shutdown(&ctx->rcl));
-    ignore(rcl_context_fini(&ctx->rcl));
-    ignore(rcl_init_options_fini(&ctx->init_options));
-    return false;
-  }
-  if (!signals_attach(ctx)) return false; /* TODO: unwind as above */
+  if (ctx->executor == RCLEM_WAITSET && wait_thread_start(ctx) != RCLEM_OK) goto fini_clock;
+  if (!signals_attach(ctx)) goto stop_wait_thread;
   ctx->started = true;
   return true;
+stop_wait_thread:
+  atomic_store(&ctx->shutdown, 1);
+  wait_thread_stop(ctx);
+fini_clock:
+  ignore(rcl_clock_fini(&ctx->steady_clock));
+shutdown_rcl:
+  ignore(rcl_shutdown(&ctx->rcl));
+  ignore(rcl_context_fini(&ctx->rcl));
+fini_options:
+  ignore(rcl_init_options_fini(&ctx->init_options));
+  return false;
 }
 
 void rclem_context_free(void *p) {
@@ -591,13 +613,8 @@ void rclem_context_free(void *p) {
 void rclem_context_close(void *p) {
   rclem_ctx *ctx = p;
   signals_detach(ctx);
-  request_shutdown(ctx); /* stops the wait thread; resolves a pending wait_for_shutdown */
-  if (ctx->ws_running) {
-    pthread_join(ctx->ws_thread, NULL);
-    ctx->ws_running = false;
-    ignore(rcl_wait_set_fini(&ctx->ws));
-    ignore(rcl_guard_condition_fini(&ctx->ws_wake));
-  }
+  request_shutdown(ctx); /* ends the wait loop; resolves a pending wait_for_shutdown */
+  wait_thread_stop(ctx);
   ignore(rcl_clock_fini(&ctx->steady_clock));
   ignore(rcl_shutdown(&ctx->rcl));
   ignore(rcl_context_fini(&ctx->rcl));
