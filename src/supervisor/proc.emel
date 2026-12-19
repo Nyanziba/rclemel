@@ -1,0 +1,35 @@
+# OS processes for the supervisor: a POSIX helper in C (proc.c). Emela 0.29.1 std cannot start
+# or wait for a process. No ROS here. SKETCH: signatures are the contract.
+
+import Supervisor.Model.{Exit}
+
+## The process could not be started. `reason` is the OS error text.
+pub error SpawnError(reason: String) derive Show
+
+## Starts `cmd` (argv, execvp) in its own process group with stdout and stderr appended to
+## `log_path`, after writing `header` and a newline to that file. The pid, or the reason it could
+## not start (fork failed, log not writable). A failed exec is an exit 127, not a SpawnError.
+pub fn spawn(cmd: List[String], log_path: String, header: String) -> Int fails SpawnError {
+  # SKETCH: join cmd with "\n", call sv_spawn; < 0 is -errno, message via sv_strerror.
+  fail SpawnError(reason: "not implemented")
+}
+
+## Sends `signal` to the process group of `pid` (the group the child leads).
+pub fn signal(pid: Int, signal: Int) -> () {
+  # SKETCH: sv_signal(pid, signal); ESRCH is not an error.
+  ()
+}
+
+## `waitpid(pid, WNOHANG)`. None while it runs. After the leader is reaped, the helper sends
+## SIGKILL to its group so no child outlives it.
+pub fn reap(pid: Int) -> Option[Exit] {
+  # SKETCH: sv_reap encodes -1 running, code 0..255, 1000 + signal.
+  None
+}
+
+## The last `max_bytes` of the file, starting after the first newline in that window, with
+## non-ASCII bytes replaced by `?`. "" when the file cannot be read.
+pub fn tail(path: String, max_bytes: Int) -> String {
+  # SKETCH
+  ""
+}

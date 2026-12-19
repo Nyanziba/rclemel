@@ -1,0 +1,134 @@
+# The supervisor: start, watch and restart node processes
+
+Issue #42. The supervisor is a resident process. It reads a config file, starts one OS process per
+entry, restarts the ones that exit by the entry's policy, records why each one exited, and takes
+`start`, `stop`, `restart` and `status` commands as ROS services. #32 (rewire from YAML while
+running, rebuild when needed) builds on it: a config change becomes commands to the same per-node
+state machine.
+
+## Usage
+
+```sh
+./run.sh build
+./target/emela/native/main supervise examples/supervisor.json     # Ctrl-C stops every child, then exits 0
+ros2 service call /supervisor/status std_srvs/srv/Trigger           # JSON in .message
+ros2 service call /supervisor/talker/restart std_srvs/srv/Trigger
+```
+
+```json
+{
+  "log_dir": "supervisor_logs",
+  "nodes": [
+    { "name": "talker", "cmd": ["target/emela/native/main", "talker"],
+      "respawn": "on_failure", "respawn_delay_ms": 1000, "respawn_max_retries": 3 },
+    { "name": "listener", "cmd": ["ros2", "run", "demo_nodes_cpp", "listener"],
+      "respawn": "always", "stop_timeout_ms": 5000 },
+    { "name": "tool", "cmd": ["sh", "-c", "exec my_tool"], "autostart": false }
+  ]
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `log_dir` | `supervisor_logs` | Each node's stdout and stderr go to `<log_dir>/<name>.log` (appended, with a header line per start). Exits go to `<log_dir>/events.jsonl`. |
+| `name` | required | `[A-Za-z][A-Za-z0-9_]*`, unique. Also the service namespace `~/<name>/`. |
+| `cmd` | required | argv, run with `execvp` (no shell). |
+| `autostart` | `true` | Start when the supervisor starts. |
+| `respawn` | `never` | `never`, `on_failure` (exit code not 0, or killed by a signal), `always`. |
+| `respawn_delay_ms` | `1000` | Wait before a restart. |
+| `respawn_max_retries` | `-1` | Automatic restarts in a row before the node is `failed`. `-1` is no limit. A manual `start` or `restart` resets the count. |
+| `stop_timeout_ms` | `5000` | Grace after SIGINT before SIGTERM, and after SIGTERM before SIGKILL. |
+
+The control services, all `std_srvs/srv/Trigger`, under the supervisor node (`/supervisor` unless
+remapped with `--ros-args -r __node:=...`):
+
+- `~/<name>/start`, `~/<name>/stop`, `~/<name>/restart`. `success` is true when the command is
+  accepted. `message` names the resulting state.
+- `~/status`. `message` is JSON: per node its state, pid, start count, retry count, last exit
+  (reason, time, uptime) and log path.
+
+## Relation to ros2 launch
+
+A separate tool, not launch-file compatible. A launch file is a Python program, and running it
+needs the launch runtime. The supervisor runs any command, so one entry can be `ros2 launch ...`
+when a whole launch file should live and die as one unit. The config borrows launch's vocabulary
+where the meaning is the same: `respawn`, `respawn_delay`, `respawn_max_retries`, and the stop
+sequence SIGINT, then SIGTERM, then SIGKILL with a timeout between each, as launch's
+`sigterm_timeout` and `sigkill_timeout`. `respawn` takes three values instead of launch's boolean
+because "restart only on failure" is the common need.
+
+What launch does and the supervisor does not: substitutions, conditions, event handlers, includes,
+parameters and remapping as structured fields (put `--ros-args ...` in `cmd`).
+
+## Shape
+
+Two layers, split at the process boundary.
+
+1. `Supervisor.Model`, pure. The per-node state machine as a reducer:
+   `step(proc, event, now) -> (proc, actions)`. Events are commands (`Start`, `Stop`, `Restart`),
+   `Spawned(pid)`, `SpawnFailed(reason)`, `Exited(exit)` and `Tick`. Actions are `Spawn`,
+   `Signal(pid, signal)` and `Report(exit record)`. The restart policy, the retry count, the
+   stop escalation and its deadlines live here and nowhere else. Tests run on js and native with
+   no processes.
+2. The shell. `Supervisor.Proc` is a small POSIX C helper (`spawn`, `signal`, `reap`, `tail`).
+   `Supervisor` opens the ROS node and services, owns the process table in one `State`, and has
+   one write path: `dispatch(name, event)` reads the table, runs `step`, writes the table, then
+   carries out the actions. Every action is a non-suspending C call, so a dispatch runs to the end
+   before another task runs. A 100 ms timer reaps exited children with `waitpid(WNOHANG)` and
+   sends `Tick`.
+
+States:
+
+| State | Start | Stop | Restart | Exited | Tick |
+| --- | --- | --- | --- | --- | --- |
+| Stopped | spawn | - | spawn | - | - |
+| Running(pid) | - | SIGINT, Stopping | SIGINT, Stopping then start | Report; by policy Backoff, Stopped or Failed | - |
+| Stopping(pid, step, deadline) | then start | then stop | then start | Stopped, or spawn if "then start" | past deadline: SIGTERM, then SIGKILL |
+| Backoff(until) | spawn | Stopped | spawn | - | past until: spawn |
+| Failed(reason) | spawn | - | spawn | - | - |
+
+An exit during Stopping is never a failure and never triggers a respawn. A manual start resets
+the retry count. `Spawned` moves to Running. `SpawnFailed` (fork failed, log not writable) moves
+to Failed. A failed `exec` is not a spawn failure: the child writes the error to its log and exits
+127, so it is an exit like any other and follows the policy.
+
+The child: its own process group (stop signals reach the whole tree, and a terminal Ctrl-C reaches
+only the supervisor), an empty signal mask and default handlers, stdout and stderr on its log
+file, every other descriptor closed, and `PR_SET_PDEATHSIG` so it gets SIGTERM if the supervisor
+dies. After the leader is reaped the supervisor sends SIGKILL to the group, so a node's leftover
+children do not outlive it.
+
+On shutdown (SIGINT, SIGTERM) the services end, every node gets `Stop`, and the supervisor keeps
+ticking until no node is Running or Stopping. A SIGKILL of the supervisor skips that: direct
+children get SIGTERM from the kernel, grandchildren do not.
+
+## Decisions and alternatives
+
+- **C helper, not Emela.** Emela 0.29.1 std has no way to start or wait for a process:
+  `Std.Process` holds only args, stdin, stdout, stderr and the exit code, and `process.c` has no
+  `fork`, `exec` or `wait`. The helper is POSIX only and lives apart from `rcl_shim.c`.
+- **Polling, not a watcher thread.** The alternative was a C thread (or pidfd) that wakes an Emela
+  task through the shim's wake protocol when a child exits. It reacts sooner, but it puts process
+  code into the shim that every other change edits, and moves part of the state machine into C
+  where the tests cannot reach it. A 100 ms `waitpid(WNOHANG)` over a few dozen children costs
+  nothing measurable, and exit latency of 100 ms does not matter for restarts.
+- **One state, one write path, not a command queue.** A single owner task fed by a queue with a
+  reply channel per command would also avoid sharing. It needs a reply value per request and a
+  select over many services. Since every action is non-suspending, `dispatch` is already atomic
+  under the cooperative scheduler, so the shared `State` has one writer in practice.
+- **Per-node Trigger services, not one command service.** No stock ROS service carries a string
+  in and a string out with a fitting name, and a custom interface package needs a rosidl build.
+  Per-node services use a stock type, are listed by `ros2 service list`, and need no argument
+  parsing. #32 adds a node by starting one more task.
+- **JSON now, YAML next.** `emela-lang/x` `x/yaml` does not build on native yet (x#48 is open).
+  The config is parsed with `Std.Json.parse` into `Dynamic` and decoded by hand into typed specs,
+  so switching to YAML replaces the one parse call.
+- **Logs as files.** The child writes straight to its log file; the supervisor holds no pipes and
+  no reader tasks. On an abnormal exit the supervisor reads the last 4 KiB of the log into the
+  event record (non-ASCII bytes become `?`).
+
+## Not done here
+
+- Environment and working directory per node (children inherit the supervisor's).
+- A WebSocket control surface, reload of the config file, and #32's rebuild.
+- Health checks beyond "the process is alive" (#34).
