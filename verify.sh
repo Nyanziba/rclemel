@@ -13,6 +13,9 @@ step "gcc -fsyntax-only -Wall -Wextra on the shim"
 INC=""; for d in /opt/ros/lyrical/include/*/; do INC+=" -I$d"; done
 gcc -std=c11 -fsyntax-only -Wall -Wextra $INC -Itarget/emela/native src/rcl_shim.c 2>&1 | head -40
 echo "exit ${PIPESTATUS[0]}"
+step "gcc -fsyntax-only -Wall -Wextra on the supervisor's process helper"
+gcc -std=c11 -fsyntax-only -Wall -Wextra src/supervisor/proc.c 2>&1 | head -40
+echo "exit ${PIPESTATUS[0]}"
 
 step "smoke on ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57}: Events and WaitSet; SIGINT stops; exit codes are the program's"
 if [ -x target/emela/native/main ]; then

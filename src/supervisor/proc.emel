@@ -1,7 +1,7 @@
 # OS processes for the supervisor: a POSIX helper in C (proc.c). Emela 0.29.1 std cannot start
-# or wait for a process. No ROS here. SKETCH: signatures are the contract.
+# or wait for a process. No ROS here.
 
-import Supervisor.Model.{Exit}
+import Supervisor.Model.{Code, Exit, Killed}
 
 ## The process could not be started. `reason` is the OS error text.
 pub error SpawnError(reason: String) derive Show
@@ -10,26 +10,50 @@ pub error SpawnError(reason: String) derive Show
 ## `log_path`, after writing `header` and a newline to that file. The pid, or the reason it could
 ## not start (fork failed, log not writable). A failed exec is an exit 127, not a SpawnError.
 pub fn spawn(cmd: List[String], log_path: String, header: String) -> Int fails SpawnError {
-  # SKETCH: join cmd with "\n", call sv_spawn; < 0 is -errno, message via sv_strerror.
-  fail SpawnError(reason: "not implemented")
+  pid = sv_spawn(String.join(cmd, "\n"), log_path, header)
+  if pid < 0 {
+    fail SpawnError(reason: sv_strerror(Int64.to_int(0 - pid)))
+  }
+  Int64.to_int(pid)
 }
 
 ## Sends `signal` to the process group of `pid` (the group the child leads).
 pub fn signal(pid: Int, signal: Int) -> () {
-  # SKETCH: sv_signal(pid, signal); ESRCH is not an error.
+  _ = sv_signal(Int64.from_int(pid), signal)
   ()
 }
 
 ## `waitpid(pid, WNOHANG)`. None while it runs. After the leader is reaped, the helper sends
-## SIGKILL to its group so no child outlives it.
+## SIGKILL to its group so no child outlives it. A child reaped elsewhere (ECHILD) is `Code(-1)`.
 pub fn reap(pid: Int) -> Option[Exit] {
-  # SKETCH: sv_reap encodes -1 running, code 0..255, 1000 + signal.
-  None
+  status = sv_reap(Int64.from_int(pid))
+  if status == -1 {
+    None
+  } else if status == -2 {
+    Some(Code(code: -1))
+  } else if status >= 1000 {
+    Some(Killed(signal: status - 1000))
+  } else {
+    Some(Code(code: status))
+  }
 }
 
 ## The last `max_bytes` of the file, starting after the first newline in that window, with
-## non-ASCII bytes replaced by `?`. "" when the file cannot be read.
-pub fn tail(path: String, max_bytes: Int) -> String {
-  # SKETCH
-  ""
-}
+## non-ASCII bytes and control characters other than newline and tab replaced by `?`. "" when the
+## file cannot be read.
+pub fn tail(path: String, max_bytes: Int) -> String { sv_tail(path, max_bytes) }
+
+@external(c, "./proc.c", "sv_spawn")
+fn sv_spawn(joined: String, log_path: String, header: String) -> Int64
+
+@external(c, "./proc.c", "sv_signal")
+fn sv_signal(pid: Int64, sig: Int) -> Int
+
+@external(c, "./proc.c", "sv_reap")
+fn sv_reap(pid: Int64) -> Int
+
+@external(c, "./proc.c", "sv_tail")
+fn sv_tail(path: String, max_bytes: Int) -> String
+
+@external(c, "./proc.c", "sv_strerror")
+fn sv_strerror(errnum: Int) -> String
