@@ -1,0 +1,32 @@
+# talker: publishes std_msgs/msg/String on /chatter, like demo_nodes_cpp's talker.
+
+import Rcl.{Publish, RclError, RclNode, RclPublisher}
+import StdMsgs
+import Std.Clock.{Clock, SystemClock}
+import Std.Console.{Console, SystemConsole}
+
+fn talk(chatter: use Publish, n: Int, last: Int) {
+  console <- Console
+  clock <- Clock
+  msg = "Hello from Emela: #{n}"
+  StdMsgs.publish_string(chatter, msg)
+  console.print_line("Publishing: '#{msg}'")
+  clock.sleep(500)
+  (n < last) match {
+    True -> talk(chatter, n + 1, last)
+    False -> ()
+  }
+}
+
+fn main() {
+  with SystemConsole, SystemClock {
+    console <- Console
+    with node = RclNode(name: "emela_talker") {
+      with chatter = RclPublisher(node: node, topic: "chatter", type_name: "std_msgs/msg/String") {
+        talk(chatter, 1, 20)
+      }
+    } escape {
+      RclError(message:) -> console.print_error_line("rcl error: #{message}")
+    }
+  }
+}

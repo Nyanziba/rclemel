@@ -1,0 +1,34 @@
+# CDR (little endian, XCDR1) encoding of std_msgs messages, in pure Emela.
+
+import Std.Bytes.{Bytes}
+import Rcl.{Publish}
+
+# Encapsulation header: CDR_LE, options 0.
+fn header() -> Bytes { bytes([0, 1, 0, 0]) }
+
+fn bytes(xs: List[Int]) -> Bytes {
+  Bytes.from_list(xs) match {
+    Some(b) -> b
+    None -> panic("byte out of range")
+  }
+}
+
+fn u32_le(n: Int) -> Bytes {
+  bytes([n % 256, (n / 256) % 256, (n / 65536) % 256, (n / 16777216) % 256])
+}
+
+# A CDR string: uint32 length including the NUL, the UTF-8 bytes, then NUL.
+fn cdr_string(s: String) -> Bytes {
+  body = Bytes.encode_utf8(s)
+  Bytes.concat([u32_le(Bytes.size(body) + 1), body, bytes([0])])
+}
+
+## std_msgs/msg/String
+pub fn encode_string(data: String) -> Bytes {
+  Bytes.concat([header(), cdr_string(data)])
+}
+
+## Publishes a std_msgs/msg/String.
+pub fn publish_string(p: use Publish, data: String) {
+  p.publish(encode_string(data))
+}

@@ -1,0 +1,92 @@
+# rclemela: ROS 2 nodes and publishers as Emela effects.
+#
+#   with node = RclNode(name: "talker") {
+#     with chatter = RclPublisher(node: node, topic: "chatter", type_name: "std_msgs/msg/String") {
+#       chatter.publish(cdr)
+#     }
+#   }
+#
+# A publisher is opened with the capability of a node, which belongs to an enclosing with, so a
+# publisher cannot outlive its node. Every release calls the matching rcl fini.
+
+import Std.Bytes.{Bytes}
+
+## A ROS 2 node (with its own rcl context).
+@external
+pub type NodeHandle
+
+## An rcl publisher.
+@external
+pub type PublisherHandle
+
+## A failure reported by rcl, with rcutils' error string.
+pub error RclError(message: String)
+
+## A node. Its only operation hands the native node to the handlers of this module.
+pub effect Node {
+  fn handle() -> NodeHandle
+}
+
+## Publishes CDR-serialized messages (with the 4-byte encapsulation header) to one topic.
+pub effect Publish {
+  fn publish(cdr: Bytes) -> () fails RclError
+}
+
+@external(c, "./rcl_shim.c", "emela_rcl_last_error")
+fn last_error() -> String
+
+@external(c, "./rcl_shim.c", "emela_rcl_is_null")
+fn node_is_null(h: NodeHandle) -> Bool
+
+@external(c, "./rcl_shim.c", "emela_rcl_is_null")
+fn publisher_is_null(h: PublisherHandle) -> Bool
+
+@external(c, "./rcl_shim.c", "emela_rcl_node_create")
+fn node_create(name: String, namespace: String) -> NodeHandle
+
+@external(c, "./rcl_shim.c", "emela_rcl_node_destroy")
+fn node_destroy(h: NodeHandle) -> ()
+
+@external(c, "./rcl_shim.c", "emela_rcl_publisher_create")
+fn publisher_create(node: NodeHandle, topic: String, type_name: String) -> PublisherHandle
+
+@external(c, "./rcl_shim.c", "emela_rcl_publisher_destroy")
+fn publisher_destroy(h: PublisherHandle) -> ()
+
+@external(c, "./rcl_shim.c", "emela_rcl_publish")
+fn publish_raw(h: PublisherHandle, cdr: Bytes) -> Bool
+
+## A node backed by rcl. Leaving the with finalizes the node and shuts its context down.
+pub handler RclNode(ptr: NodeHandle): Node {
+  init(name: String) {
+    h = node_create(name, "/")
+    node_is_null(h) match {
+      True -> fail RclError(message: last_error())
+      False -> Self(ptr: h)
+    }
+  }
+
+  release { node_destroy(self.ptr) }
+
+  fn handle() { self.ptr }
+}
+
+## A publisher on `topic` for messages of `type_name` (`pkg/msg/Name`).
+pub handler RclPublisher(ptr: PublisherHandle): Publish {
+  init(node: use Node, topic: String, type_name: String) {
+    h = publisher_create(node.handle(), topic, type_name)
+    publisher_is_null(h) match {
+      True -> fail RclError(message: last_error())
+      False -> Self(ptr: h)
+    }
+  }
+
+  release { publisher_destroy(self.ptr) }
+
+  fn publish(cdr) {
+    publish_raw(self.ptr, cdr) match {
+      True -> ()
+      False -> fail RclError(message: last_error())
+    }
+  }
+}
