@@ -99,7 +99,9 @@ def sync(files: dict[Path, str], stale: list[Path], check: bool) -> list[Path]:
     return sorted(changed + stale)
 
 
-def generate(packages: list[str], layout: Layout, prefixes: list[Path], check: bool = False) -> list[Path]:
+def generate(
+    packages: list[str], layout: Layout, prefixes: list[Path], check: bool = False, prune: bool = False
+) -> list[Path]:
     """Generates `packages` and their dependency closure. Returns the paths written and pruned, or with
     `check`, the paths that would be."""
     sources = closure(packages, prefixes)
@@ -107,5 +109,5 @@ def generate(packages: list[str], layout: Layout, prefixes: list[Path], check: b
     files: dict[Path, str] = {}
     for package in sources:
         files.update(layout.files(package, versions))
-    stale = [p for p in layout.generated() if p not in files]
+    stale = [p for p in layout.generated() if p not in files] if prune else []
     return sync(files, stale, check)

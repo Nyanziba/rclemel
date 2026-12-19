@@ -10,11 +10,12 @@ if [ -z "${AMENT_PREFIX_PATH:-}" ]; then
   source /opt/ros/lyrical/setup.bash
   set -u
 fi
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 export PYTHONPATH="$here/tools${PYTHONPATH:+:$PYTHONPATH}"
 
 packages=(std_msgs geometry_msgs example_interfaces turtlesim_msgs rcl_interfaces)
 
 status=0
-python3 -m rosidl_generator_emela --out "$here/src" "$@" "${packages[@]}" || status=$?
+python3 -m rosidl_generator_emela --out "$here/src" --prune "$@" "${packages[@]}" || status=$?
 python3 -m rosidl_generator_emela.golden --out "$here/test/golden_test.emel" "$@" "${packages[@]}" || status=$?
 exit $status

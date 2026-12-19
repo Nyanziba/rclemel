@@ -37,14 +37,14 @@ expressions. colcon-emela (phase 3) needs Python anyway.
 
 - `ament.py` owns the ROS install: the `rosidl_interfaces` resource, `parse_idl_file`, and the
   dependency closure in topological order with name tie-breaks.
-- `binding.py` owns every ROS-to-Emela decision, as tables (`PRIMITIVES`, `PRELUDE_NAMES`,
+- `binding.py` owns every ROS-to-Emela decision, as tables (`PRIMITIVES`, `PRELUDE_TYPES`,
   `KEYWORDS`) and pure functions (names, field types, codec calls, literals, defaults).
 - `render.py` arranges those strings into a module. It makes no mapping decisions.
 - `golden.py` writes `test/golden_test.emel` from rclpy: one sample per generated type, serialized
   by Fast DDS. Fast DDS leaves alignment padding uninitialized, so a small layout walker zeroes the
   padding before the comparison, and rclpy must read the zeroed bytes back to the same value.
 
-Output is deterministic: packages in dependency order, types sorted by ROS name, no timestamps. A
+Output is deterministic: packages in dependency order, types in IDL file order, no timestamps. A
 file is written only when its text changes.
 
 ### Layout
@@ -108,7 +108,8 @@ silently.
 
 Decode is the boundary. A count over a bound, a wrong array size, a count larger than the bytes
 left, or a malformed string fails with `CdrError`. Encode has no `fails`, so a value that breaks a
-bound panics. rclcpp and rclpy also refuse such a message rather than truncate it.
+bound panics. rclcpp and rclpy also refuse such a message rather than truncate it. An integer
+out of its wire range (`Int8(data: 200)`) keeps its low bits, as a C assignment does.
 
 ## Synthesis decision
 

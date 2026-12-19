@@ -197,7 +197,8 @@ fn bytes_of(xs: List[Int]) -> Bytes {
 # ---- generated codecs ----
 # rosidl_generator_emela emits `impl T: Struct` for every message type and writes members through the
 # functions below. Decode is the boundary: a broken bound, size or count fails with CdrError. Encode
-# has no `fails`, so a value that breaks a bound panics, as rclcpp and rclpy refuse to publish it.
+# has no `fails`, so a list or string that breaks a bound panics, as rclcpp and rclpy refuse to
+# publish it. An integer out of its wire range keeps its low bits, as a C assignment does.
 
 ## A type whose CDR form is its fields in order, in place, with no header of its own.
 pub trait Struct {
@@ -306,7 +307,7 @@ fn write_count(w: Writer, n: Int, extent: Extent) -> Writer {
 }
 
 # Every element takes at least one byte, so a count above the bytes left fails before any list is
-# built: a hostile count cannot make the reader allocate.
+# built: a hostile count allocates no more than the bytes it arrived in.
 fn read_count(r: Reader, extent: Extent) -> (Int, Reader) fails CdrError {
   (n, r1) = extent match {
     Exactly(size) -> (size, r)

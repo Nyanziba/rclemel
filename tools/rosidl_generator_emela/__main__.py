@@ -1,4 +1,7 @@
-"""python3 -m rosidl_generator_emela [--layout modules|pomes] --out DIR [--check] PKG...
+"""python3 -m rosidl_generator_emela [--layout modules|pomes] --out DIR [--check] [--prune] PKG...
+
+--prune deletes generated files under DIR whose package left the closure of PKG...; pass the full
+package list with it.
 
 Exit 0 on success, 1 when --check finds a stale file, 2 on a GenerationError.
 """
@@ -19,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pome-base", default="github.com/Nyanziba/rclemel-interfaces")
     parser.add_argument("--rclemela-version", default="v0.1.0")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--prune", action="store_true")
     parser.add_argument("packages", nargs="+")
     args = parser.parse_args(argv)
     layout = (
@@ -27,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
         else Layout.modules(args.out)
     )
     try:
-        changed = generate(args.packages, layout, default_prefixes(), args.check)
+        changed = generate(args.packages, layout, default_prefixes(), args.check, args.prune)
     except GenerationError as e:
         print(f"rosidl_generator_emela: {e}", file=sys.stderr)
         return 2
