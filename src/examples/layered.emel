@@ -1,0 +1,67 @@
+# layered: runs a node under a config file (Rcl.Layers). The node code is the examples' own; only
+# the config decides the executor and the layers.
+#
+#   ./run.sh run -- layered config/trace.json listener
+#   ./run.sh run -- layered config/test.json echo
+
+import Examples.Listener
+import Examples.Ticker
+import Rcl.{Node, Publisher, Subscription, Timer}
+import Rcl.Layers
+import Rcl.Qos
+import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
+import Std.Console.{Console}
+import Std.Duration
+import Std.FileSystem.{FileSystem}
+
+## Reads the config at `path`, then runs `node` (listener, ticker or echo) under it. A config that
+## names an unknown executor or layer fails here, before the context opens.
+pub fn main(path: String, node: String) {
+  fs <- FileSystem
+  console <- Console
+  config = Layers.parse(fs.read_text(path))
+  node match {
+    "listener" -> Layers.run(config, || {
+      with Node(name: "listener") {
+        with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+          Listener.listen(chatter)
+        }
+      }
+    })
+    "ticker" -> Layers.run(config, || {
+      with Node(name: "ticker") {
+        with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
+          Ticker.tick_talk(chatter, tick)
+        }
+      }
+    })
+    "echo" -> Layers.run(config, echo)
+    other -> console.print_error_line("unknown node #{other}: listener, ticker or echo")
+  }
+}
+
+## Publishes "echo 1" to "echo 3" on /layers_echo and prints what its own subscription heard. It
+## ends by itself, so it runs on every base, `test` included.
+fn echo() {
+  clock <- Clock
+  console <- Console
+  with Node(name: "echo") {
+    with heard = Subscription[StringMsg](topic: "layers_echo", qos: Qos.keep_last(10)) {
+      with out = Publisher[StringMsg](topic: "layers_echo", qos: Qos.keep_last(10)) {
+        clock.sleep(500)
+        List.each(List.range(1, 4), |n| out.publish(StringMsg(data: "echo #{n}")))
+        clock.sleep(500)
+      }
+      loop next() {
+        heard.try_take() match {
+          Some(msg) -> {
+            console.print_line("heard #{msg.data}")
+            next()
+          }
+          None -> ()
+        }
+      }
+    }
+  }
+}
