@@ -1,0 +1,33 @@
+# JSON codecs for the rosbridge context (`Rcl.Rosbridge`).
+#
+# Node code and the entity handlers speak CDR through `Port`, whatever the context. Over rosbridge a
+# message travels as JSON instead, so the context converts at its edge, by the ROS type name of the
+# entity: CDR to JSON on the way out, JSON to CDR on the way in. A message type takes part when it
+# derives `Encode` and `Decode` (its fields are the ROS fields, so the JSON is rosbridge's), and the
+# program lists it with `JsonCodec.of`. rosidl_generator_emela (#5) can generate both.
+
+import Std.Bytes.{Bytes}
+import Std.Dynamic.{DecodeError, Decode, Dynamic, Encode}
+import Rcl.Interface.{CdrError, Message, TypeName}
+
+## How a message type `type_name` converts between CDR and rosbridge's JSON.
+pub type JsonCodec(
+  type_name: String,
+  to_json: fn(Bytes) -> Dynamic fails CdrError uses {},
+  from_json: fn(Dynamic) -> Bytes fails DecodeError uses {},
+)
+
+## The codec of the message type that `name` names.
+pub fn of[M: Message + Encode + Decode](name: TypeName[M]) -> JsonCodec {
+  JsonCodec(
+    type_name: name.name,
+    to_json: |cdr| {
+      m: M = Message.decode(cdr)
+      m.to_dynamic()
+    },
+    from_json: |json| {
+      m: M = Decode.from_dynamic(json)
+      m.encode()
+    },
+  )
+}

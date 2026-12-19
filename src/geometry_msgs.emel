@@ -1,14 +1,15 @@
 # geometry_msgs, by hand, in the shape rosidl_generator_emela will generate: a nested message is
 # encoded field by field in place, with no header of its own.
 
+import Std.Dynamic.{Decode, Encode}
 import Rcl.Cdr
 import Rcl.Interface.{Message, TypeName}
 
 ## geometry_msgs/msg/Vector3
-pub type Vector3(x: Float, y: Float, z: Float) derive Eq, Show
+pub type Vector3(x: Float, y: Float, z: Float) derive Eq, Show, Encode, Decode
 
 ## geometry_msgs/msg/Twist
-pub type Twist(linear: Vector3, angular: Vector3) derive Eq, Show
+pub type Twist(linear: Vector3, angular: Vector3) derive Eq, Show, Encode, Decode
 
 impl Twist: Message {
   fn type_name() { TypeName(name: "geometry_msgs/msg/Twist") }

@@ -1,14 +1,15 @@
 # example_interfaces/srv/AddTwoInts, by hand, in the generated shape: a service is two message types
 # named `<Name>Request` and `<Name>Response` whose ROS names end in `_Request` and `_Response`.
 
+import Std.Dynamic.{Decode, Encode}
 import Rcl.Cdr
 import Rcl.Interface.{Message, TypeName}
 
 ## example_interfaces/srv/AddTwoInts_Request
-pub type AddTwoIntsRequest(a: Int64, b: Int64) derive Eq, Show
+pub type AddTwoIntsRequest(a: Int64, b: Int64) derive Eq, Show, Encode, Decode
 
 ## example_interfaces/srv/AddTwoInts_Response
-pub type AddTwoIntsResponse(sum: Int64) derive Eq, Show
+pub type AddTwoIntsResponse(sum: Int64) derive Eq, Show, Encode, Decode
 
 impl AddTwoIntsRequest: Message {
   fn type_name() { TypeName(name: "example_interfaces/srv/AddTwoInts_Request") }

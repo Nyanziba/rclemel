@@ -4,11 +4,12 @@
 # appended only when the ROS name would shadow a Prelude type (`String`, `Bool`, `Int64`...).
 
 import Std.Bytes.{Bytes}
+import Std.Dynamic.{Decode, Encode}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message, TypeName}
 
 ## std_msgs/msg/String
-pub type StringMsg(data: String) derive Eq, Show
+pub type StringMsg(data: String) derive Eq, Show, Encode, Decode
 
 impl StringMsg: Message {
   fn type_name() { TypeName(name: "std_msgs/msg/String") }
@@ -23,7 +24,7 @@ impl StringMsg: Message {
 }
 
 ## std_msgs/msg/Int32
-pub type Int32(data: Int) derive Eq, Show
+pub type Int32(data: Int) derive Eq, Show, Encode, Decode
 
 impl Int32: Message {
   fn type_name() { TypeName(name: "std_msgs/msg/Int32") }

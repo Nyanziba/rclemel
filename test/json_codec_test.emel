@@ -1,0 +1,72 @@
+# The JSON codecs give rosbridge's JSON for each hand-written type, and read it back to the same CDR.
+
+import ExampleInterfaces.{AddTwoIntsRequest}
+import GeometryMsgs.{Twist, Vector3}
+import JsonCodecs
+import Rcl.Interface.{CdrError, Message}
+import Rcl.JsonCodec.{JsonCodec}
+import StdMsgs.{StringMsg}
+import TurtlesimMsgs.{Pose}
+import Std.Bytes.{Bytes}
+import Std.Dynamic.{DecodeError}
+import Std.Json
+import Std.Json.{SyntaxError}
+
+fn named(type_name: String) -> JsonCodec {
+  JsonCodecs.all().find(|c| c.type_name == type_name) match {
+    Some(c) -> c
+    None -> panic("no codec for #{type_name}")
+  }
+}
+
+fn json_of(type_name: String, cdr: Bytes) -> String fails CdrError {
+  f = named(type_name).to_json
+  Json.to_string(f(cdr))
+}
+
+fn cdr_of(type_name: String, json: String) -> Bytes fails DecodeError | SyntaxError {
+  f = named(type_name).from_json
+  f(Json.parse(json))
+}
+
+@test
+fn string_msg_is_its_data_field() {
+  assert json_of("std_msgs/msg/String", Message.encode(StringMsg(data: "héllo"))) == "{\"data\":\"héllo\"}"
+  assert cdr_of("std_msgs/msg/String", "{\"data\":\"héllo\"}") == Message.encode(StringMsg(data: "héllo"))
+}
+
+@test
+fn twist_nests_its_vectors() {
+  t = Twist(linear: Vector3(x: 2.0, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: -1.5))
+  json = json_of("geometry_msgs/msg/Twist", Message.encode(t))
+  assert cdr_of("geometry_msgs/msg/Twist", json) == Message.encode(t)
+  assert cdr_of(
+    "geometry_msgs/msg/Twist",
+    "{\"linear\":{\"x\":2,\"y\":0,\"z\":0},\"angular\":{\"x\":0,\"y\":0,\"z\":-1.5}}",
+  ) == Message.encode(t)
+}
+
+@test
+fn pose_reads_rosbridge_numbers() {
+  json = "{\"x\":1.0,\"y\":2,\"theta\":0.5,\"linear_velocity\":0,\"angular_velocity\":0}"
+  back: Pose = Message.decode(cdr_of("turtlesim_msgs/msg/Pose", json))
+  assert back == Pose(x: 1.0, y: 2.0, theta: 0.5, linear_velocity: 0.0, angular_velocity: 0.0)
+}
+
+@test
+fn add_two_ints_request_has_a_and_b() {
+  req = AddTwoIntsRequest(a: 2, b: -3)
+  assert json_of("example_interfaces/srv/AddTwoInts_Request", Message.encode(req)) == "{\"a\":2,\"b\":-3}"
+}
+
+@test
+fn a_field_of_the_wrong_kind_fails() {
+  f = named("std_msgs/msg/String").from_json
+  failed = {
+    _ = f(Json.parse("{\"data\":3}"))
+    False
+  } escape {
+    _ -> True
+  }
+  assert failed
+}
