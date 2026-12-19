@@ -1,0 +1,47 @@
+# What the Emela side of rclemel costs for a zc15_msgs/msg/BlobN (int64 stamp, uint8[N]).
+#   main bulk N K      encode+decode K times with one Bytes field (concat in, slice out)
+#   main reader N K    the same, decoding as Cdr.reader does (slice body, then slice the field)
+#   main perbyte N K   encode as the Cdr writer would per element (write_u8 for each byte)
+
+import Std.Bytes.{Bytes}
+import Std.Console.{Console}
+import Std.Process.{Args, Process}
+
+fn main() {
+  with Process {
+    args <- Args
+    console <- Console
+    mode = Option.or(args.get(0), "bulk")
+    n = int_arg(args.get(1), 65536)
+    k = int_arg(args.get(2), 10)
+    payload = bytes_of(List.map(List.range(0, n), |i| Int.bit_and(i * 31, 255)))
+    header = bytes_of([0, 1, 0, 0])
+    stamp = bytes_of([1, 2, 3, 4, 5, 6, 7, 8])
+    total = List.fold(List.range(0, k), from: 0, f: |acc, i| {
+      cdr = mode match {
+        "perbyte" -> Bytes.concat(List.reverse(List.fold(Bytes.to_list(payload), from: [stamp, header], f: |parts, b| [bytes_of([b]), ..parts])))
+        _ -> Bytes.concat([header, stamp, payload])
+      }
+      body = mode match {
+        "reader" -> Bytes.slice(Bytes.slice(cdr, 4, Bytes.size(cdr)), 8, 8 + n)
+        _ -> Bytes.slice(cdr, 12, 12 + n)
+      }
+      acc + Option.or(Bytes.get(body, n - 1), 0) + i * 0
+    })
+    console.print_line("#{mode} n=#{n} k=#{k} check=#{total}")
+  }
+}
+
+fn bytes_of(xs: List[Int]) -> Bytes {
+  Bytes.from_list(xs) match {
+    Some(b) -> b
+    None -> panic("a byte out of range")
+  }
+}
+
+fn int_arg(a: Option[String], d: Int) -> Int {
+  a match {
+    Some(s) -> Int.parse(s) escape { _ -> d }
+    None -> d
+  }
+}
