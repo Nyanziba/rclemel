@@ -20,7 +20,9 @@
 # QoS means what it means in DDS. A subscription keeps the newest `depth` messages it has not taken
 # (all of them for `KeepAll`); it gets nothing from a best-effort publisher if it is reliable, or from
 # a volatile one if it is transient local; a transient-local subscription that opens late gets the
-# last `depth` messages of each transient-local publisher of the topic.
+# histories of the topic's transient-local publishers, one after the other, cut to its newest
+# `depth`. A take reads DDS before the topic, so the topic's own samples that DDS also carries leave
+# the reader's DDS history at once instead of crowding out other publishers' samples.
 #
 # Why a scope and not every publisher and subscription of the `Rcl`: Emela has no dynamic typing,
 # so a value of type `M` can only travel between entities that share a type that names `M`. A
@@ -168,14 +170,9 @@ pub handler IntraSubscription[M: Message](slot: Slot, id: Int): Subscribe[M] {
     ros <- Ros
     on <- Intra[M]
     if ros.is_shutdown() { fail Shutdown }
-    on.pop(self.id) match {
-      Some(m) -> Some(m)
-      None -> {
-        port.take(self.slot, False) match {
-          Some(cdr) -> Some(Message.decode(cdr))
-          None      -> None
-        }
-      }
+    port.take(self.slot, False) match {
+      Some(cdr) -> Some(Message.decode(cdr))
+      None      -> on.pop(self.id)
     }
   }
 }
@@ -190,12 +187,12 @@ fn next_arrival(has: fn(Int) -> Bool, slot: Slot, reader: Int) -> Option[Bytes]
   port <- Port
   waits <- Wait
   loop next() {
-    if has(reader) {
-      None
-    } else {
-      port.take(slot, True) match {
-        Some(cdr) -> Some(cdr)
-        None -> {
+    port.take(slot, True) match {
+      Some(cdr) -> Some(cdr)
+      None -> {
+        if has(reader) {
+          None
+        } else {
           waits.wait(slot, NO_KEY)
           next()
         }

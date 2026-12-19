@@ -49,6 +49,7 @@ pub fn main(executor: Executor, peer_wait_ms: Int) {
         with latched = IntraPublisher[Sealed](qos: Qos.transient_local(3)) {
           List.each(List.range(1, 6), |n| latched.publish(Sealed(data: "a#{n}")))
           with late = IntraSubscription[Sealed](qos: Qos.transient_local(10)) {
+            clock.sleep(200)
             console.print_line(
               "transient_local(3), late: #{shown(late.try_take())} #{shown(late.try_take())} #{shown(late.try_take())} #{shown(late.try_take())}",
             )

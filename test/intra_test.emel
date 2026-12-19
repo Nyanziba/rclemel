@@ -223,3 +223,21 @@ fn publish_and_take_fail_after_shutdown() {
   })
   assert got == (False, False)
 }
+
+@test
+fn a_publisher_opened_after_a_subscription_is_not_heard_twice() {
+  (got, world) = Rcl.simulate(|| {
+    with Node(name: "n") {
+      Intra.topic("chatter", || {
+        with sub = IntraSubscription[StringMsg](qos: Qos.keep_last(10)) {
+          with out = IntraPublisher[StringMsg](qos: Qos.transient_local(10)) {
+            out.publish(StringMsg(data: "once"))
+            [sub.try_take(), sub.try_take()]
+          }
+        }
+      })
+    }
+  })
+  assert got == [Some(StringMsg(data: "once")), None]
+  assert List.length(Sim.sent_on(world, "chatter")) == 1
+}

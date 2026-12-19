@@ -285,8 +285,8 @@ Intra.topic("chatter", || {
   publishers send them through DDS (by publisher GID in C), so nothing arrives twice.
 - QoS means what it means in DDS: each subscription keeps its newest `depth`; a reliable one gets
   nothing from a best-effort publisher, a transient-local one nothing from a volatile publisher; a
-  transient-local subscription that opens late gets the last `depth` of each transient-local
-  publisher.
+  transient-local subscription that opens late gets the transient-local publishers' histories, cut
+  to its newest `depth`. A take reads DDS first, so other processes' samples are not starved.
 - Why a scope and not every entity of the `Rcl`: Emela has no dynamic typing, so a value of type `M`
   can only travel between entities that share a type naming `M`. A registry keyed by topic name
   could hold bytes, not values.
