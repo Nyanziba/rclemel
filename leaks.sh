@@ -1,0 +1,143 @@
+#!/bin/bash
+# Leaks over open/close cycles and at shutdown, over real Fast DDS.
+#   ./leaks.sh                 after ./run.sh build; M=path/to/main to run another build
+#   A=path/to/main ./leaks.sh  also runs an ASan build under LeakSanitizer
+#                              (EMELA_CC_EXTRA="-fsanitize=address -g" ./run.sh build)
+#   VALGRIND=path ./leaks.sh   also runs M under memcheck (VALGRIND_DEBUG: its --extra-debuginfo-path)
+#   SECS=40 ./leaks.sh         length of the growth runs; ONLY=regex runs the matching sections
+# The cycling modes: stress_sub reopens 4 subscriptions every round, stress_reopen a node with a
+# service, a client and a timer, stress_call abandons calls at 1 ms (also with no server, so that
+# no response ever comes for them). Each runs on Events, WaitSet and Events with the setters
+# refused (FAULT=unsupported: the wait-thread fallback), then gets SIGINT.
+# 1. EMELA_LEAK_CHECK: each run exits 0, not 99 (Emela objects still live at exit).
+# 2. Growth: the lowest VmRSS of the last third of the run exceeds that of the middle third by less
+#    than GROW_KB (slots and calls that never return to the free lists stay reachable, so the
+#    exit-time checks cannot see them; the lowest sample rides out heap churn).
+# 3. LeakSanitizer and memcheck: no leak at exit.
+cd "$(dirname "$0")" || exit 1
+source /opt/ros/lyrical/setup.bash
+export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM EMELA_LEAK_CHECK=1
+M=${M:-target/emela/native/main}
+SECS=${SECS:-40}
+GROW_KB=${GROW_KB:-1536}
+SO=/tmp/rclem_fault_inject.so
+INC=""
+for d in /opt/ros/lyrical/include/*/; do INC+=" -I$d"; done
+# shellcheck disable=SC2086
+gcc -std=c11 -Wall -Wextra -shared -fPIC -O2 -o "$SO" tools/fault_inject.c $INC \
+  -L/opt/ros/lyrical/lib -Wl,-rpath,/opt/ros/lyrical/lib -lrcutils -ldl || exit 1
+LOG=$(mktemp -d)
+fails=0
+
+check() {
+  if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi
+}
+
+# interrupt SECS SAMPLE ARGS...: runs ARGS, SIGINTs it after SECS s and waits at most 30 s more
+# (then KILL, code 137). With SAMPLE=1 records VmRSS each 5 s in rss. Sets out and code.
+interrupt() {
+  local secs=$1 sample=$2 p
+  shift 2
+  "$@" > "$LOG/run" 2>&1 &
+  p=$!
+  rss=()
+  if [ "$sample" = 1 ]; then
+    for _ in $(seq $((secs / 5))); do
+      sleep 5
+      rss+=("$(awk '/VmRSS/ { print $2 }' /proc/$p/status)")
+    done
+  else
+    sleep "$secs"
+  fi
+  kill -INT $p
+  for _ in $(seq 300); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
+  kill -0 $p 2>/dev/null && kill -KILL $p
+  wait $p
+  code=$?
+  out=$(grep -v '^fault:' "$LOG/run")
+}
+
+# with_peer PEER: starts the process the cycling mode talks to (stress_pub or add_server).
+with_peer() {
+  $M "$1" > /dev/null 2>&1 &
+  peer=$!
+  sleep 1
+}
+end_peer() {
+  kill -INT "$peer"
+  wait "$peer"
+}
+
+# cycles RUN: for each cycling mode and readiness, RUN LABEL ARGS... (ARGS without the binary).
+cycles() {
+  local run=$1 mode label ex
+  for mode in stress_sub stress_reopen stress_call "stress_call alone"; do
+    label=$mode
+    peer=
+    case $mode in
+      stress_sub) with_peer stress_pub ;;
+      stress_call) with_peer add_server ;;
+      "stress_call alone") mode=stress_call label="stress_call, no server" ;;
+    esac
+    for ex in events ws fallback; do
+      case $ex in
+        events) $run "$label" "" $mode ;;
+        ws) $run "$label ws" "" $mode ws ;;
+        fallback) $run "$label (fallback)" "FAULT=unsupported" $mode ;;
+      esac
+    done
+    [ -n "$peer" ] && end_peer
+  done
+}
+
+section() { [[ $1 =~ ${ONLY:-.} ]] && echo "=== $1"; }
+
+# growth LABEL FAULTENV ARGS...
+growth() {
+  local label=$1 fault=$2 pre=""
+  shift 2
+  [ -n "$fault" ] && pre="LD_PRELOAD=$SO"
+  interrupt "$SECS" 1 env $fault $pre "$M" "$@"
+  local n=${#rss[@]} warm last
+  warm=$(printf '%s\n' "${rss[@]:$((n / 3)):$((2 * n / 3 - n / 3))}" | sort -n | head -1)
+  last=$(printf '%s\n' "${rss[@]:$((2 * n / 3))}" | sort -n | head -1)
+  echo "  $label: exit $code, VmRSS kB every 5 s: ${rss[*]} [$(tail -1 <<< "$out")]"
+  check "$label exits 0 (not 99: no Emela object live at exit)" "[ $code = 0 ]"
+  check "$label grows $((last - warm)) kB from the middle to the last third (< $GROW_KB)" "[ $((last - warm)) -lt $GROW_KB ]"
+}
+
+# lsan LABEL FAULTENV ARGS...: the ASan build, cycling for 10 s.
+lsan() {
+  local label=$1 fault=$2 pre=""
+  shift 2
+  [ -n "$fault" ] && pre="LD_PRELOAD=$(gcc -print-file-name=libasan.so):$SO"
+  interrupt 10 0 env ASAN_OPTIONS=detect_leaks=1 $fault $pre "$A" "$@"
+  echo "  $label: exit $code [$(grep -v '^  ' <<< "$out" | grep -m1 -E 'SUMMARY|^[a-z]+:')]"
+  check "$label: no sanitizer report, exit 0" "[ $code = 0 ] && ! grep -q 'ERROR: .*Sanitizer' <<< \"\$out\""
+  [ $code = 0 ] || grep -A14 -m3 -E 'Direct leak|ERROR: Address' <<< "$out" | head -60
+}
+
+# memcheck LABEL FAULTENV ARGS...: the plain build under valgrind, 20 s (it runs ~30x slower).
+memcheck() {
+  local label=$1 fault=$2 pre=""
+  shift 2
+  [ -n "$fault" ] && pre="LD_PRELOAD=$SO"
+  interrupt 20 0 env $fault $pre "$VALGRIND" -q --leak-check=full --errors-for-leak-kinds=definite \
+    --error-exitcode=42 ${VALGRIND_DEBUG:+"--extra-debuginfo-path=$VALGRIND_DEBUG"} "$M" "$@"
+  echo "  $label: exit $code [$(tail -1 <<< "$out")]"
+  check "$label: no definite leak, exit 0" "[ $code = 0 ]"
+  [ $code = 0 ] || grep -A14 -m3 'definitely lost' <<< "$out" | head -60
+}
+
+if section "shutdown: EMELA_LEAK_CHECK on the examples, interrupted"; then
+  for ex in listener listener_ws add_server add_server_ws ticker ticker_ws fusion turtle_ros add_client_forever; do
+    interrupt 2 0 "$M" $ex
+    check "$ex exits 0 on SIGINT (not 99)" "[ $code = 0 ]"
+  done
+fi
+section "open/close cycles: VmRSS for $SECS s, EMELA_LEAK_CHECK" && cycles growth
+[ -n "$A" ] && section "open/close cycles under LeakSanitizer ($A)" && cycles lsan
+[ -n "$VALGRIND" ] && section "open/close cycles under memcheck" && cycles memcheck
+rm -rf "$LOG"
+echo "=== failures: $fails"
+[ "$fails" = 0 ]
