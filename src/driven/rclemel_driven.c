@@ -15,7 +15,7 @@
  * Exports run on the loop thread only, one at a time (16.7.6 of the spec makes anything else a
  * defect or unspecified). No rmw callback is registered, so no DDS thread enters this file; the
  * signal thread only sets a flag and triggers a guard condition; every export call goes through
- * rcld_call, which checks both. driven_smoke.sh greps for the first and the last. */
+ * rcld_enter, which checks both. driven_smoke.sh greps for the first and the last. */
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
