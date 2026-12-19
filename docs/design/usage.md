@@ -181,6 +181,25 @@ Without `Rcl.serve`, a server is `incoming = add.receive()` then `add.respond(in
 `Incoming[Q]` is a capability-bound type: it cannot outlive the service that received it, so a
 request cannot be answered by the wrong service or after the service is gone.
 
+## Guard condition
+
+`GuardCondition` is rclcpp's guard condition: one task calls `trigger()`, another waits in `wait()`.
+Triggers that come while nobody waits count as one, so a trigger before the wait is not lost. Like
+every other wait, `wait()` fails with `Shutdown` when the context shuts down, so a loop on it ends
+with the node.
+
+```emela
+with guard = GuardCondition {
+  with tasks = Task.Group {
+    tasks.start(|| {
+      guard.wait()
+      console.print_line("woken")
+    })
+    guard.trigger()
+  }
+}
+```
+
 ## Two subscriptions and a timer, concurrently
 
 Each loop is a task; they share the latest readings through `State`, which is atomic between
@@ -258,6 +277,7 @@ ROS concepts map onto Emela's own tools rather than new API:
 | `rclcpp::shutdown()` | `ros <- Ros` then `ros.shutdown()` |
 | `create_publisher<T>(topic, qos)` | `with p = Publisher[T](topic:, qos:) { ... }` |
 | entity destruction | the end of its `with` |
+| `create_guard_condition()`, `trigger()` | `with g = GuardCondition { ... }`, `g.trigger()`, and `g.wait()` in the waiting task |
 | message queue | none of ours: the QoS history is the only buffer (pull) |
 
 ## Switching executors
