@@ -87,6 +87,8 @@ effects as a type parameter (E4009). So every layer forwards each `Port` operati
 - A delay belongs on `Wait`, the one suspension point. A timing layer handles `Port + Wait`.
   `stack` takes and provides both, and a `Port + Wait` handler in its match type-checks (checked
   by making `Tracer` one, then reverting).
+- A delay layer must never reorder messages (decided 2026-12-20). A delay holds back the messages
+  of a topic as a queue, so a later message waits at least as long as an earlier one.
 - In a layer handler with a type parameter, do not use a value of that type inside `loop`
   (emela-lang/emela#1150). The build fails on js and native.
 - `run` links rcl because of the `Real` arm, even for a `test` config. Tests under `emela test`
