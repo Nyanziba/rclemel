@@ -240,3 +240,25 @@ fn describe_and_phase_names() {
     "backoff",
   ]
 }
+
+@test
+fn the_outcome_of_a_spawn_never_asks_for_another_spawn() {
+  phases = [
+    Stopped,
+    Running(pid: 1, since: at(0)),
+    Stopping(pid: 1, since: at(0), step: Interrupt, deadline: at(0), then_start: True),
+    Backoff(until: at(0)),
+    Failed(reason: "x"),
+  ]
+  List.each([Never, OnFailure, Always], |respawn| {
+    List.each([spec(respawn, -1), Spec(policy: Policy(respawn:, delay: Duration.milliseconds(0), max_retries: -1), ..spec(respawn, -1))], |s| {
+      List.each(phases, |phase| {
+        p = Proc(phase:, ..Model.new(s))
+        List.each([Spawned(pid: 2), SpawnFailed(reason: "EAGAIN")], |e| {
+          (_, actions) = Model.step(p, e, at(0))
+          assert !List.any(actions, |a| a == Spawn)
+        })
+      })
+    })
+  })
+}

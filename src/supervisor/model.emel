@@ -118,8 +118,9 @@ pub fn is_alive(proc: Proc) -> Bool { Option.is_some(pid(proc)) }
 ##   respawn and allowed: Backoff(now + delay), retries + 1. respawn and not allowed: Failed("gave up after N restarts: <reason>").
 ##   no respawn: Failed(<reason>) on failure, Stopped otherwise.
 ## - Exited in Stopping: last_exit recorded, never a failure. then_start: [Spawn, Report(record, False)] (phase
-##   Stopped until Spawned; Spawn first because the Report's file append suspends). Otherwise Stopped,
-##   [Report(record, False)].
+##   Stopped until Spawned). Otherwise Stopped, [Report(record, False)].
+## - Spawned and SpawnFailed never return Spawn (Backoff spawns only on Tick), so the shell settles a Spawn
+##   with one more step.
 ## - Tick in Backoff past `until`: [Spawn]. Tick in Stopping past `deadline`: next step (Terminate, then Kill),
 ##   new deadline = now + stop_timeout, [Signal(pid, SIGTERM or SIGKILL)]. Kill stays Kill (re-send SIGKILL each deadline).
 ## - Events that do not apply to the phase (Exited in Stopped, Tick elsewhere): (proc, []).

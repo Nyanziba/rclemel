@@ -182,48 +182,56 @@ fn poll(log_dir: String, names: List[String]) {
   List.each(names, |name| dispatch(log_dir, name, Tick))
 }
 
-## The only writer of the process table: read, step, write, then carry out the actions. Everything
-## up to the write, and every action but the last append of a Report, is non-suspending, so no
-## other task runs between the read and the write.
+## The only writer of the process table. From the read to the one write it calls only effect
+## operations and pure functions, so no task switch can land there: a Spawn is carried out and its
+## outcome stepped before the write, so the table never shows a spawn that has not happened, and
+## two tasks cannot both spawn the same node. Signals and reports run after the write.
 fn dispatch(log_dir: String, name: String, event: Event) {
   st <- State[List[Model.Proc]]
   clock <- Clock
+  os <- Processes
   now = clock.now()
   procs = st.get()
   List.find(procs, |p| p.spec.name == name) match {
     Some(proc) -> {
-      (next, actions) = Model.step(proc, event, now)
+      (stepped, actions) = Model.step(proc, event, now)
+      outcome = if List.any(actions, |a| a == Spawn) {
+        header = "=== supervisor: start ##{stepped.starts + 1} at #{Instant.to_string(now)}: #{String.join(stepped.spec.cmd, " ")}"
+        Some({ Spawned(pid: os.spawn(stepped.spec.cmd, log_path(log_dir, name), header)) } escape {
+          SpawnError(reason:) -> SpawnFailed(reason:)
+        })
+      } else {
+        None
+      }
+      (next, more) = outcome match {
+        Some(e) -> Model.step(stepped, e, now)
+        None -> (stepped, [])
+      }
       st.set(List.map(procs, |p| if p.spec.name == name { next } else { p }))
-      List.each(actions, |a| act(log_dir, next, a, now))
+      outcome match {
+        Some(SpawnFailed(reason:)) -> {
+          console <- Console
+          console.print_error_line("[supervisor] #{name}: spawn failed: #{reason}")
+        }
+        _ -> ()
+      }
+      List.each(List.append(actions, more), |a| act(log_dir, next, a))
     }
     None -> ()
   }
 }
 
-fn act(log_dir: String, proc: Model.Proc, action: Model.Action, now: Instant) {
+fn act(log_dir: String, proc: Model.Proc, action: Model.Action) {
   os <- Processes
-  name = proc.spec.name
   action match {
-    Spawn -> {
-      header = "=== supervisor: start ##{proc.starts + 1} at #{Instant.to_string(now)}: #{String.join(proc.spec.cmd, " ")}"
-      event = {
-        Spawned(pid: os.spawn(proc.spec.cmd, log_path(log_dir, name), header))
-      } escape {
-        SpawnError(reason:) -> {
-          console <- Console
-          console.print_error_line("[supervisor] #{name}: spawn failed: #{reason}")
-          SpawnFailed(reason:)
-        }
-      }
-      dispatch(log_dir, name, event)
-    }
+    Spawn -> () # carried out by dispatch before the write
     Signal(pid:, signal:) -> os.signal(pid, signal)
     Report(record:, failure:) -> report(log_dir, proc, record, failure)
   }
 }
 
 ## `next` is the phase when the report runs, not when the exit was stepped: after a restart's exit
-## the Spawn action has already run.
+## the new run is already in the table.
 fn report(log_dir: String, proc: Model.Proc, record: ExitRecord, failure: Bool) {
   console <- Console
   fs <- FileSystem

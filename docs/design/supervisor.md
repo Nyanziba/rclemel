@@ -75,10 +75,15 @@ Two layers, split at the process boundary.
    inside a handler of its own module, and an effect whose operations all return at once keeps the
    functions that use it free of task switches.
    `Supervisor` opens the ROS node and services, owns the process table in one `State`, and has
-   one write path: `dispatch(name, event)` reads the table, runs `step`, writes the table, then
-   carries out the actions. Every action but the last (the append of a Report to `events.jsonl`) is
-   a non-suspending call, so no other task runs between the read and the write. A 100 ms timer reaps exited children with `waitpid(WNOHANG)` and
-   sends `Tick`.
+   one write path: `dispatch(name, event)` reads the table, runs `step`, and when the actions hold
+   `Spawn` it forks right there and steps `Spawned(pid)` or `SpawnFailed(reason)`, which never ask
+   for another spawn. Then it writes the table once, and only after that sends the signals and
+   writes the reports. The runtime may switch tasks at any call to a function that can suspend,
+   not only at a suspend operation, and a report reaches a file append. Everything from the read to
+   the write is an effect operation that returns at once or a pure function, so no task switch can
+   land there: no other task sees the table between them, a node is never spawned twice, and every
+   pid is in the table before anything can interrupt the task. A 100 ms timer reaps exited
+   children with `waitpid(WNOHANG)` and sends `Tick`.
 
 States:
 
@@ -131,8 +136,9 @@ children get SIGTERM from the kernel, grandchildren do not.
   nothing measurable, and exit latency of 100 ms does not matter for restarts.
 - **One state, one write path, not a command queue.** A single owner task fed by a queue with a
   reply channel per command would also avoid sharing. It needs a reply value per request and a
-  select over many services. Since every action is non-suspending, `dispatch` is already atomic
-  under the cooperative scheduler, so the shared `State` has one writer in practice.
+  select over many services. Since `dispatch` calls nothing that can suspend between its read and
+  its write, it is already atomic under the cooperative scheduler, so the shared `State` has one
+  writer in practice.
 - **Per-node Trigger services, not one command service.** No stock ROS service carries a string
   in and a string out with a fitting name, and a custom interface package needs a rosidl build.
   Per-node services use a stock type, are listed by `ros2 service list`, and need no argument
