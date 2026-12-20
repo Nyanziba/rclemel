@@ -1,0 +1,70 @@
+# The turtle's behaviour, with no ROS: `steer` directly, then the whole node under
+# TestRos with a simulated turtlesim publishing poses.
+
+import Examples.Turtle
+import GeometryMsgs.{Twist, Vector3}
+import Rcl.{Publisher, Ros, Subscription, Timer, Node}
+import Rcl.Qos
+import Rcl.Sim
+import TurtlesimMsgs.{Pose}
+import Std.Clock.{Clock}
+import Std.Duration
+import Std.Task.{Task}
+
+fn pose(x: Float, y: Float, theta: Float) -> Pose {
+  Pose(x:, y:, theta:, linear_velocity: 0.0, angular_velocity: 0.0)
+}
+
+@test
+fn in_the_open_it_drives_straight() {
+  t = Turtle.steer(pose(5.0, 5.0, 2.0))
+  assert t.linear.x > 0.0
+  assert t.angular.z == 0.0
+}
+
+@test
+fn facing_the_east_wall_it_turns() {
+  t = Turtle.steer(pose(10.0, 5.5, 0.0))
+  assert t.angular.z != 0.0
+}
+
+@test
+fn it_turns_the_short_way_round() {
+  left = Turtle.steer(pose(10.0, 5.5, -1.0))
+  right = Turtle.steer(pose(10.0, 5.5, 1.0))
+  assert left.angular.z < 0.0
+  assert right.angular.z > 0.0
+}
+
+@test
+fn near_a_wall_but_facing_the_centre_it_goes_on() {
+  t = Turtle.steer(pose(10.0, 5.5, 3.1))
+  assert t.angular.z == 0.0
+}
+
+@test
+fn the_node_commands_from_the_latest_pose() {
+  (_, world) = Rcl.simulate(|| {
+    ros <- Ros
+    clock <- Clock
+    with Node(name: "turtlesim") {
+      with poses = Publisher[Pose](topic: "/turtle1/pose", qos: Qos.keep_last(10)) {
+        with Node(name: "emela_turtle") {
+          with sub = Subscription[Pose](topic: "/turtle1/pose", qos: Qos.keep_last(10)), cmd = Publisher[Twist](topic: "/turtle1/cmd_vel", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(100)) {
+            with tasks = Task.Group {
+              tasks.start(|| Turtle.drive(sub, tick, cmd))
+              clock.sleep(150)
+              poses.publish(pose(5.0, 5.0, 0.0))
+              clock.sleep(100)
+              poses.publish(pose(10.0, 5.5, 0.0))
+              clock.sleep(100)
+              ros.shutdown()
+            }
+          }
+        }
+      }
+    }
+  })
+  sent: List[Twist] = Sim.messages(world, "/turtle1/cmd_vel")
+  assert List.map(sent, |t| t.angular.z == 0.0) == [True, False]
+}

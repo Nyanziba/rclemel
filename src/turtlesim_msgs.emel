@@ -1,0 +1,26 @@
+# turtlesim_msgs (on Lyrical, turtlesim's messages live in their own package), by hand, in the shape
+# rosidl_generator_emela will generate.
+
+import Rcl.Cdr
+import Rcl.Interface.{Message, TypeName}
+
+## turtlesim_msgs/msg/Pose: float32 fields, widened to Float on decode.
+pub type Pose(x: Float, y: Float, theta: Float, linear_velocity: Float, angular_velocity: Float) derive Eq, Show
+
+impl Pose: Message {
+  fn type_name() { TypeName(name: "turtlesim_msgs/msg/Pose") }
+
+  fn encode(self) {
+    Cdr.writer().write_f32(self.x).write_f32(self.y).write_f32(self.theta).write_f32(self.linear_velocity).write_f32(self.angular_velocity).finish()
+  }
+
+  fn decode(cdr) {
+    r0 = Cdr.reader(cdr)
+    (x, r1) = r0.read_f32()
+    (y, r2) = r1.read_f32()
+    (theta, r3) = r2.read_f32()
+    (linear_velocity, r4) = r3.read_f32()
+    (angular_velocity, _) = r4.read_f32()
+    Pose(x:, y:, theta:, linear_velocity:, angular_velocity:)
+  }
+}

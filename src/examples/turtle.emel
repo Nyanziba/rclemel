@@ -1,0 +1,79 @@
+# turtle: drives turtlesim's turtle around the world without hitting the walls. One task keeps the
+# latest pose from /turtle1/pose, the other publishes a command on /turtle1/cmd_vel at 10 Hz; both run
+# concurrently under Task.all. The behaviour is `steer`, a pure function of the pose, tested with no ROS.
+
+import GeometryMsgs.{Twist, Vector3}
+import Rcl.{Events, Node, Publish, Publisher, Rcl, Subscribe, Subscription, Tick, Timer}
+import Rcl.Qos
+import TurtlesimMsgs.{Pose}
+import Std.Duration
+import Std.Process.{Process}
+import Std.State.{State}
+import Std.Task.{Task}
+
+## Forward, unless near a wall and not facing the centre: then turn toward it on a tight arc.
+pub fn steer(p: Pose) -> Twist {
+  near_wall = p.x < 1.5 || p.x > 9.5 || p.y < 1.5 || p.y > 9.5
+  off = wrap(atan2(5.5 - p.y, 5.5 - p.x) - p.theta)
+  if near_wall && Float.abs(off) > 0.25 {
+    twist(0.8, if off > 0.0 { 2.0 } else { -2.0 })
+  } else {
+    twist(2.0, 0.0)
+  }
+}
+
+pub fn drive(pose: use Subscribe[Pose], tick: use Tick, cmd: use Publish[Twist]) {
+  State.run(None, || {
+    Task.all([
+      || Rcl.each(pose, |p| {
+        st <- State[Option[Pose]]
+        st.set(Some(p))
+      }),
+      || Rcl.every(tick, |_| {
+        st <- State[Option[Pose]]
+        st.get() match {
+          Some(p) -> cmd.publish(steer(p))
+          None -> ()
+        }
+      }),
+    ])
+  })
+  ()
+}
+
+pub fn main() {
+  with Process, Rcl(executor: Events), Node(name: "emela_turtle") {
+    with pose = Subscription[Pose](topic: "/turtle1/pose", qos: Qos.keep_last(10)), cmd = Publisher[Twist](topic: "/turtle1/cmd_vel", qos: Qos.keep_last(10)) {
+      with tick = Timer(period: Duration.milliseconds(100)) {
+        drive(pose, tick, cmd)
+      }
+    }
+  }
+}
+
+fn twist(forward: Float, turn: Float) -> Twist {
+  Twist(linear: Vector3(x: forward, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: turn))
+}
+
+## The angle `a` in [-pi, pi).
+fn wrap(a: Float) -> Float {
+  a - 6.283185307 * Float.from_int(Float.floor((a + 3.141592654) / 6.283185307))
+}
+
+## atan2 to about 0.0015 rad (Emela 0.29's standard library has no trigonometry).
+fn atan2(y: Float, x: Float) -> Float {
+  ax = Float.abs(x)
+  ay = Float.abs(y)
+  if ax == 0.0 && ay == 0.0 {
+    0.0
+  } else {
+    a = if ax >= ay { atan_unit(ay / ax) } else { 1.570796327 - atan_unit(ax / ay) }
+    b = if x < 0.0 { 3.141592654 - a } else { a }
+    if y < 0.0 { 0.0 - b } else { b }
+  }
+}
+
+## atan(z) for 0 <= z <= 1.
+fn atan_unit(z: Float) -> Float {
+  0.785398163 * z - z * (z - 1.0) * (0.2447 + 0.0663 * z)
+}
