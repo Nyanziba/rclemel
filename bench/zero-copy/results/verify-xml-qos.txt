@@ -1,3 +1,4 @@
+# RMW_FASTRTPS_USE_QOS_FROM_XML=1 ROS_DOMAIN_ID=72 flock /tmp/rclemel-heavy.lock ./verify.sh (2026-12-20, base 4abbeb2)
 === emela check
 exit 0
 === emela test --target js (no ROS, no C)

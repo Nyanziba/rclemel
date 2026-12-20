@@ -112,3 +112,4 @@ date 2026-12-20T05:22:14+09:00 host DESKTOP-2KSOD0H nproc 20
   latency view 4194312B bad=0 n=200 min=1268.9 p50=23056.2 p90=64560.0 p99=111891.1 max=119496.5 us
 ######## rep 1 xml-ds-sync load 3.40 3.46 2.95
 bench/zero-copy/run.sh: line 30: 520316 Aborted                    ZC15_MIN=1024 LD_PRELOAD=./memcount.so ./bench pub "zc15_msgs/msg/$1" "$2" "$3" 100 > pub.out 2> pub.err
+# subscriber stderr at the abort: terminate called after throwing an instance of 'eprosima::fastcdr::exception::NotEnoughMemoryException'

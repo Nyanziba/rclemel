@@ -123,13 +123,14 @@ Findings:
 ## Measurements
 
 Rerun with `~/bin/rclemel-exclusive bench/zero-copy/run.sh bench 200 3` and
-`bench/zero-copy/run.sh codec`; the raw output is `bench/zero-copy/results/`. Two processes
+`bench/zero-copy/run.sh codec`; the raw output is `bench/zero-copy/results/` (a wrapper added the `codec rep` and load headers
+and the `*_DONE` markers). Two processes
 (publisher and subscriber), reliable, keep last 10, volatile, 200 messages at 100 Hz per cell,
 3 repetitions, run alone through the machine's exclusive lock. Latency runs from a
 `CLOCK_MONOTONIC` stamp taken just before the mode writes its payload until the subscriber
-holds its copy (for `view`, until it has checked the payload in place). Every received payload is
+has taken, checked and (for loans) returned the sample; for `view` the check runs in place. Every received payload is
 checked at every 4093rd byte and the last one; no run had a bad payload. **Noisy:** the machine is
-a shared WSL2 laptop (load 3 to 7 during the runs). Treat latencies as orders of magnitude.
+a shared WSL2 laptop (1-minute load 0.1 to 0.8 at the start of each configuration, other agents' runs kept out by the exclusive lock). Treat latencies as orders of magnitude.
 
 Modes, all in C (`bench/zero-copy/bench.c`):
 
@@ -152,9 +153,10 @@ QoS configurations (`run.sh`, `profiles/`):
 
 The controls isolate data sharing. `xml-ds-off` reproduces `default` in every cell, both copies
 and latency. `xml-ds-sync` reproduces `xml`. So the gain comes from data sharing and not from
-the other defaults that `RMW_FASTRTPS_USE_QOS_FROM_XML=1` drops. `PREALLOCATED` history (not
-`_WITH_REALLOC`) together with data sharing made the publisher abort with Fast CDR's
-`NotEnoughMemoryException`. That run is kept in `results/bench-aborted.txt`.
+the other defaults that `RMW_FASTRTPS_USE_QOS_FROM_XML=1` drops. An earlier `xml-ds-sync` with
+`PREALLOCATED` history (not `_WITH_REALLOC`, `profiles/aborted-ds-preallocated.xml`) aborted a
+bench process with Fast CDR's `NotEnoughMemoryException` (seen in the subscriber's stderr); that
+run is kept in `results/bench-aborted.txt`.
 
 Payload-sized copies per message, publish / take. They are lower bounds (see above), and the take
 side is divided by the messages actually received:
@@ -184,7 +186,7 @@ One-way latency, p50 in microseconds, the lowest and highest of the 3 repetition
 | 4 MiB | xml | 3294 to 3414 | 2267 to 2338 | 1347 to 1765 | 700 to 1234 |
 | 4 MiB | xml-ds-sync | 3323 to 3359 | 2116 to 2253 | 1510 to 1562 | 795 to 1114 |
 
-With data sharing off, 4 MiB runs lost 1 to 11 of 200 messages to keep-last-10 overwrites. The
+With data sharing off, 4 MiB runs lost up to 11 of 200 messages (0 to 11) to keep-last-10 overwrites. The
 p50 is over the messages that arrived, which flatters those cells. With data sharing on, nothing
 was lost.
 
@@ -194,7 +196,7 @@ was lost.
   (4 copies) is 2.1 to 2.7 ms slower than `view` (1 copy), so about 0.7 to 0.9 ms per extra
   4 MiB copy on this machine. At 64 KiB a copy takes a few microseconds, and the cross-process
   wake-up (0.2 to 0.4 ms) dominates, so all modes look alike.
-- With data sharing off, the 1 MiB and 4 MiB latency is about 11 to 16 ms in every mode, so copies
+- With data sharing off, the 1 MiB and 4 MiB latency is about 11 to 19 ms in every mode, so copies
   are not what limits it. The transport sends the payload through `SharedMemTransport::send`
   (backtrace from the interposer, `ZC15_BT`). The rest is a hypothesis, not measured: large
   samples are fragmented and delivered with reliable-protocol round trips. The same hypothesis
@@ -206,7 +208,8 @@ was lost.
 
 ### The Emela side
 
-`bench/zero-copy/codec/` runs K iterations on the native target. Time per iteration is the
+`bench/zero-copy/codec/` runs K iterations on the native target. These runs shared the machine
+(load 3 to 7), so they are noisier than the bench. Time per iteration is the
 whole-process time minus the K = 0 run of the same size, over 3 repetitions. Each iteration is:
 
 - `bulk`: build the CDR bytes as `Bytes.concat([header, stamp, payload])` and take the payload
@@ -224,8 +227,9 @@ whole-process time minus the K = 0 run of the same size, over 3 repetitions. Eac
 | `perbyte`, 64 KiB | 3.2 to 7.2 ms | 2 counted |
 | `perbyte`, 256 KiB | 14 to 24 ms | 2 counted |
 
-So a per-element byte codec costs about 50 to 115 ms per MiB. That is 40 to 100 times the
-transport's copies with data sharing (about 0.2 ms per MiB per copy, from the 4 MiB row above).
+So a per-element byte codec costs about 50 to 115 ms per MiB. That is 70 to 230 times the
+3 copies of today's path with data sharing (about 0.2 ms per MiB per copy, from the 4 MiB row
+above).
 With one `Bytes` field, the Emela side costs about 0.15 to 0.3 ms per MiB, the same order as the
 transport. The 1-byte appends of `perbyte` are under the interposer's 1024-byte threshold, so
 where its time goes (allocation, list traversal, copying) is not measured.

@@ -5,7 +5,7 @@
 //   mode typed : rcl_publish / rcl_take of the C struct (no loan)
 //   mode loan  : borrow, memcpy the payload in (Emela Bytes -> loan), publish loaned;
 //                take_loaned, memcpy the payload out (loan -> one Bytes), return the loan
-//   mode view  : as loan, but the subscriber reads only the stamp (no copy out)
+//   mode view  : as loan, but the subscriber checks the payload in place (no copy out)
 // Message layout: int64 stamp, uint8[N] data. Latency = sub done - stamp before the fill, ns.
 #define _GNU_SOURCE
 #include <dlfcn.h>
