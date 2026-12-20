@@ -1036,7 +1036,8 @@ int64_t rclem_event_open(int64_t parent_h, int32_t kind) {
   rclem_slot *p = lookup(parent_h);
   if (kind < 0 || kind >= RCLEM_EV_KINDS) return fail_msg("unknown QoS event kind %d", kind), 0;
   int want = offered_kind(kind) ? RCLEM_PUBLISHER : RCLEM_SUBSCRIPTION;
-  if (!p || atomic_load(&p->kind) != want)
+  if (!p) return fail_msg("stale entity handle"), 0;
+  if (atomic_load(&p->kind) != want)
     return fail_msg("this QoS event is reported by a %s",
                     offered_kind(kind) ? "publisher" : "subscription"),
            0;
