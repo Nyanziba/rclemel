@@ -3,10 +3,54 @@
 import BuiltinInterfaces
 import ExampleInterfaces
 import GeometryMsgs
+import LifecycleMsgs
 import RclInterfaces
 import StdMsgs
 import TurtlesimMsgs
 import UniqueIdentifierMsgs
+import LifecycleMsgs.{
+  STATE_PRIMARY_STATE_ACTIVE,
+  STATE_PRIMARY_STATE_FINALIZED,
+  STATE_PRIMARY_STATE_INACTIVE,
+  STATE_PRIMARY_STATE_UNCONFIGURED,
+  STATE_PRIMARY_STATE_UNKNOWN,
+  STATE_TRANSITION_STATE_ACTIVATING,
+  STATE_TRANSITION_STATE_CLEANINGUP,
+  STATE_TRANSITION_STATE_CONFIGURING,
+  STATE_TRANSITION_STATE_DEACTIVATING,
+  STATE_TRANSITION_STATE_ERRORPROCESSING,
+  STATE_TRANSITION_STATE_SHUTTINGDOWN,
+  TRANSITION_TRANSITION_ACTIVATE,
+  TRANSITION_TRANSITION_ACTIVE_SHUTDOWN,
+  TRANSITION_TRANSITION_CALLBACK_ERROR,
+  TRANSITION_TRANSITION_CALLBACK_FAILURE,
+  TRANSITION_TRANSITION_CALLBACK_SUCCESS,
+  TRANSITION_TRANSITION_CLEANUP,
+  TRANSITION_TRANSITION_CONFIGURE,
+  TRANSITION_TRANSITION_CREATE,
+  TRANSITION_TRANSITION_DEACTIVATE,
+  TRANSITION_TRANSITION_DESTROY,
+  TRANSITION_TRANSITION_INACTIVE_SHUTDOWN,
+  TRANSITION_TRANSITION_ON_ACTIVATE_ERROR,
+  TRANSITION_TRANSITION_ON_ACTIVATE_FAILURE,
+  TRANSITION_TRANSITION_ON_ACTIVATE_SUCCESS,
+  TRANSITION_TRANSITION_ON_CLEANUP_ERROR,
+  TRANSITION_TRANSITION_ON_CLEANUP_FAILURE,
+  TRANSITION_TRANSITION_ON_CLEANUP_SUCCESS,
+  TRANSITION_TRANSITION_ON_CONFIGURE_ERROR,
+  TRANSITION_TRANSITION_ON_CONFIGURE_FAILURE,
+  TRANSITION_TRANSITION_ON_CONFIGURE_SUCCESS,
+  TRANSITION_TRANSITION_ON_DEACTIVATE_ERROR,
+  TRANSITION_TRANSITION_ON_DEACTIVATE_FAILURE,
+  TRANSITION_TRANSITION_ON_DEACTIVATE_SUCCESS,
+  TRANSITION_TRANSITION_ON_ERROR_ERROR,
+  TRANSITION_TRANSITION_ON_ERROR_FAILURE,
+  TRANSITION_TRANSITION_ON_ERROR_SUCCESS,
+  TRANSITION_TRANSITION_ON_SHUTDOWN_ERROR,
+  TRANSITION_TRANSITION_ON_SHUTDOWN_FAILURE,
+  TRANSITION_TRANSITION_ON_SHUTDOWN_SUCCESS,
+  TRANSITION_TRANSITION_UNCONFIGURED_SHUTDOWN,
+}
 import RclInterfaces.{
   LIST_PARAMETERS_REQUEST_DEPTH_RECURSIVE,
   LOGGER_LEVEL_LOG_LEVEL_DEBUG,
@@ -56,6 +100,284 @@ fn builtin_interfaces_msg_time() {
   assert back == v
   zero = BuiltinInterfaces.Time(sec: 0, nanosec: 0)
   assert BuiltinInterfaces.default_time() == zero
+}
+
+@test
+fn lifecycle_msgs_msg_state() {
+  v = LifecycleMsgs.State(id: 200, label: "quote \" hash \#{x} é")
+  expected = Bytes.hex("00010000c80000001500000071756f74652022206861736820237b787d20c3a900")
+  assert Message.encode(v) == expected
+  received = Bytes.hex("00010000c8aaaaaa1500000071756f74652022206861736820237b787d20c3a900")
+  back: LifecycleMsgs.State = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.State(id: 0, label: "")
+  assert LifecycleMsgs.default_state() == zero
+  constants = [
+    STATE_PRIMARY_STATE_UNKNOWN,
+    STATE_PRIMARY_STATE_UNCONFIGURED,
+    STATE_PRIMARY_STATE_INACTIVE,
+    STATE_PRIMARY_STATE_ACTIVE,
+    STATE_PRIMARY_STATE_FINALIZED,
+    STATE_TRANSITION_STATE_CONFIGURING,
+    STATE_TRANSITION_STATE_CLEANINGUP,
+    STATE_TRANSITION_STATE_SHUTTINGDOWN,
+    STATE_TRANSITION_STATE_ACTIVATING,
+    STATE_TRANSITION_STATE_DEACTIVATING,
+    STATE_TRANSITION_STATE_ERRORPROCESSING,
+  ]
+  assert constants == [0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 15]
+}
+
+@test
+fn lifecycle_msgs_msg_transition() {
+  v = LifecycleMsgs.Transition(id: 200, label: "quote \" hash \#{x} é")
+  expected = Bytes.hex("00010000c80000001500000071756f74652022206861736820237b787d20c3a900")
+  assert Message.encode(v) == expected
+  received = Bytes.hex("00010000c8aaaaaa1500000071756f74652022206861736820237b787d20c3a900")
+  back: LifecycleMsgs.Transition = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.Transition(id: 0, label: "")
+  assert LifecycleMsgs.default_transition() == zero
+  constants = [
+    TRANSITION_TRANSITION_CREATE,
+    TRANSITION_TRANSITION_CONFIGURE,
+    TRANSITION_TRANSITION_CLEANUP,
+    TRANSITION_TRANSITION_ACTIVATE,
+    TRANSITION_TRANSITION_DEACTIVATE,
+    TRANSITION_TRANSITION_UNCONFIGURED_SHUTDOWN,
+    TRANSITION_TRANSITION_INACTIVE_SHUTDOWN,
+    TRANSITION_TRANSITION_ACTIVE_SHUTDOWN,
+    TRANSITION_TRANSITION_DESTROY,
+    TRANSITION_TRANSITION_ON_CONFIGURE_SUCCESS,
+    TRANSITION_TRANSITION_ON_CONFIGURE_FAILURE,
+    TRANSITION_TRANSITION_ON_CONFIGURE_ERROR,
+    TRANSITION_TRANSITION_ON_CLEANUP_SUCCESS,
+    TRANSITION_TRANSITION_ON_CLEANUP_FAILURE,
+    TRANSITION_TRANSITION_ON_CLEANUP_ERROR,
+    TRANSITION_TRANSITION_ON_ACTIVATE_SUCCESS,
+    TRANSITION_TRANSITION_ON_ACTIVATE_FAILURE,
+    TRANSITION_TRANSITION_ON_ACTIVATE_ERROR,
+    TRANSITION_TRANSITION_ON_DEACTIVATE_SUCCESS,
+    TRANSITION_TRANSITION_ON_DEACTIVATE_FAILURE,
+    TRANSITION_TRANSITION_ON_DEACTIVATE_ERROR,
+    TRANSITION_TRANSITION_ON_SHUTDOWN_SUCCESS,
+    TRANSITION_TRANSITION_ON_SHUTDOWN_FAILURE,
+    TRANSITION_TRANSITION_ON_SHUTDOWN_ERROR,
+    TRANSITION_TRANSITION_ON_ERROR_SUCCESS,
+    TRANSITION_TRANSITION_ON_ERROR_FAILURE,
+    TRANSITION_TRANSITION_ON_ERROR_ERROR,
+    TRANSITION_TRANSITION_CALLBACK_SUCCESS,
+    TRANSITION_TRANSITION_CALLBACK_FAILURE,
+    TRANSITION_TRANSITION_CALLBACK_ERROR,
+  ]
+  assert constants == [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    10,
+    11,
+    12,
+    20,
+    21,
+    22,
+    30,
+    31,
+    32,
+    40,
+    41,
+    42,
+    50,
+    51,
+    52,
+    60,
+    61,
+    62,
+    97,
+    98,
+    99,
+  ]
+}
+
+@test
+fn lifecycle_msgs_msg_transition_description() {
+  v = LifecycleMsgs.TransitionDescription(
+    transition: LifecycleMsgs.Transition(id: 200, label: "quote \" hash \#{x} é"),
+    start_state: LifecycleMsgs.State(id: 7, label: "hi"),
+    goal_state: LifecycleMsgs.State(id: 200, label: "quote \" hash \#{x} é"),
+  )
+  expected = Bytes.hex(
+    "00010000c80000001500000071756f74652022206861736820237b787d20c3a90007000003000000686900c81500000071756f74652022206861736820237b787d20c3a900",
+  )
+  assert Message.encode(v) == expected
+  received = Bytes.hex(
+    "00010000c8aaaaaa1500000071756f74652022206861736820237b787d20c3a90007aaaa03000000686900c81500000071756f74652022206861736820237b787d20c3a900",
+  )
+  back: LifecycleMsgs.TransitionDescription = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.TransitionDescription(
+    transition: LifecycleMsgs.Transition(id: 0, label: ""),
+    start_state: LifecycleMsgs.State(id: 0, label: ""),
+    goal_state: LifecycleMsgs.State(id: 0, label: ""),
+  )
+  assert LifecycleMsgs.default_transition_description() == zero
+}
+
+@test
+fn lifecycle_msgs_msg_transition_event() {
+  v = LifecycleMsgs.TransitionEvent(
+    stamp: BuiltinInterfaces.Time(sec: -2147483647 - 1, nanosec: -1294967296),
+    transition: LifecycleMsgs.Transition(id: 200, label: "quote \" hash \#{x} é"),
+    start_state: LifecycleMsgs.State(id: 7, label: "hi"),
+    goal_state: LifecycleMsgs.State(id: 200, label: "quote \" hash \#{x} é"),
+  )
+  expected = Bytes.hex(
+    "0001000000000080005ed0b2c80000001500000071756f74652022206861736820237b787d20c3a90007000003000000686900c81500000071756f74652022206861736820237b787d20c3a900",
+  )
+  assert Message.encode(v) == expected
+  received = Bytes.hex(
+    "0001000000000080005ed0b2c8aaaaaa1500000071756f74652022206861736820237b787d20c3a90007aaaa03000000686900c81500000071756f74652022206861736820237b787d20c3a900",
+  )
+  back: LifecycleMsgs.TransitionEvent = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.TransitionEvent(
+    stamp: BuiltinInterfaces.Time(sec: 0, nanosec: 0),
+    transition: LifecycleMsgs.Transition(id: 0, label: ""),
+    start_state: LifecycleMsgs.State(id: 0, label: ""),
+    goal_state: LifecycleMsgs.State(id: 0, label: ""),
+  )
+  assert LifecycleMsgs.default_transition_event() == zero
+}
+
+@test
+fn lifecycle_msgs_srv_change_state_request() {
+  v = LifecycleMsgs.ChangeStateRequest(
+    transition: LifecycleMsgs.Transition(id: 200, label: "quote \" hash \#{x} é"),
+  )
+  expected = Bytes.hex("00010000c80000001500000071756f74652022206861736820237b787d20c3a900")
+  assert Message.encode(v) == expected
+  received = Bytes.hex("00010000c8aaaaaa1500000071756f74652022206861736820237b787d20c3a900")
+  back: LifecycleMsgs.ChangeStateRequest = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.ChangeStateRequest(transition: LifecycleMsgs.Transition(id: 0, label: ""))
+  assert LifecycleMsgs.default_change_state_request() == zero
+}
+
+@test
+fn lifecycle_msgs_srv_change_state_response() {
+  v = LifecycleMsgs.ChangeStateResponse(success: True)
+  expected = Bytes.hex("0001000001")
+  assert Message.encode(v) == expected
+  received = Bytes.hex("0001000001aaaaaa")
+  back: LifecycleMsgs.ChangeStateResponse = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.ChangeStateResponse(success: False)
+  assert LifecycleMsgs.default_change_state_response() == zero
+}
+
+@test
+fn lifecycle_msgs_srv_get_available_states_request() {
+  v = LifecycleMsgs.GetAvailableStatesRequest
+  expected = Bytes.hex("0001000000")
+  assert Message.encode(v) == expected
+  received = Bytes.hex("0001000000aaaaaa")
+  back: LifecycleMsgs.GetAvailableStatesRequest = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.GetAvailableStatesRequest
+  assert LifecycleMsgs.default_get_available_states_request() == zero
+}
+
+@test
+fn lifecycle_msgs_srv_get_available_states_response() {
+  v = LifecycleMsgs.GetAvailableStatesResponse(
+    available_states: [
+      LifecycleMsgs.State(id: 200, label: "quote \" hash \#{x} é"),
+      LifecycleMsgs.State(id: 7, label: "hi"),
+    ],
+  )
+  expected = Bytes.hex(
+    "0001000002000000c80000001500000071756f74652022206861736820237b787d20c3a90007000003000000686900",
+  )
+  assert Message.encode(v) == expected
+  received = Bytes.hex(
+    "0001000002000000c8aaaaaa1500000071756f74652022206861736820237b787d20c3a90007aaaa03000000686900",
+  )
+  back: LifecycleMsgs.GetAvailableStatesResponse = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.GetAvailableStatesResponse(available_states: [])
+  assert LifecycleMsgs.default_get_available_states_response() == zero
+}
+
+@test
+fn lifecycle_msgs_srv_get_available_transitions_request() {
+  v = LifecycleMsgs.GetAvailableTransitionsRequest
+  expected = Bytes.hex("0001000000")
+  assert Message.encode(v) == expected
+  received = Bytes.hex("0001000000aaaaaa")
+  back: LifecycleMsgs.GetAvailableTransitionsRequest = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.GetAvailableTransitionsRequest
+  assert LifecycleMsgs.default_get_available_transitions_request() == zero
+}
+
+@test
+fn lifecycle_msgs_srv_get_available_transitions_response() {
+  v = LifecycleMsgs.GetAvailableTransitionsResponse(
+    available_transitions: [
+      LifecycleMsgs.TransitionDescription(
+        transition: LifecycleMsgs.Transition(id: 200, label: "quote \" hash \#{x} é"),
+        start_state: LifecycleMsgs.State(id: 7, label: "hi"),
+        goal_state: LifecycleMsgs.State(id: 200, label: "quote \" hash \#{x} é"),
+      ),
+      LifecycleMsgs.TransitionDescription(
+        transition: LifecycleMsgs.Transition(id: 7, label: "hi"),
+        start_state: LifecycleMsgs.State(id: 200, label: "quote \" hash \#{x} é"),
+        goal_state: LifecycleMsgs.State(id: 7, label: "hi"),
+      ),
+    ],
+  )
+  expected = Bytes.hex(
+    "0001000002000000c80000001500000071756f74652022206861736820237b787d20c3a90007000003000000686900c81500000071756f74652022206861736820237b787d20c3a90007000003000000686900c81500000071756f74652022206861736820237b787d20c3a90007000003000000686900",
+  )
+  assert Message.encode(v) == expected
+  received = Bytes.hex(
+    "0001000002000000c8aaaaaa1500000071756f74652022206861736820237b787d20c3a90007aaaa03000000686900c81500000071756f74652022206861736820237b787d20c3a90007aaaa03000000686900c81500000071756f74652022206861736820237b787d20c3a90007aaaa03000000686900",
+  )
+  back: LifecycleMsgs.GetAvailableTransitionsResponse = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.GetAvailableTransitionsResponse(available_transitions: [])
+  assert LifecycleMsgs.default_get_available_transitions_response() == zero
+}
+
+@test
+fn lifecycle_msgs_srv_get_state_request() {
+  v = LifecycleMsgs.GetStateRequest
+  expected = Bytes.hex("0001000000")
+  assert Message.encode(v) == expected
+  received = Bytes.hex("0001000000aaaaaa")
+  back: LifecycleMsgs.GetStateRequest = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.GetStateRequest
+  assert LifecycleMsgs.default_get_state_request() == zero
+}
+
+@test
+fn lifecycle_msgs_srv_get_state_response() {
+  v = LifecycleMsgs.GetStateResponse(
+    current_state: LifecycleMsgs.State(id: 200, label: "quote \" hash \#{x} é"),
+  )
+  expected = Bytes.hex("00010000c80000001500000071756f74652022206861736820237b787d20c3a900")
+  assert Message.encode(v) == expected
+  received = Bytes.hex("00010000c8aaaaaa1500000071756f74652022206861736820237b787d20c3a900")
+  back: LifecycleMsgs.GetStateResponse = Message.decode(received)
+  assert back == v
+  zero = LifecycleMsgs.GetStateResponse(current_state: LifecycleMsgs.State(id: 0, label: ""))
+  assert LifecycleMsgs.default_get_state_response() == zero
 }
 
 @test
