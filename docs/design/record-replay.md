@@ -49,9 +49,10 @@ is the replay position.
   one gate reproduces the wake order of the tasks. `try_take` skips the time check, so a poll a few
   milliseconds early on virtual time still gets its message.
 - An output must equal the next recorded output of its entity, and no recorded delivery before it
-  whose time has come may still be waiting. A delivery whose recorded time is still ahead does not
-  count: one task may take its next message a few milliseconds after another task, woken by a
-  channel, publishes. A different output, or one sent too early, is a divergence at once. A
+  may still be waiting, unless that delivery is due within `SLACK_MS` (10) virtual milliseconds.
+  One task may take its next message a few milliseconds after another task, woken by a channel,
+  publishes, and replay runs node code in no virtual time. An output that moves across a delivery
+  further ahead, even with the same bytes, is a divergence at that delivery. A different output, or one sent too early, is a divergence at once. A
   missing one holds the position, so the deliveries after it never come. After `STUCK_MS` (1000)
   virtual milliseconds past the recorded time of the position, replay reports a divergence at the
   missing output.
@@ -60,7 +61,8 @@ is the replay position.
 - Past the end of the record, a take returns nothing and a `wait` fails with `Shutdown`, as when the
   recorded run was stopped. `each`, `every` and `serve` end normally on it. A send that failed with
   `Shutdown` in the recorded run marks where the run was shutting down, so a `wait` fails with
-  `Shutdown` once it is the earliest event left. An output past the end is a divergence.
+  `Shutdown` once it is the earliest event left and its recorded time has come. When two tasks
+  race to their final sends at shutdown, the one that loses may be reported as "the node ended". An output past the end is a divergence.
 - At a divergence, replay writes the line to stderr, and every later data operation fails with
   `Shutdown`, so the node ends. The layer then fails with `ReplayDiverged`, also when the
   `Shutdown` leaves the node's code. A node that turns that `Shutdown` into an error of its own

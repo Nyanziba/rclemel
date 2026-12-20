@@ -55,6 +55,11 @@ pub error ReplayDiverged(n: Int, expected: String, actual: String) derive Show
 ## event before it reports that the node will not get there.
 pub const STUCK_MS: Int = 1000
 
+## How far ahead of virtual time a pending delivery may be and still not count as passed over by an
+## output. A task that hands work to another (a channel) may take its next message a few
+## milliseconds after the other task publishes; replay runs node code in no virtual time.
+pub const SLACK_MS: Int = 10
+
 const VERSION: Int = 1
 
 # ---- The record ----
@@ -814,7 +819,8 @@ fn expect(now_ms: Int64, slot: Slot, actual: Output) -> Output fails Shutdown | 
   recorded = head(t, k) |> Option.and_then(|n| Map.get(t.lines, n))
   early = Map.get(t.lines, t.low_delivery) |> Option.and_then(|d| {
     recorded |> Option.and_then(|r| {
-      if Map.contains(t.deliveries, d.n) && d.n < r.n && d.t_ms <= now_ms { Some(d) } else { None }
+      passed = d.t_ms <= now_ms || d.t_ms > now_ms + Int64.from_int(SLACK_MS)
+      if Map.contains(t.deliveries, d.n) && d.n < r.n && passed { Some(d) } else { None }
     })
   })
   (recorded, early) match {
@@ -832,7 +838,7 @@ fn expect(now_ms: Int64, slot: Slot, actual: Output) -> Output fails Shutdown | 
     }
     (Some(line), None) -> diverge(Divergence(n: line.n, expected: describe(t, line), actual: show_output(t, e, actual)))
     (None, _) -> diverge(Divergence(
-      n: Int.min(t.low, t.end - 1),
+      n: Int.max(0, Int.min(t.low, t.end - 1)),
       expected: "no more #{output_channel(actual)} on #{entity_name(t, e)}",
       actual: show_output(t, e, actual),
     ))
@@ -868,9 +874,10 @@ fn await_turn(slot: Slot, k: String) -> () fails Shutdown uses { State[Tape], Cl
   clock <- Clock
   loop again() {
     t = live_tape()
-    if Map.is_empty(t.pending) || shutting_down(t) || List.any(t.closed, |c| c == slot) { fail Shutdown }
+    if Map.is_empty(t.pending) || List.any(t.closed, |c| c == slot) { fail Shutdown }
     now_ms = clock.now().to_unix_milliseconds()
     low_ms = Map.get(t.lines, t.low) |> Option.map(|l| l.t_ms) |> Option.or(now_ms)
+    if shutting_down(t) && low_ms <= now_ms { fail Shutdown }
     head(t, k) match {
       Some(n) where n == t.low && low_ms <= now_ms -> ()
       Some(n) where n == t.low -> {
