@@ -14,7 +14,8 @@ import Rcl.Interface.{CdrError}
 ## A CDR encoding being written: whole chunks (string bodies), newest first; the bytes written since
 ## the last chunk, newest first; and the offset after the header. Scalars go to `tail`, one list cell
 ## per byte (pooled by the runtime), so a fixed-size message makes one `Bytes`, in `finish`, instead
-## of several per field: each `Bytes` is a malloc, which a real-time loop avoids.
+## of several per field: each `Bytes` is a malloc, which a real-time loop avoids. The price is a
+## list cell per scalar byte while encoding, which a large array of scalars will feel.
 pub opaque type Writer(parts: List[Bytes], tail: List[Int], offset: Int)
 
 ## A CDR encoding being read: the bytes after the header and the read position.
