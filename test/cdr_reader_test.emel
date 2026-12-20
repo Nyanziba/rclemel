@@ -51,3 +51,19 @@ fn a_string_past_the_end_is_truncated() {
   }
   assert outcome == "truncated at byte 4"
 }
+
+@test
+fn a_string_length_near_the_int_limit_is_truncated_not_a_panic() {
+  head = [0, 1, 0, 0, 255, 255, 255, 127]
+  cdr = Bytes.from_list(List.append(head, [104, 105, 0, 0, 1, 0, 0, 0])) match {
+    Some(b) -> b
+    None -> panic("not bytes")
+  }
+  outcome = {
+    m: StringMsg = Message.decode(cdr)
+    m.data
+  } escape {
+    CdrError(reason:) -> reason
+  }
+  assert outcome == "truncated at byte 4"
+}

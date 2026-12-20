@@ -143,7 +143,7 @@ fn skip_to(r: Reader, n: Int) -> Reader {
 
 ## The position of the next `n` bytes, checked against the end.
 fn take(r: Reader, n: Int) -> (Int, Reader) fails CdrError {
-  if r.pos + n > Bytes.size(r.cdr) {
+  if n > Bytes.size(r.cdr) - r.pos {
     fail CdrError(reason: "truncated at byte #{r.pos - HEADER}")
   }
   (r.pos, Reader(pos: r.pos + n, ..r))
