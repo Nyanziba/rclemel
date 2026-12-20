@@ -14,6 +14,8 @@
 #                                                    incompatible QoS watcher nobody takes from
 #   main qos_watch sub_closed chatter reliable 0     the same, but the watcher closes before the
 #                                                    subscription starts printing
+#   main qos_watch sub_unread chatter reliable 0     an incompatible QoS watcher waiting for events
+#                                                    beside a subscription nobody takes from
 #
 # A time of 0 is Unlimited (and Automatic liveliness for the lease). `qos_watch_ws` runs the same
 # node on the WaitSet executor.
@@ -43,7 +45,7 @@ import Std.Process.{Process}
 import Std.State.{State}
 import Std.Task.{Task}
 
-const USAGE: String = "usage: main qos_watch[_ws] sub|sub_late|sub_idle|sub_closed|pub TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS [LIFESPAN_MS [LEASE_MS]]]"
+const USAGE: String = "usage: main qos_watch[_ws] sub|sub_late|sub_idle|sub_closed|sub_unread|pub TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS [LIFESPAN_MS [LEASE_MS]]]"
 
 pub fn main(executor: Executor, args: List[String]) {
   with Process {
@@ -72,6 +74,7 @@ pub fn main(executor: Executor, args: List[String]) {
           "sub_late" -> subscribe(executor, topic, qos, period_ms)
           "sub_idle" -> subscribe_idle(executor, topic, qos, False)
           "sub_closed" -> subscribe_idle(executor, topic, qos, True)
+          "sub_unread" -> subscribe_unread(executor, topic, qos)
           "pub" -> publish(executor, topic, qos, period_ms)
           _ -> console.print_error_line(USAGE)
         }
@@ -110,6 +113,17 @@ fn subscribe_idle(executor: Executor, topic: String, qos: Qos, close_watcher: Bo
         with _clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
           Rcl.each(sub, |m| console.print_line("emela heard #{m.data}"))
         }
+      }
+    }
+  }
+}
+
+fn subscribe_unread(executor: Executor, topic: String, qos: Qos) {
+  console <- Console
+  with Rcl(executor:), Node(name: "qos_watch") {
+    with sub = Subscription[StringMsg](topic:, qos:) {
+      with clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+        Rcl.each_event(clash, |e| console.print_line("emela requested incompatible qos total #{e.total} policy #{e.policy}"))
       }
     }
   }
