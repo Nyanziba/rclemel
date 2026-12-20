@@ -10,7 +10,8 @@ cd "$(dirname "$0")"
 ROS=${ROS_PREFIX:-/opt/ros/lyrical}
 # shellcheck disable=SC1091
 source "$ROS/setup.bash"
-export EMELA_CC_ARGS="$(tools/cc_args.sh "$ROS") ${EMELA_CC_EXTRA:-}"
+args=$(tools/cc_args.sh "$ROS")
+export EMELA_CC_ARGS="$args ${EMELA_CC_EXTRA:-}"
 export FASTDDS_BUILTIN_TRANSPORTS=${FASTDDS_BUILTIN_TRANSPORTS:-SHM}
 cmd=${1:-run}; shift || true
 exec "$HOME/.emela/bin/emela" "$cmd" --target native "$@"

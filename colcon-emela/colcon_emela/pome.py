@@ -93,8 +93,13 @@ def generate(rclemel: PomeRef, packages: list[str], out: Path, env: dict[str, st
 
 
 def stage(source: Path, stage_dir: Path, plan: Plan) -> None:
-    """Writes `stage_dir`: the merged Pome.toml, the source Pome.lock, and links to src and test."""
+    """Writes `stage_dir`: the merged Pome.toml with absolute paths, the source Pome.lock, and links
+    to src and test."""
     manifest = tomllib.loads((source / "Pome.toml").read_text())
+    for section in ("dependencies", "dev-dependencies", "replace"):
+        for entry in manifest.get(section, {}).values():
+            if isinstance(entry, dict) and "path" in entry:
+                entry["path"] = str((source / entry["path"]).resolve())
     deps = manifest.setdefault("dependencies", {})
     for ref in plan.direct:
         deps.setdefault(ref.name, "v" + ref.version)
@@ -103,11 +108,16 @@ def stage(source: Path, stage_dir: Path, plan: Plan) -> None:
         replace[ref.name] = {"path": str(ref.path)}
     if plan.allow:
         allow = manifest.setdefault("external", {}).setdefault("allow", [])
+        if not isinstance(allow, list):
+            raise PomeError("Pome.toml: [external] allow is not a list")
         allow += [name for name in plan.allow if name not in allow]
     stage_dir.mkdir(parents=True, exist_ok=True)
     (stage_dir / "Pome.toml").write_text(dumps(manifest))
+    lock = stage_dir / "Pome.lock"
     if (source / "Pome.lock").is_file():
-        (stage_dir / "Pome.lock").write_text((source / "Pome.lock").read_text())
+        lock.write_text((source / "Pome.lock").read_text())
+    else:
+        lock.unlink(missing_ok=True)
     for name in ("src", "test"):
         link = stage_dir / name
         if link.is_symlink():
@@ -116,12 +126,13 @@ def stage(source: Path, stage_dir: Path, plan: Plan) -> None:
             link.symlink_to((source / name).resolve(), target_is_directory=True)
 
 
-def cc_args(rclemel: Path | None, prefixes: list[Path]) -> str:
+def cc_args(rclemel: Path, prefixes: list[Path]) -> str:
     """The C flags rclemel declares for a native build, from its tools/cc_args.sh."""
-    if rclemel is None:
-        return ""
     cmd = ["bash", str(rclemel / "tools/cc_args.sh"), *map(str, prefixes)]
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    if done.returncode:
+        raise PomeError(f"{' '.join(cmd)} failed:\n{done.stderr}")
+    return done.stdout.strip()
 
 
 def dumps(manifest: dict) -> str:

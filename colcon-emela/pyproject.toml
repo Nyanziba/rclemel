@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "colcon-emela"
 version = "0.1.0"
 description = "colcon build and test for ROS packages written in Emela (package.xml and Pome.toml)"
-license = "Apache-2.0"
+license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
 dependencies = ["colcon-core", "colcon-ros"]
 

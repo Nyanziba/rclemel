@@ -39,7 +39,8 @@ class _EmelaTask(TaskExtensionPoint):
         out = Path(args.build_base) / "interfaces"
         plan = pome.plan(deps, prefixes, out, env)
         pome.stage(Path(args.path), self.stage_dir(), plan)
-        env["EMELA_CC_ARGS"] = pome.cc_args(plan.rclemel, prefixes)
+        if plan.rclemel:
+            env["EMELA_CC_ARGS"] = pome.cc_args(plan.rclemel, prefixes)
         return env
 
     async def emela(self, env: dict[str, str], *cmd: str) -> int:
@@ -61,11 +62,12 @@ class EmelaBuildTask(_EmelaTask):
         rc = await self.emela(env, "pome", "install")
         if rc:
             return rc
+        exe = Path(args.install_base) / "lib" / pkg.name / pkg.name
+        exe.unlink(missing_ok=True)
         if (Path(args.path) / "src/main.emel").is_file():
             rc = await self.emela(env, "build", "--target", "native")
             if rc:
                 return rc
-            exe = Path(args.install_base) / "lib" / pkg.name / pkg.name
             exe.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.stage_dir() / "target/emela/native/main", exe)
         create_file(args, f"share/ament_index/resource_index/packages/{pkg.name}")

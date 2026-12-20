@@ -14,6 +14,7 @@ python3 -m pip --python "$ws/venv/bin/python" install -q --no-build-isolation "$
 colcon() { "$ws/venv/bin/python" -m colcon "$@"; }
 
 pkg=$ws/src/emela_talker
+rm -rf "$pkg"
 mkdir -p "$pkg/src" "$pkg/test"
 cat > "$pkg/package.xml" <<'X'
 <?xml version="1.0"?>
@@ -105,10 +106,12 @@ X
 cd "$ws"
 echo "=== colcon build"
 colcon build --base-paths "$repo" src --event-handlers console_cohesion+
+echo "=== colcon build again"
+colcon build --base-paths "$repo" src
 source install/setup.bash
 echo "=== ros2 pkg prefix"
 ros2 pkg prefix rclemel
-ros2 pkg executables emela_talker
+[ "$(ros2 pkg executables emela_talker)" = "emela_talker emela_talker" ] || fail "ros2 pkg executables"
 cat install/rclemel/share/ament_index/resource_index/emela_packages/rclemel; echo
 
 echo "=== ros2 run emela_talker emela_talker, heard by ros2 topic echo"
