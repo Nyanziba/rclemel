@@ -1,0 +1,26 @@
+# Hand-written codecs agree with what Fast DDS puts on the wire.
+
+import ExampleInterfaces.{AddTwoIntsRequest}
+import Rcl.Interface.{Message}
+import StdMsgs.{StringMsg}
+import Std.Bytes.{Bytes}
+
+@test
+fn string_msg_is_length_prefixed_and_nul_terminated() {
+  cdr = Message.encode(StringMsg(data: "hi"))
+  assert Bytes.to_hex(cdr) == "0001000003000000686900"
+}
+
+@test
+fn string_msg_round_trips() {
+  m: StringMsg = Message.decode(Message.encode(StringMsg(data: "héllo")))
+  assert m == StringMsg(data: "héllo")
+}
+
+@test
+fn int64_fields_are_aligned_to_eight() {
+  req = AddTwoIntsRequest(a: 2, b: -3)
+  back: AddTwoIntsRequest = Message.decode(Message.encode(req))
+  assert back == req
+  assert Bytes.size(Message.encode(req)) == 4 + 16
+}

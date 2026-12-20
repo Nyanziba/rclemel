@@ -1,0 +1,36 @@
+# example_interfaces/srv/AddTwoInts, by hand, in the generated shape: a service is two message types
+# named `<Name>Request` and `<Name>Response` whose ROS names end in `_Request` and `_Response`.
+
+import Rcl.Cdr
+import Rcl.Interface.{Message, TypeName}
+
+## example_interfaces/srv/AddTwoInts_Request
+pub type AddTwoIntsRequest(a: Int64, b: Int64) derive Eq, Show
+
+## example_interfaces/srv/AddTwoInts_Response
+pub type AddTwoIntsResponse(sum: Int64) derive Eq, Show
+
+impl AddTwoIntsRequest: Message {
+  fn type_name() { TypeName(name: "example_interfaces/srv/AddTwoInts_Request") }
+
+  fn encode(self) { Cdr.writer().write_i64(self.a).write_i64(self.b).finish() }
+
+  fn decode(cdr) {
+    r = Cdr.reader(cdr)
+    (a, r2) = r.read_i64()
+    (b, _) = r2.read_i64()
+    AddTwoIntsRequest(a:, b:)
+  }
+}
+
+impl AddTwoIntsResponse: Message {
+  fn type_name() { TypeName(name: "example_interfaces/srv/AddTwoInts_Response") }
+
+  fn encode(self) { Cdr.writer().write_i64(self.sum).finish() }
+
+  fn decode(cdr) {
+    r = Cdr.reader(cdr)
+    (sum, _) = r.read_i64()
+    AddTwoIntsResponse(sum:)
+  }
+}

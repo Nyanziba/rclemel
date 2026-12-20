@@ -1,34 +1,38 @@
-# CDR (little endian, XCDR1) encoding of std_msgs messages, in pure Emela.
+# std_msgs, written by hand in the shape rosidl_generator_emela will generate (phase 4).
+#
+# Naming rule (fixed now so generated code keeps it): the Emela type is the ROS name, with `Msg`
+# appended only when the ROS name would shadow a Prelude type (`String`, `Bool`, `Int64`...).
 
 import Std.Bytes.{Bytes}
-import Rcl.{Publish}
+import Rcl.Cdr
+import Rcl.Interface.{CdrError, Message, TypeName}
 
-# Encapsulation header: CDR_LE, options 0.
-fn header() -> Bytes { bytes([0, 1, 0, 0]) }
+## std_msgs/msg/String
+pub type StringMsg(data: String) derive Eq, Show
 
-fn bytes(xs: List[Int]) -> Bytes {
-  Bytes.from_list(xs) match {
-    Some(b) -> b
-    None -> panic("byte out of range")
+impl StringMsg: Message {
+  fn type_name() { TypeName(name: "std_msgs/msg/String") }
+
+  fn encode(self) { Cdr.writer().write_string(self.data).finish() }
+
+  fn decode(cdr) {
+    r = Cdr.reader(cdr)
+    (data, _) = r.read_string()
+    StringMsg(data:)
   }
 }
 
-fn u32_le(n: Int) -> Bytes {
-  bytes([n % 256, (n / 256) % 256, (n / 65536) % 256, (n / 16777216) % 256])
-}
+## std_msgs/msg/Int32
+pub type Int32(data: Int) derive Eq, Show
 
-# A CDR string: uint32 length including the NUL, the UTF-8 bytes, then NUL.
-fn cdr_string(s: String) -> Bytes {
-  body = Bytes.encode_utf8(s)
-  Bytes.concat([u32_le(Bytes.size(body) + 1), body, bytes([0])])
-}
+impl Int32: Message {
+  fn type_name() { TypeName(name: "std_msgs/msg/Int32") }
 
-## std_msgs/msg/String
-pub fn encode_string(data: String) -> Bytes {
-  Bytes.concat([header(), cdr_string(data)])
-}
+  fn encode(self) { Cdr.writer().write_i32(self.data).finish() }
 
-## Publishes a std_msgs/msg/String.
-pub fn publish_string(p: use Publish, data: String) {
-  p.publish(encode_string(data))
+  fn decode(cdr) {
+    r = Cdr.reader(cdr)
+    (data, _) = r.read_i32()
+    Int32(data:)
+  }
 }

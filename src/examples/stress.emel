@@ -1,0 +1,260 @@
+# stress: load for the wake protocol (stress.sh drives it). `flood` publishes as fast as it can;
+# `churn` runs subscribers that cut every wait short with a 1 ms Task.timeout (a cancel racing the
+# DDS thread's completion) and reopen their subscription every round (the callback is cleared while
+# samples arrive), next to a 10 ms timer; `drain` takes from a 1000-deep queue and spends about
+# 0.15 ms of arithmetic on each message, next to a 10 ms timer (a backlog it cannot clear must not
+# starve the timer); `hammer` calls add_two_ints with 1 ms timeouts. SIGINT may land anywhere: each
+# mode prints its counts and exits 0 when it ends on Shutdown. `late_us` is the mean of a tick's
+# actual minus expected call time. `lost_wakeup` calls `slow_adds` twice at once and interrupts the
+# call that the response wakes before it runs; the other call must still be answered.
+
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{
+  Call,
+  Client,
+  Executor,
+  Node,
+  Publisher,
+  Rcl,
+  Service,
+  Shutdown,
+  Subscribe,
+  Subscription,
+  Tick,
+  Timer,
+}
+import Rcl.Qos
+import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
+import Std.Console.{Console}
+import Std.Duration
+import Std.Instant.{Instant}
+import Std.Process.{Process}
+import Std.Task.{Task}
+
+const WAITS_PER_ROUND: Int = 200
+const WORK: Int = 20000
+
+pub error SiblingFailed derive Show
+
+pub fn flood(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "stress_pub") {
+    console <- Console
+    with out = Publisher[StringMsg](topic: "stress", qos: Qos.keep_last(10)) {
+      sent = loop next(n: 0) {
+        go_on = {
+          out.publish(StringMsg(data: "#{n}"))
+          True
+        } escape {
+          Shutdown -> False
+        }
+        if go_on { next(n: n + 1) } else { n }
+      }
+      console.print_line("flood: sent #{sent}")
+    }
+  }
+}
+
+pub fn churn(executor: Executor, subscribers: Int) {
+  with Process, Rcl(executor:), Node(name: "stress_sub") {
+    console <- Console
+    with tick = Timer(period: Duration.milliseconds(10)) {
+      (counts, (ticks, late_us)) = Task.both(
+        || Task.all(List.map(List.range(0, subscribers), |_| || subscriber())),
+        || ticking(tick),
+      )
+      (rounds, got, cut) = List.fold(
+        counts,
+        from: (0, 0, 0),
+        f: |(r, g, c), (r2, g2, c2)| (r + r2, g + g2, c + c2),
+      )
+      console.print_line(
+        "churn: rounds #{rounds} taken #{got} cut #{cut} ticks #{ticks} late_us #{late_us}",
+      )
+    }
+  }
+}
+
+## Rounds of: open the subscription, WAITS_PER_ROUND takes each cut at 1 ms, close it. Until shutdown.
+fn subscriber() {
+  loop next(rounds: 0, got: 0, cut: 0) {
+    outcome = {
+      with sub = Subscription[StringMsg](topic: "stress", qos: Qos.keep_last(10)) {
+        Some(round(sub))
+      }
+    } escape {
+      Shutdown -> None
+    }
+    outcome match {
+      Some((g, c)) -> next(rounds: rounds + 1, got: got + g, cut: cut + c)
+      None         -> (rounds, got, cut)
+    }
+  }
+}
+
+fn round(sub: use Subscribe[StringMsg]) {
+  loop next(i: 0, got: 0, cut: 0) {
+    if i == WAITS_PER_ROUND {
+      (got, cut)
+    } else {
+      Task.timeout(1, || sub.take()) match {
+        Some(_) -> next(i: i + 1, got: got + 1, cut:)
+        None    -> next(i: i + 1, got:, cut: cut + 1)
+      }
+    }
+  }
+}
+
+pub fn drain(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "stress_drain") {
+    console <- Console
+    with sub = Subscription[StringMsg](topic: "stress", qos: Qos.keep_last(1000)), tick = Timer(
+      period: Duration.milliseconds(10),
+    ) {
+      ((taken, sum), (ticks, late_us)) = Task.both(|| draining(sub), || ticking(tick))
+      console.print_line("drain: taken #{taken} sum #{sum} ticks #{ticks} late_us #{late_us}")
+    }
+  }
+}
+
+fn draining(sub: use Subscribe[StringMsg]) {
+  loop next(n: 0, sum: 0) {
+    got = {
+      Some(sub.take())
+    } escape {
+      Shutdown -> None
+    }
+    got match {
+      Some(_) -> next(n: n + 1, sum: (sum + work(n)) % 1000003)
+      None    -> (n, sum)
+    }
+  }
+}
+
+fn work(seed: Int) -> Int {
+  loop spin(i: 0, acc: seed) {
+    if i == WORK { acc } else { spin(i: i + 1, acc: (acc * 31 + i) % 1000003) }
+  }
+}
+
+## Ticks until shutdown: their count and mean lateness in microseconds.
+fn ticking(tick: use Tick) {
+  loop next(n: 0, late_ns: Int64.from_int(0)) {
+    event = {
+      Some(tick.tick())
+    } escape {
+      Shutdown -> None
+    }
+    event match {
+      Some(e) -> next(n: n + 1, late_ns: late_ns + (e.actual_ns - e.expected_ns))
+      None    -> (n, if n == 0 { 0 } else { Int64.to_int(late_ns / Int64.from_int(n * 1000)) })
+    }
+  }
+}
+
+pub fn hammer(executor: Executor, callers: Int) {
+  with Process, Rcl(executor:), Node(name: "stress_client") {
+    console <- Console
+    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](
+      name: "add_two_ints",
+      qos: Qos.services(),
+    ) {
+      counts = Task.all(List.map(List.range(0, callers), |_| || calling(add)))
+      (answered, cut) = List.fold(counts, from: (0, 0), f: |(a, c), (a2, c2)| (a + a2, c + c2))
+      console.print_line("hammer: answered #{answered} cut #{cut}")
+    }
+  }
+}
+
+## Calls until shutdown, each call cut at 1 ms (an abandoned call's late response is dropped in C).
+fn calling(add: use Call[AddTwoIntsRequest, AddTwoIntsResponse]) {
+  loop next(answered: 0, cut: 0) {
+    outcome = {
+      Some(Task.timeout(1, || add.call(AddTwoIntsRequest(a: 2, b: 3)).sum))
+    } escape {
+      Shutdown -> None
+    }
+    outcome match {
+      Some(Some(_)) -> next(answered: answered + 1, cut:)
+      Some(None)    -> next(answered:, cut: cut + 1)
+      None          -> (answered, cut)
+    }
+  }
+}
+
+## Answers a == 1 after 200 ms; never answers anything else.
+pub fn slow_adds(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "stress_slow_adds") {
+    clock <- Clock
+    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_slow_add", qos: Qos.services()) {
+      loop next() {
+        go_on = {
+          incoming = add.receive()
+          if incoming.request.a == Int64.from_int(1) {
+            clock.sleep(200)
+            add.respond(incoming, AddTwoIntsResponse(sum: incoming.request.a))
+          } else {
+            ()
+          }
+          True
+        } escape {
+          Shutdown -> False
+        }
+        if go_on { next() } else { () }
+      }
+    }
+  }
+}
+
+## Call A (a == 1) at 0 ms and call B (a == 2, never answered) at 50 ms on one client. A's response
+## at about 200 ms wakes B, the newer call. B's sibling spins the runtime thread from 150 ms to 700 ms
+## and then fails, which interrupts B while its wake-up is still queued. A must still be answered,
+## when the spin ends.
+pub fn lost_wakeup(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "stress_lost_wakeup") {
+    console <- Console
+    clock <- Clock
+    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_slow_add", qos: Qos.services()) {
+      add.wait_for_service()
+      clock.sleep(500)
+      t0 = now_ms()
+      (a, b) = Task.both(
+        || Task.timeout(3000, || add.call(AddTwoIntsRequest(a: 1, b: 0)).sum),
+        || {
+          clock.sleep(50)
+          {
+            Task.both(
+              || add.call(AddTwoIntsRequest(a: 2, b: 0)).sum,
+              || {
+                clock.sleep(100)
+                n = spin_until(t0 + Int64.from_int(700))
+                if n >= 0 { fail SiblingFailed } else { Int64.from_int(n) }
+              },
+            )
+            "B was not interrupted"
+          } escape {
+            SiblingFailed -> "B interrupted"
+          }
+        },
+      )
+      dt = now_ms() - t0
+      a match {
+        Some(_) -> console.print_line("lost_wakeup: A answered at #{dt} ms; #{b}")
+        None -> console.print_line("lost_wakeup: A TIMED OUT at #{dt} ms; #{b}")
+      }
+    }
+  }
+}
+
+fn now_ms() {
+  clock <- Clock
+  Instant.to_unix_milliseconds(clock.now())
+}
+
+## Busy until `deadline` (unix ms) without yielding: the number of iterations.
+fn spin_until(deadline: Int64) {
+  clock <- Clock
+  loop next(i: 0) {
+    if Instant.to_unix_milliseconds(clock.now()) >= deadline { i } else { next(i: i + 1) }
+  }
+}

@@ -1,92 +1,893 @@
-# rclemela: ROS 2 nodes and publishers as Emela effects.
+# rclemela: ROS 2 as Emela effects.
 #
-#   with node = RclNode(name: "talker") {
-#     with chatter = RclPublisher(node: node, topic: "chatter", type_name: "std_msgs/msg/String") {
-#       chatter.publish(cdr)
+#   with Process, Rcl(executor: Events), Node(name: "listener") {
+#     console <- Console
+#     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+#       Rcl.each(chatter, |msg| console.print_line("I heard: [#{msg.data}]"))
 #     }
 #   }
 #
-# A publisher is opened with the capability of a node, which belongs to an enclosing with, so a
-# publisher cannot outlive its node. Every release calls the matching rcl fini.
+# The shape, from the outside in:
+#
+# - `Rcl(executor:)` is the ROS context. It is a handler, so it is also the executor: which handler a
+#   program opens decides how readiness reaches the waiting tasks (`Events`: rmw callbacks;
+#   `WaitSet`: a C thread on the rcl wait set), and `TestRos` swaps in an in-memory graph on virtual
+#   time for `emela test`. Node code never names any of them.
+# - `Node(name:)` provides `NodeScope` by name; every entity opened inside it belongs to that node.
+# - Entities are handlers with a lifetime: `Publisher[M]`, `Subscription[M]`, `Timer`, `Service[Q, A]`,
+#   `Client[Q, A]`. Leaving the `with` destroys the entity; the with nesting is the destruction order
+#   rcl needs (entities, then nodes, then the context).
+# - There are no callbacks. A task waits with a suspend operation (`take`, `tick`, `receive`, `call`);
+#   concurrency is `Task.Group` / `Task.all`; mutual exclusion across waits is a `Semaphore`.
+# - Shutdown (SIGINT, SIGTERM, `ros.shutdown()`) closes the context like a closed `Queue`: every wait
+#   and every later operation fails with `Shutdown`, and `each`/`every`/`serve` end normally on it.
+#
+# Underneath, every handler of the private effect `Port` turns entity operations into a synchronous
+# data plane (`take` until empty, `publish`, ...) plus one suspension point, `wait`. The C shim has
+# one suspending function, `rclem_slot_park`, and one wake protocol (rcl_shim.h).
 
 import Std.Bytes.{Bytes}
+import Std.Clock.{Clock, TestClock}
+import Std.Duration.{Duration}
+import Std.Instant.{Instant}
+import Std.Process.{Args}
+import Std.State.{State}
+import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Qos.{Qos}
+import Rcl.Sim.{ClientKind, POLL_MS, PublisherKind, ServiceKind, SubscriptionKind, TimerKind, World}
 
-## A ROS 2 node (with its own rcl context).
-@external
-pub type NodeHandle
+# ---- Errors ----
 
-## An rcl publisher.
-@external
-pub type PublisherHandle
+## The context was shut down: SIGINT, SIGTERM or `ros.shutdown()`. Raised by every wait that was
+## pending and every operation that comes later, like `QueueClosed` for a closed queue.
+pub error Shutdown derive Show
 
-## A failure reported by rcl, with rcutils' error string.
-pub error RclError(message: String)
+## rcl or rmw refused: the text is rcutils' error string, captured on the thread that failed.
+pub error RclError(message: String) derive Show
 
-## A node. Its only operation hands the native node to the handlers of this module.
-pub effect Node {
-  fn handle() -> NodeHandle
+# ---- The context ----
+
+## How readiness reaches waiting tasks. Node code runs on Emela tasks either way; only the source of
+## wake-ups differs, so switching is a change of one `with` item.
+pub enum Executor {
+  ## Event-driven: rmw on-new-data callbacks wake the waiting task directly from the DDS thread; a
+  ## timer wakes through a timerfd armed at its next call time. No thread of ours, unless an entity's
+  ## RMW returns RCL_RET_UNSUPPORTED for its callback; that entity alone is then served by the wait set.
+  Events
+  ## The Emela-native executor: one C thread runs `rcl_wait` over the entities that tasks are waiting
+  ## on, and timers are rcl timers. Works with every RMW, wakes on sub-millisecond timers.
+  WaitSet
 }
 
-## Publishes CDR-serialized messages (with the 4-byte encapsulation header) to one topic.
-pub effect Publish {
-  fn publish(cdr: Bytes) -> () fails RclError
+## The ROS context as the program sees it.
+pub effect Ros {
+  ## Requests shutdown. Idempotent.
+  fn shutdown() -> ()
+  ## Whether shutdown was requested.
+  fn is_shutdown() -> Bool
+  ## Waits until shutdown is requested (for tasks that wait on something else, such as `Clock`).
+  ## Several tasks may wait; the first wakes at once, the others within 50 ms.
+  suspend fn wait_for_shutdown() -> ()
 }
 
-@external(c, "./rcl_shim.c", "emela_rcl_last_error")
+## The node that entities opened here belong to. Provided by name by `Node`.
+pub effect NodeScope {
+  fn name() -> String
+  ## The node as the context knows it. Opaque: only the entity handlers of this module use it.
+  fn id() -> NodeId
+}
+
+## A node of the context. Opaque outside this module.
+pub opaque type NodeId(raw: Int64)
+
+# ---- Entities ----
+
+## Publishes messages of type `M` on one topic.
+pub effect Publish[M] {
+  fn publish(message: M) -> () fails Shutdown | RclError
+}
+
+## Receives messages of type `M` from one topic. One task waits on a subscription at a time.
+pub effect Subscribe[M] {
+  ## The next message. Takes what has arrived first; waits only when nothing has.
+  suspend fn take() -> M fails Shutdown | CdrError | RclError
+  ## The next message if one has arrived.
+  fn try_take() -> Option[M] fails Shutdown | CdrError | RclError
+}
+
+## One call of a timer: when it was due and when it ran, in nanoseconds of the timer's clock.
+pub type TimerEvent(expected_ns: Int64, actual_ns: Int64) derive Eq, Show
+
+## A periodic timer on the steady clock. One task waits on a timer at a time.
+pub effect Tick {
+  ## Waits until the period has elapsed. Periods missed while nobody waited are skipped, as in rcl.
+  suspend fn tick() -> TimerEvent fails Shutdown | RclError
+  fn cancel() -> ()
+  ## Restarts the period from now (and undoes `cancel`).
+  fn reset() -> ()
+}
+
+## A request received by a service, with what is needed to answer it. It lives only as long as the
+## service that received it (a capability-bound type), so it cannot be answered by another service or
+## after the service is gone.
+pub type Incoming[Q](request: Q, header: Bytes) uses Serve
+
+## Serves requests `Q` with responses `A`. One task waits in `receive` at a time.
+pub effect Serve[Q, A] {
+  suspend fn receive() -> Incoming[Q] fails Shutdown | CdrError | RclError
+  fn respond(to: Incoming[Q], response: A) -> () fails Shutdown | RclError
+}
+
+## Calls a service with requests `Q` and responses `A`. Several tasks may call at once; responses are
+## matched to calls by sequence number in C. A call interrupted by its group (for example by
+## `Task.timeout`) is abandoned: its response, if it comes, is dropped. Several tasks may also wait for
+## the service at once.
+pub effect Call[Q, A] {
+  suspend fn call(request: Q) -> A fails Shutdown | CdrError | RclError
+  fn is_service_ready() -> Bool
+  suspend fn wait_for_service() -> () fails Shutdown | RclError
+}
+
+# ---- The middleware port (private) ----
+#
+# What a context must provide. It is private: programs open `Rcl` or `TestRos` and the entity
+# handlers below, and cannot call these operations or see `Slot`. Only `wait` suspends; everything
+# else returns at once, so a handler implements the data plane without thinking about tasks.
+
+## An entity of the context: a generation-tagged index into the C slot table (never a pointer, so a
+## stale handle is caught instead of read), or an id of the simulated world.
+type Slot(raw: Int64)
+
+enum Spec {
+  PublisherSpec(topic: String, type_name: String, qos: Qos)
+  SubscriptionSpec(topic: String, type_name: String, qos: Qos)
+  ServiceSpec(name: String, type_name: String, qos: Qos)
+  ClientSpec(name: String, type_name: String, qos: Qos)
+  TimerSpec(period_ms: Int64)
+}
+
+## The key of a wait that is not a client call.
+const NO_KEY: Int64 = 0
+
+effect Port {
+  fn open_node(name: String) -> NodeId fails Shutdown | RclError
+  fn close_node(node: NodeId) -> ()
+  fn open(node: NodeId, spec: Spec) -> Slot fails Shutdown | RclError
+  ## Clears the RMW callback, takes the entity out of any wait set, then finalizes it.
+  fn close(slot: Slot) -> ()
+  fn publish(slot: Slot, cdr: Bytes) -> () fails Shutdown | RclError
+  ## The next message of a subscription, if any (one `rcl_take_serialized_message`). `capped` is for
+  ## the loops that wait when this returns None: after a burst of messages it returns None once, and
+  ## the `wait` that follows lets the other tasks run before it returns (rcl_shim.h, yield).
+  fn take(slot: Slot, capped: Bool) -> Option[Bytes] fails Shutdown | RclError
+  ## The next request of a service: its header and its CDR. Capped like `take`.
+  fn take_request(slot: Slot) -> Option[(Bytes, Bytes)] fails Shutdown | RclError
+  fn send_response(slot: Slot, header: Bytes, cdr: Bytes) -> () fails Shutdown | RclError
+  ## Sends a request; returns its sequence number.
+  fn send_request(slot: Slot, cdr: Bytes) -> Int64 fails Shutdown | RclError
+  ## The response to request `seq` of a client, if it has arrived.
+  fn take_response(slot: Slot, seq: Int64) -> Option[Bytes] fails Shutdown | RclError
+  ## Calls the timer if it is due.
+  fn fire(slot: Slot) -> Option[TimerEvent] fails Shutdown | RclError
+  fn cancel_timer(slot: Slot) -> ()
+  fn reset_timer(slot: Slot) -> ()
+  fn server_ready(slot: Slot) -> Bool
+  ## The one suspension point: returns when `slot` may have something for the waiter with `key`
+  ## (NO_KEY, or the sequence number of a client call). May return spuriously; callers take again.
+  suspend fn wait(slot: Slot, key: Int64) -> () fails Shutdown | RclError
+  ## Returns when the server of a client is available.
+  suspend fn wait_server(slot: Slot) -> () fails Shutdown | RclError
+}
+
+# ---- Entity handlers: generic, pure Emela, the same over every context ----
+
+## A node named `name`. Its namespace and remappings come from `--ros-args` (rcl parses them).
+pub handler Node(id: NodeId, node_name: String): NodeScope {
+  init(name: String) {
+    port <- Port
+    Self(id: port.open_node(name), node_name: name)
+  }
+
+  release {
+    port <- Port
+    port.close_node(self.id)
+  }
+
+  fn name() { self.node_name }
+
+  fn id() { self.id }
+}
+
+pub handler Publisher[M: Message](slot: Slot): Publish[M] {
+  init(topic: String, qos: Qos) {
+    port <- Port
+    node <- NodeScope
+    t: TypeName[M] = Message.type_name()
+    Self(slot: port.open(node.id(), PublisherSpec(topic:, type_name: t.name, qos:)))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  fn publish(message) {
+    port <- Port
+    port.publish(self.slot, message.encode())
+  }
+}
+
+pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
+  init(topic: String, qos: Qos) {
+    port <- Port
+    node <- NodeScope
+    t: TypeName[M] = Message.type_name()
+    Self(slot: port.open(node.id(), SubscriptionSpec(topic:, type_name: t.name, qos:)))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  # Take until empty, then wait: a busy topic never creates a task per message. (`slot` is copied out
+  # of `self` because emela 0.29.1 fails to monomorphise a `loop` that captures `self` of a generic
+  # handler on the native target.)
+  suspend fn take(resume) {
+    port <- Port
+    slot = self.slot
+    cdr = loop next() {
+      port.take(slot, True) match {
+        Some(b) -> b
+        None -> {
+          port.wait(slot, NO_KEY)
+          next()
+        }
+      }
+    }
+    resume(Message.decode(cdr))
+  }
+
+  fn try_take() {
+    port <- Port
+    port.take(self.slot, False) match {
+      Some(b) -> Some(Message.decode(b))
+      None -> None
+    }
+  }
+}
+
+pub handler Timer(slot: Slot): Tick {
+  init(period: Duration) {
+    port <- Port
+    node <- NodeScope
+    Self(slot: port.open(node.id(), TimerSpec(period_ms: Duration.to_milliseconds(period))))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  suspend fn tick(resume) {
+    port <- Port
+    event = loop next() {
+      port.fire(self.slot) match {
+        Some(e) -> e
+        None -> {
+          port.wait(self.slot, NO_KEY)
+          next()
+        }
+      }
+    }
+    resume(event)
+  }
+
+  fn cancel() {
+    port <- Port
+    port.cancel_timer(self.slot)
+  }
+
+  fn reset() {
+    port <- Port
+    port.reset_timer(self.slot)
+  }
+}
+
+## A service named `name`. The service type is derived from the request and response types
+## (`pkg/srv/Name_Request` and `pkg/srv/Name_Response` give `pkg/srv/Name`).
+pub handler Service[Q: Message, A: Message](slot: Slot): Serve[Q, A] {
+  init(name: String, qos: Qos) {
+    port <- Port
+    node <- NodeScope
+    q: TypeName[Q] = Message.type_name()
+    a: TypeName[A] = Message.type_name()
+    Self(slot: port.open(node.id(), ServiceSpec(name:, type_name: service_type(q, a), qos:)))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  suspend fn receive(resume) {
+    port <- Port
+    slot = self.slot
+    (header, cdr) = loop next() {
+      port.take_request(slot) match {
+        Some(r) -> r
+        None -> {
+          port.wait(slot, NO_KEY)
+          next()
+        }
+      }
+    }
+    resume(Incoming(request: Message.decode(cdr), header:))
+  }
+
+  fn respond(to, response) {
+    port <- Port
+    port.send_response(self.slot, to.header, response.encode())
+  }
+}
+
+pub handler Client[Q: Message, A: Message](slot: Slot): Call[Q, A] {
+  init(name: String, qos: Qos) {
+    port <- Port
+    node <- NodeScope
+    q: TypeName[Q] = Message.type_name()
+    a: TypeName[A] = Message.type_name()
+    Self(slot: port.open(node.id(), ClientSpec(name:, type_name: service_type(q, a), qos:)))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  suspend fn call(request, resume) {
+    port <- Port
+    slot = self.slot
+    seq = port.send_request(slot, request.encode())
+    cdr = loop next() {
+      port.take_response(slot, seq) match {
+        Some(b) -> b
+        None -> {
+          port.wait(slot, seq)
+          next()
+        }
+      }
+    }
+    resume(Message.decode(cdr))
+  }
+
+  fn is_service_ready() {
+    port <- Port
+    port.server_ready(self.slot)
+  }
+
+  suspend fn wait_for_service(resume) {
+    port <- Port
+    port.wait_server(self.slot)
+    resume(())
+  }
+}
+
+fn service_type[Q, A](q: TypeName[Q], a: TypeName[A]) -> String fails RclError {
+  Interface.service_type_name(q, a) match {
+    Some(s) -> s
+    None -> fail RclError(message: "#{q.name} and #{a.name} are not the request and response of one service")
+  }
+}
+
+# ---- Loops over entities: the shape of ROS callbacks ----
+
+## Runs `f` on each message until shutdown. `f` may use any effect, wait, and publish.
+pub fn each[M](sub: use Subscribe[M], f: fn(M) -> ()) {
+  loop next() {
+    go_on = {
+      f(sub.take())
+      True
+    } escape {
+      Shutdown -> False
+    }
+    if go_on { next() } else { () }
+  }
+}
+
+## Runs `f` on each tick until shutdown.
+pub fn every(timer: use Tick, f: fn(TimerEvent) -> ()) {
+  loop next() {
+    go_on = {
+      f(timer.tick())
+      True
+    } escape {
+      Shutdown -> False
+    }
+    if go_on { next() } else { () }
+  }
+}
+
+## Answers each request with `f` until shutdown. Requests are served one at a time; to serve them
+## concurrently, start `f` in a `Task.Group` per request instead.
+pub fn serve[Q, A](service: use Serve[Q, A], f: fn(Q) -> A) {
+  loop next() {
+    go_on = {
+      incoming = service.receive()
+      service.respond(incoming, f(incoming.request))
+      True
+    } escape {
+      Shutdown -> False
+    }
+    if go_on { next() } else { () }
+  }
+}
+
+# ---- Rcl: the real context ----
+
+@external
+type Context
+
+## The real ROS 2 context on rcl and the installed RMW (rmw_fastrtps_cpp). One handler is one
+## `rcl_context_t` (one DDS participant) and one readiness engine; nodes and entities opened inside
+## it share them. Its init takes `--ros-args` from the program's arguments and installs SIGINT and
+## SIGTERM handling (a second signal while shutting down ends the process); its release finalizes
+## the context after every node and entity inside has been released.
+pub handler Rcl(ctx: Context): Ros + Port {
+  init(executor: Executor) {
+    args <- Args
+    ctx = context_new(executor_code(executor))
+    List.each(args.list(), |a| context_arg(ctx, a))
+    if !context_start(ctx) {
+      message = last_error()
+      context_free(ctx)
+      fail RclError(message:)
+    }
+    Self(ctx:)
+  }
+
+  release { context_close(self.ctx) }
+
+  fn shutdown() { context_shutdown(self.ctx) }
+
+  fn is_shutdown() { context_is_shutdown(self.ctx) }
+
+  suspend fn wait_for_shutdown(resume) {
+    context_park(self.ctx)
+    resume(())
+  }
+
+  fn open_node(name) {
+    raw = node_open(self.ctx, name)
+    if raw == 0 { raise(last_status()) }
+    NodeId(raw:)
+  }
+
+  fn close_node(node) { node_close(node.raw) }
+
+  fn open(node, spec) {
+    raw = spec match {
+      PublisherSpec(topic:, type_name:, qos:) -> {
+        publisher_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+      }
+      SubscriptionSpec(topic:, type_name:, qos:) -> {
+        subscription_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+      }
+      ServiceSpec(name:, type_name:, qos:) -> {
+        service_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+      }
+      ClientSpec(name:, type_name:, qos:) -> {
+        client_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+      }
+      TimerSpec(period_ms:) -> timer_open(node.raw, period_ms)
+    }
+    if raw == 0 { raise(last_status()) }
+    Slot(raw:)
+  }
+
+  fn close(slot) { slot_close(slot.raw) }
+
+  fn publish(slot, cdr) { check(slot_publish(slot.raw, cdr)) }
+
+  fn take(slot, capped) { taken(slot_take(slot.raw, capped)) }
+
+  fn take_request(slot) { taken(slot_take_request(slot.raw)) |> Option.map(split_request) }
+
+  fn send_response(slot, header, cdr) { check(slot_send_response(slot.raw, header, cdr)) }
+
+  fn send_request(slot, cdr) {
+    seq = slot_send_request(slot.raw, cdr)
+    if seq < 0 { raise(last_status()) }
+    seq
+  }
+
+  fn take_response(slot, seq) { taken(slot_take_response(slot.raw, seq)) }
+
+  fn fire(slot) {
+    status = slot_timer_fire(slot.raw)
+    if status == FIRED {
+      Some(TimerEvent(expected_ns: slot_timer_expected(slot.raw), actual_ns: slot_timer_actual(slot.raw)))
+    } else {
+      check(status)
+      None
+    }
+  }
+
+  fn cancel_timer(slot) { slot_timer_cancel(slot.raw) }
+
+  fn reset_timer(slot) { slot_timer_reset(slot.raw) }
+
+  fn server_ready(slot) { slot_server_ready(slot.raw) }
+
+  suspend fn wait(slot, key, resume) {
+    check(slot_park(slot.raw, key))
+    resume(())
+  }
+
+  suspend fn wait_server(slot, resume) {
+    check(slot_park_server(slot.raw))
+    resume(())
+  }
+}
+
+# Statuses shared with rcl_shim.h (`rclem_status`); the header is the source of truth.
+const SHUTDOWN: Int = 1
+const ERROR: Int = 2
+const FIRED: Int = 5
+
+fn executor_code(e: Executor) -> Int {
+  e match {
+    Events -> 0
+    WaitSet -> 1
+  }
+}
+
+fn history(q: Qos) -> Int { Qos.history_code(q) }
+
+fn reliability(q: Qos) -> Int { Qos.reliability_code(q) }
+
+fn durability(q: Qos) -> Int { Qos.durability_code(q) }
+
+## Raises the failure that `status` reports.
+fn raise(status: Int) -> Never fails Shutdown | RclError {
+  if status == SHUTDOWN { fail Shutdown } else { fail RclError(message: last_error()) }
+}
+
+fn check(status: Int) -> () fails Shutdown | RclError {
+  if status == SHUTDOWN || status == ERROR { raise(status) }
+}
+
+## An empty Bytes from a take means nothing was there, or a failure that `last_status` names.
+fn taken(b: Bytes) -> Option[Bytes] fails Shutdown | RclError {
+  if Bytes.is_empty(b) {
+    check(last_status())
+    None
+  } else {
+    Some(b)
+  }
+}
+
+## A request from C is `[n][n bytes of header][CDR]`; the header is opaque here.
+fn split_request(b: Bytes) -> (Bytes, Bytes) {
+  n = Option.or(Bytes.get(b, 0), 0)
+  (Bytes.slice(b, 1, 1 + n), Bytes.slice(b, 1 + n, Bytes.size(b)))
+}
+
+# ---- rcl_shim.c (signatures and protocols in rcl_shim.h) ----
+
+@external(c, "./rcl_shim.c", "rclem_context_new")
+fn context_new(executor: Int) -> Context uses { ProcessHost }
+
+@external(c, "./rcl_shim.c", "rclem_context_arg")
+fn context_arg(ctx: Context, arg: String) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_context_start")
+fn context_start(ctx: Context) -> Bool
+
+@external(c, "./rcl_shim.c", "rclem_context_free")
+fn context_free(ctx: Context) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_context_close")
+fn context_close(ctx: Context) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_context_shutdown")
+fn context_shutdown(ctx: Context) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_context_is_shutdown")
+fn context_is_shutdown(ctx: Context) -> Bool
+
+@external(c, "./rcl_shim.c", "rclem_context_park")
+suspend fn context_park(ctx: Context) -> Int
+
+@external(c, "./rcl_shim.c", "rclem_node_open")
+fn node_open(ctx: Context, name: String) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_node_close")
+fn node_close(node: Int64) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_publisher_open")
+fn publisher_open(
+  node: Int64,
+  topic: String,
+  type_name: String,
+  history: Int,
+  depth: Int,
+  reliability: Int,
+  durability: Int,
+) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_subscription_open")
+fn subscription_open(
+  node: Int64,
+  topic: String,
+  type_name: String,
+  history: Int,
+  depth: Int,
+  reliability: Int,
+  durability: Int,
+) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_service_open")
+fn service_open(
+  node: Int64,
+  name: String,
+  type_name: String,
+  history: Int,
+  depth: Int,
+  reliability: Int,
+  durability: Int,
+) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_client_open")
+fn client_open(
+  node: Int64,
+  name: String,
+  type_name: String,
+  history: Int,
+  depth: Int,
+  reliability: Int,
+  durability: Int,
+) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_timer_open")
+fn timer_open(node: Int64, period_ms: Int64) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_slot_close")
+fn slot_close(slot: Int64) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_slot_publish")
+fn slot_publish(slot: Int64, cdr: Bytes) -> Int
+
+@external(c, "./rcl_shim.c", "rclem_slot_take")
+fn slot_take(slot: Int64, capped: Bool) -> Bytes
+
+@external(c, "./rcl_shim.c", "rclem_slot_take_request")
+fn slot_take_request(slot: Int64) -> Bytes
+
+@external(c, "./rcl_shim.c", "rclem_slot_send_response")
+fn slot_send_response(slot: Int64, header: Bytes, cdr: Bytes) -> Int
+
+@external(c, "./rcl_shim.c", "rclem_slot_send_request")
+fn slot_send_request(slot: Int64, cdr: Bytes) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_slot_take_response")
+fn slot_take_response(slot: Int64, seq: Int64) -> Bytes
+
+@external(c, "./rcl_shim.c", "rclem_slot_timer_fire")
+fn slot_timer_fire(slot: Int64) -> Int
+
+@external(c, "./rcl_shim.c", "rclem_slot_timer_expected")
+fn slot_timer_expected(slot: Int64) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_slot_timer_actual")
+fn slot_timer_actual(slot: Int64) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_slot_timer_cancel")
+fn slot_timer_cancel(slot: Int64) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_slot_timer_reset")
+fn slot_timer_reset(slot: Int64) -> ()
+
+@external(c, "./rcl_shim.c", "rclem_slot_server_ready")
+fn slot_server_ready(slot: Int64) -> Bool
+
+@external(c, "./rcl_shim.c", "rclem_slot_park")
+suspend fn slot_park(slot: Int64, key: Int64) -> Int
+
+@external(c, "./rcl_shim.c", "rclem_slot_park_server")
+suspend fn slot_park_server(slot: Int64) -> Int
+
+## The status of the last call on this thread that returned "nothing" (an empty Bytes, 0, -1).
+@external(c, "./rcl_shim.c", "rclem_last_status")
+fn last_status() -> Int
+
+## The rcutils error text captured by the last failing call on this thread.
+@external(c, "./rcl_shim.c", "rclem_last_error")
 fn last_error() -> String
 
-@external(c, "./rcl_shim.c", "emela_rcl_is_null")
-fn node_is_null(h: NodeHandle) -> Bool
+# ---- TestRos: the test double ----
 
-@external(c, "./rcl_shim.c", "emela_rcl_is_null")
-fn publisher_is_null(h: PublisherHandle) -> Bool
-
-@external(c, "./rcl_shim.c", "emela_rcl_node_create")
-fn node_create(name: String, namespace: String) -> NodeHandle
-
-@external(c, "./rcl_shim.c", "emela_rcl_node_destroy")
-fn node_destroy(h: NodeHandle) -> ()
-
-@external(c, "./rcl_shim.c", "emela_rcl_publisher_create")
-fn publisher_create(node: NodeHandle, topic: String, type_name: String) -> PublisherHandle
-
-@external(c, "./rcl_shim.c", "emela_rcl_publisher_destroy")
-fn publisher_destroy(h: PublisherHandle) -> ()
-
-@external(c, "./rcl_shim.c", "emela_rcl_publish")
-fn publish_raw(h: PublisherHandle, cdr: Bytes) -> Bool
-
-## A node backed by rcl. Leaving the with finalizes the node and shuts its context down.
-pub handler RclNode(ptr: NodeHandle): Node {
-  init(name: String) {
-    h = node_create(name, "/")
-    node_is_null(h) match {
-      True -> fail RclError(message: last_error())
-      False -> Self(ptr: h)
-    }
-  }
-
-  release { node_destroy(self.ptr) }
-
-  fn handle() { self.ptr }
+## Runs `body` against a fresh in-memory graph (`TestRos`) on virtual time that starts at 0
+## (`TestClock`), and returns its value with the final world (`Rcl.Sim.sent_on` reads what was
+## published). Node code inside is the same code that runs under `Rcl`.
+pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Clock, R }) -> (A, World)
+  fails E
+  uses { Async, R } {
+  start = Instant.from_unix_milliseconds(0)
+  ((value, world), _) = State.run(start, || State.run(Sim.empty(), || with TestClock, TestRos { body() }))
+  (value, world)
 }
 
-## A publisher on `topic` for messages of `type_name` (`pkg/msg/Name`).
-pub handler RclPublisher(ptr: PublisherHandle): Publish {
-  init(node: use Node, topic: String, type_name: String) {
-    h = publisher_create(node.handle(), topic, type_name)
-    publisher_is_null(h) match {
-      True -> fail RclError(message: last_error())
-      False -> Self(ptr: h)
-    }
+## An in-memory ROS graph on virtual time, for `emela test` without ROS (on every target). Topics,
+## services and timers behave as in `Rcl` (see `Rcl.Sim`), but nothing leaves the process and time is
+## `Clock`'s. Open it through `simulate`, which provides `TestClock` and the `World` state; the world
+## that comes back records every publication.
+pub handler TestRos: Ros + Port {
+  fn shutdown() {
+    st <- State[World]
+    st.update(Sim.shut_down)
   }
 
-  release { publisher_destroy(self.ptr) }
-
-  fn publish(cdr) {
-    publish_raw(self.ptr, cdr) match {
-      True -> ()
-      False -> fail RclError(message: last_error())
-    }
+  fn is_shutdown() {
+    st <- State[World]
+    Sim.is_shut_down(st.get())
   }
+
+  suspend fn wait_for_shutdown(resume) {
+    st <- State[World]
+    clock <- Clock
+    loop again() {
+      if Sim.is_shut_down(st.get()) {
+        ()
+      } else {
+        clock.sleep(POLL_MS)
+        again()
+      }
+    }
+    resume(())
+  }
+
+  fn open_node(name) {
+    w = live()
+    (w2, id) = Sim.add_node(w, name)
+    store(w2)
+    NodeId(raw: Int64.from_int(id))
+  }
+
+  fn close_node(node) {
+    st <- State[World]
+    st.update(|w| Sim.remove_node(w, Int64.to_int(node.raw)))
+  }
+
+  fn open(node, spec) {
+    clock <- Clock
+    now = Instant.to_unix_milliseconds(clock.now())
+    w = live()
+    (kind, name, type_name, depth, period) = spec match {
+      PublisherSpec(topic:, type_name:, qos:) -> (PublisherKind, topic, type_name, Qos.depth(qos), 0)
+      SubscriptionSpec(topic:, type_name:, qos:) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
+      ServiceSpec(name:, type_name:, qos:) -> (ServiceKind, name, type_name, Qos.depth(qos), 0)
+      ClientSpec(name:, type_name:, qos:) -> (ClientKind, name, type_name, Qos.depth(qos), 0)
+      TimerSpec(period_ms:) -> (TimerKind, "", "", 0, period_ms)
+    }
+    (w2, id) = Sim.add_entity(w, Int64.to_int(node.raw), kind, name, type_name, depth, period, now)
+    store(w2)
+    Slot(raw: Int64.from_int(id))
+  }
+
+  fn close(slot) {
+    st <- State[World]
+    st.update(|w| Sim.remove_entity(w, Int64.to_int(slot.raw)))
+  }
+
+  fn publish(slot, cdr) {
+    clock <- Clock
+    now = Instant.to_unix_milliseconds(clock.now())
+    store(Sim.publish(live(), Int64.to_int(slot.raw), cdr, now))
+  }
+
+  fn take(slot, _capped) {
+    (w, got) = Sim.take(live(), Int64.to_int(slot.raw))
+    store(w)
+    got
+  }
+
+  fn take_request(slot) {
+    (w, got) = Sim.take_request(live(), Int64.to_int(slot.raw))
+    store(w)
+    got
+  }
+
+  fn send_response(slot, header, cdr) {
+    store(Sim.send_response(live(), Int64.to_int(slot.raw), header, cdr))
+  }
+
+  fn send_request(slot, cdr) {
+    (w, seq) = Sim.send_request(live(), Int64.to_int(slot.raw), cdr)
+    store(w)
+    seq
+  }
+
+  fn take_response(slot, seq) {
+    (w, got) = Sim.take_response(live(), Int64.to_int(slot.raw), seq)
+    store(w)
+    got
+  }
+
+  fn fire(slot) {
+    clock <- Clock
+    now = Instant.to_unix_milliseconds(clock.now())
+    (w, got) = Sim.fire_timer(live(), Int64.to_int(slot.raw), now)
+    store(w)
+    got |> Option.map(|(expected, actual)| TimerEvent(expected_ns: expected * 1000000, actual_ns: actual * 1000000))
+  }
+
+  fn cancel_timer(slot) {
+    st <- State[World]
+    st.update(|w| Sim.cancel_timer(w, Int64.to_int(slot.raw)))
+  }
+
+  fn reset_timer(slot) {
+    clock <- Clock
+    st <- State[World]
+    now = Instant.to_unix_milliseconds(clock.now())
+    st.update(|w| Sim.reset_timer(w, Int64.to_int(slot.raw), now))
+  }
+
+  fn server_ready(slot) {
+    st <- State[World]
+    Sim.server_ready(st.get(), Int64.to_int(slot.raw))
+  }
+
+  # Looks, and sleeps on virtual time until the next due time (or POLL_MS) when nothing is there.
+  # Sleeping on Clock keeps the wait interruptible, so a group that ends stops it cleanly.
+  suspend fn wait(slot, key, resume) {
+    st <- State[World]
+    clock <- Clock
+    id = Int64.to_int(slot.raw)
+    loop again() {
+      w = st.get()
+      now = Instant.to_unix_milliseconds(clock.now())
+      if Sim.is_shut_down(w) {
+        fail Shutdown
+      } else if Sim.ready(w, id, key, now) {
+        ()
+      } else {
+        clock.sleep(Sim.sleep_ms(w, id, now))
+        again()
+      }
+    }
+    resume(())
+  }
+
+  suspend fn wait_server(slot, resume) {
+    st <- State[World]
+    clock <- Clock
+    id = Int64.to_int(slot.raw)
+    loop again() {
+      w = st.get()
+      if Sim.is_shut_down(w) {
+        fail Shutdown
+      } else if Sim.server_ready(w, id) {
+        ()
+      } else {
+        clock.sleep(POLL_MS)
+        again()
+      }
+    }
+    resume(())
+  }
+}
+
+## The world, unless it was shut down.
+fn live() -> World fails Shutdown uses { State[World] } {
+  st <- State[World]
+  w = st.get()
+  if Sim.is_shut_down(w) { fail Shutdown }
+  w
+}
+
+fn store(w: World) -> () uses { State[World] } {
+  st <- State[World]
+  st.set(w)
 }
