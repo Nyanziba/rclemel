@@ -1103,8 +1103,14 @@ int32_t rclem_slot_send_response(int64_t h, const uint8_t *hdr, size_t hdr_len,
   int32_t status = RCLEM_OK;
   if (rmw_deserialize(&cdr, s->srv_types.response, resp) != RMW_RET_OK)
     status = fail_rcl("rmw_deserialize");
-  else if (rcl_send_response(&s->rcl.service, &header, resp) != RCL_RET_OK)
-    status = fail_rcl("rcl_send_response");
+  else {
+    rcl_ret_t r = rcl_send_response(&s->rcl.service, &header, resp);
+    /* TIMEOUT: the client will not receive this response. Drop it, as rclcpp does. */
+    if (r == RCL_RET_TIMEOUT)
+      rcutils_reset_error();
+    else if (r != RCL_RET_OK)
+      status = fail_rcl("rcl_send_response");
+  }
   m->fini_function(resp);
   free(resp);
   return status;
