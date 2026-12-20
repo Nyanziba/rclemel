@@ -30,14 +30,14 @@ ros2 service call /supervisor/talker/restart std_srvs/srv/Trigger
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `log_dir` | `supervisor_logs` | Each node's stdout and stderr go to `<log_dir>/<name>.log` (appended, with a header line per start). Exits go to `<log_dir>/events.jsonl`. |
-| `name` | required | `[A-Za-z][A-Za-z0-9_]*`, unique. Also the service namespace `~/<name>/`. |
-| `cmd` | required | argv, run with `execvp` (no shell). |
+| `log_dir` | `supervisor_logs` | Each node's stdout and stderr go to `<log_dir>/<name>.log` (appended, with a header line per start). Exits go to `<log_dir>/events.jsonl`. No U+0000. |
+| `name` | required | `[A-Za-z][A-Za-z0-9_]*`, at most 64 characters, unique. Also the service namespace `~/<name>/`. |
+| `cmd` | required | argv, run with `execvp` (no shell). Not empty; no argument holds a newline or U+0000. |
 | `autostart` | `true` | Start when the supervisor starts. |
 | `respawn` | `never` | `never`, `on_failure` (exit code not 0, or killed by a signal), `always`. |
-| `respawn_delay_ms` | `1000` | Wait before a restart. |
-| `respawn_max_retries` | `-1` | Automatic restarts in a row before the node is `failed`. `-1` is no limit. A manual `start` or `restart` resets the count. |
-| `stop_timeout_ms` | `5000` | Grace after SIGINT before SIGTERM, and after SIGTERM before SIGKILL. |
+| `respawn_delay_ms` | `1000` | Wait before a restart. At least 0. |
+| `respawn_max_retries` | `-1` | Automatic restarts since the last manual `start` or `restart` before the node is `failed`. A long healthy run does not reset the count; only a manual `start` or `restart` does. ros2 launch's `respawn_max_retries` does not reset either. `-1` is no limit; at least -1. |
+| `stop_timeout_ms` | `5000` | Grace after SIGINT before SIGTERM, and after SIGTERM before SIGKILL. At least 1. |
 
 The control services, all `std_srvs/srv/Trigger`, under the supervisor node (`/supervisor` unless
 remapped with `--ros-args -r __node:=...`):
@@ -67,7 +67,7 @@ Two layers, split at the process boundary.
 1. `Supervisor.Model`, pure. The per-node state machine as a reducer:
    `step(proc, event, now) -> (proc, actions)`. Events are commands (`Start`, `Stop`, `Restart`),
    `Spawned(pid)`, `SpawnFailed(reason)`, `Exited(exit)` and `Tick`. Actions are `Spawn`,
-   `Signal(pid, signal)` and `Report(exit record)`. The restart policy, the retry count, the
+   `Signal(pid, signal)` and `Report(exit record, failure)`. The restart policy, the retry count, the
    stop escalation and its deadlines live here and nowhere else. Tests run on js and native with
    no processes.
 2. The shell. `Supervisor.Proc` is a small POSIX C helper (`spawn`, `signal`, `reap`, `tail`),
@@ -76,8 +76,8 @@ Two layers, split at the process boundary.
    functions that use it free of task switches.
    `Supervisor` opens the ROS node and services, owns the process table in one `State`, and has
    one write path: `dispatch(name, event)` reads the table, runs `step`, writes the table, then
-   carries out the actions. Every action is a non-suspending C call, so a dispatch runs to the end
-   before another task runs. A 100 ms timer reaps exited children with `waitpid(WNOHANG)` and
+   carries out the actions. Every action but the last (the append of a Report to `events.jsonl`) is
+   a non-suspending call, so no other task runs between the read and the write. A 100 ms timer reaps exited children with `waitpid(WNOHANG)` and
    sends `Tick`.
 
 States:
@@ -86,29 +86,37 @@ States:
 | --- | --- | --- | --- | --- | --- |
 | Stopped | spawn | - | spawn | - | - |
 | Running(pid) | - | SIGINT, Stopping | SIGINT, Stopping then start | Report; by policy Backoff, Stopped or Failed | - |
-| Stopping(pid, step, deadline) | then start | then stop | then start | Stopped, or spawn if "then start" | past deadline: SIGTERM, then SIGKILL |
+| Stopping(pid, step, deadline) | then start | then stop | then start | Report (not a failure); Stopped, or spawn if "then start" | past deadline: SIGTERM, then SIGKILL |
 | Backoff(until) | spawn | Stopped | spawn | - | past until: spawn |
 | Failed(reason) | spawn | - | spawn | - | - |
 
-An exit during Stopping is never a failure and never triggers a respawn. A manual start resets
-the retry count. `Spawned` moves to Running. `SpawnFailed` (fork failed, log not writable) moves
-to Failed. A failed `exec` is not a spawn failure: the child writes the error to its log and exits
-127, so it is an exit like any other and follows the policy.
+An exit during Stopping is never a failure and never triggers a respawn, but it is reported with
+`failure` false, so manual stops, restarts and the shutdown show in `events.jsonl`. Its uptime
+counts from the start, not from the stop command. A manual start resets the retry count.
+`Spawned` moves to Running. `SpawnFailed` (fork failed, for example EAGAIN, or the log is not
+writable) follows the policy like a failed exit, so a transient failure backs off and retries;
+with `respawn: never` it moves to Failed. It writes a stderr line but no event, since nothing ran.
+A failed `exec` is not a spawn failure: the child writes `exec <argv0>: errno <n>` to its log and
+exits 127, so it is an exit like any other and follows the policy.
 
 The child: its own process group (stop signals reach the whole tree, and a terminal Ctrl-C reaches
-only the supervisor), an empty signal mask and default handlers, stdout and stderr on its log
+only the supervisor), every signal back to its default action and an empty signal mask, stdout and stderr on its log
 file, every other descriptor closed, and `PR_SET_PDEATHSIG` so it gets SIGTERM if the supervisor
 dies. After the leader is reaped the supervisor sends SIGKILL to the group, so a node's leftover
 children do not outlive it.
 
 An exit goes to stderr as one line (`[supervisor] crasher: exit code 3 after 302ms; backoff`) and
 to `events.jsonl` as one JSON object: `node`, `at`, `reason`, `exit_code` or `signal`, `uptime_ms`,
-`failure`, `next` (the state after it), `retries`, and `tail` (the last 4 KiB of the node log, on a
+`failure`, `next` (the state when the line is written; after a restart that is the new run),
+`retries`, and `tail` (the last 4 KiB of the node log, on a
 failure only, else null). A child that `waitpid` reports as already reaped (ECHILD) is recorded as
 exit code -1.
 
 On shutdown (SIGINT, SIGTERM) the services end, every node gets `Stop`, and the supervisor keeps
-ticking until no node is Running or Stopping. A SIGKILL of the supervisor skips that: direct
+ticking until no node is Running or Stopping. The same stop runs when the supervisor ends on an
+RclError (a service that cannot open, for one), which then ends `main` with that error. A request
+that cannot be decoded, or whose client left before the response, costs one stderr line and the
+supervisor goes on. A SIGKILL of the supervisor skips that: direct
 children get SIGTERM from the kernel, grandchildren do not.
 
 ## Decisions and alternatives
@@ -141,3 +149,8 @@ children get SIGTERM from the kernel, grandchildren do not.
 - Environment and working directory per node (children inherit the supervisor's).
 - A WebSocket control surface, reload of the config file, and #32's rebuild.
 - Health checks beyond "the process is alive" (#34).
+- A monotonic clock. Deadlines use the wall clock (Std has no monotonic clock in 0.29.1), so a
+  clock step at boot can cut a stop grace period short or delay a respawn. A follow-up should
+  expose CLOCK_MONOTONIC from `proc.c`.
+- A child stuck in uninterruptible sleep (D state) ignores even SIGKILL, and shutdown waits for it
+  forever.
