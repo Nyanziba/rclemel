@@ -2,7 +2,8 @@
 # table and the one write path into it. The rules live in Supervisor.Model; this file carries out
 # the actions it returns.
 
-import Rcl.{Events, Node, Rcl, Service, Timer}
+import Rcl.{Events, Node, Rcl, RclError, Serve, Service, Shutdown, Timer}
+import Rcl.Interface.{CdrError}
 import Rcl.Qos
 import StdSrvs.{TriggerRequest, TriggerResponse}
 import Supervisor.Config
@@ -52,7 +53,9 @@ const POLL_MS: Int = 100
 const TAIL_BYTES: Int = 4096
 
 ## Runs the nodes of the config at `config_path` until SIGINT or SIGTERM, then stops each one
-## (SIGINT, SIGTERM, SIGKILL by its stop_timeout) and returns once none is left.
+## (SIGINT, SIGTERM, SIGKILL by its stop_timeout) and returns once none is left. Every service and
+## the timer are open before the first node starts, and the nodes are stopped on every way out:
+## after an RclError too, which then ends `main` with that error.
 pub fn main(config_path: String) {
   with Process {
     fs <- FileSystem
@@ -66,23 +69,33 @@ pub fn main(config_path: String) {
     names = List.map(config.specs, |s| s.name)
     with Posix, Rcl(executor: Events), Node(name: "supervisor") {
       State.run(List.map(config.specs, Model.new), || {
-        List.each(config.specs, |s| if s.autostart { dispatch(log_dir, s.name, Cmd(command: Start)) } else { () })
-        with status = Service[TriggerRequest, TriggerResponse](name: "~/status", qos: Qos.services()), tick = Timer(period: Duration.milliseconds(Int64.from_int(POLL_MS))) {
-          Task.all([
-            || Rcl.every(tick, |_| poll(log_dir, names)),
-            || Rcl.serve(status, |_| TriggerResponse(success: True, message: status_json(log_dir))),
-            || {
-              Task.all(List.map(names, |name| || node_services(log_dir, name)))
-              ()
-            },
-          ])
+        {
+          with status = Service[TriggerRequest, TriggerResponse](name: "~/status", qos: Qos.services()), tick = Timer(period: Duration.milliseconds(Int64.from_int(POLL_MS))) {
+            Task.all([
+              || answer(status, |_| TriggerResponse(success: True, message: status_json(log_dir))),
+              || with_node_services(log_dir, names, || {
+                List.each(config.specs, |s| if s.autostart { dispatch(log_dir, s.name, Cmd(command: Start)) } else { () })
+                Rcl.every(tick, |_| poll(log_dir, names))
+              }),
+            ])
+          }
+          stop_all(log_dir, names)
+        } escape {
+          Shutdown -> stop_all(log_dir, names)
+          RclError(message:) -> {
+            stop_all(log_dir, names)
+            fail RclError(message:)
+          }
         }
-        List.each(names, |name| dispatch(log_dir, name, Cmd(command: Stop)))
-        drain(log_dir, names)
       })
     }
   }
   ()
+}
+
+fn stop_all(log_dir: String, names: List[String]) {
+  List.each(names, |name| dispatch(log_dir, name, Cmd(command: Stop)))
+  drain(log_dir, names)
 }
 
 ## After shutdown: reap and tick until no process is left.
@@ -100,16 +113,48 @@ fn drain(log_dir: String, names: List[String]) {
   }
 }
 
-fn node_services(log_dir: String, name: String) {
-  qos = Qos.services()
-  with start = Service[TriggerRequest, TriggerResponse](name: "~/#{name}/start", qos:), stop = Service[TriggerRequest, TriggerResponse](name: "~/#{name}/stop", qos:), restart = Service[TriggerRequest, TriggerResponse](name: "~/#{name}/restart", qos:) {
-    Task.all([
-      || Rcl.serve(start, |_| command(log_dir, name, Start)),
-      || Rcl.serve(stop, |_| command(log_dir, name, Stop)),
-      || Rcl.serve(restart, |_| command(log_dir, name, Restart)),
-    ])
+## Opens the start, stop and restart services of each node in `names`, then runs `then` beside them,
+## so `then` starts only once every service is open.
+fn with_node_services(log_dir: String, names: List[String], then: fn() -> ()) {
+  names match {
+    [] -> then()
+    [name, ..rest] -> {
+      qos = Qos.services()
+      with start = Service[TriggerRequest, TriggerResponse](name: "~/#{name}/start", qos:), stop = Service[TriggerRequest, TriggerResponse](name: "~/#{name}/stop", qos:), restart = Service[TriggerRequest, TriggerResponse](name: "~/#{name}/restart", qos:) {
+        Task.all([
+          || answer(start, |_| command(log_dir, name, Start)),
+          || answer(stop, |_| command(log_dir, name, Stop)),
+          || answer(restart, |_| command(log_dir, name, Restart)),
+          || with_node_services(log_dir, rest, then),
+        ])
+      }
+      ()
+    }
   }
-  ()
+}
+
+## Rcl.serve, except that a request that cannot be decoded or answered (the client left) costs one
+## stderr line, not the supervisor. An RclError while waiting for a request still ends it: it does not
+## come from a client, and retrying it would spin.
+fn answer[Q, A](service: use Serve[Q, A], f: fn(Q) -> A) {
+  console <- Console
+  loop next() {
+    go_on = {
+      incoming = service.receive()
+      response = f(incoming.request)
+      { service.respond(incoming, response) } escape {
+        RclError(message:) -> console.print_error_line("[supervisor] response not sent: #{message}")
+      }
+      True
+    } escape {
+      Shutdown -> False
+      CdrError(reason:) -> {
+        console.print_error_line("[supervisor] bad request: #{reason}")
+        True
+      }
+    }
+    if go_on { next() } else { () }
+  }
 }
 
 fn command(log_dir: String, name: String, c: Command) -> TriggerResponse {
@@ -164,20 +209,31 @@ fn act(log_dir: String, proc: Model.Proc, action: Model.Action, now: Instant) {
       event = {
         Spawned(pid: os.spawn(proc.spec.cmd, log_path(log_dir, name), header))
       } escape {
-        SpawnError(reason:) -> SpawnFailed(reason:)
+        SpawnError(reason:) -> {
+          console <- Console
+          console.print_error_line("[supervisor] #{name}: spawn failed: #{reason}")
+          SpawnFailed(reason:)
+        }
       }
       dispatch(log_dir, name, event)
     }
     Signal(pid:, signal:) -> os.signal(pid, signal)
-    Report(record:, failure:, next:) -> report(log_dir, proc, record, failure, Model.phase_name(next))
+    Report(record:, failure:) -> report(log_dir, proc, record, failure)
   }
 }
 
-fn report(log_dir: String, proc: Model.Proc, record: ExitRecord, failure: Bool, next: String) {
+## `next` is the phase when the report runs, not when the exit was stepped: after a restart's exit
+## the Spawn action has already run.
+fn report(log_dir: String, proc: Model.Proc, record: ExitRecord, failure: Bool) {
   console <- Console
   fs <- FileSystem
   os <- Processes
+  st <- State[List[Model.Proc]]
   name = proc.spec.name
+  next = List.find(st.get(), |p| p.spec.name == name) match {
+    Some(p) -> Model.phase_name(p.phase)
+    None -> "unknown"
+  }
   reason = Model.describe(record.exit)
   console.print_error_line("[supervisor] #{name}: #{reason} after #{Duration.to_string(record.uptime)}; #{next}")
   (key, value) = record.exit match {
