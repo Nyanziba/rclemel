@@ -9,25 +9,31 @@ section on WSL says which findings would differ on a real-time Linux host.
 ## 要約（日本語）
 
 - **割り当て。** 2 ms ごとに固定の Twist を 1 つ出す周期で、Emela の runtime のスレッドは 1 周期に
-  malloc 系を 41 回（Events）、44 回（WaitSet）呼んでいた。27 回は CDR の encode（`Rcl.Cdr.Writer`
-  がスカラーごとに `Bytes` を作る）。これを直す PR #69 で 15 回・18 回に減った。残りは Emela の
-  runtime（suspend の frame、task、event loop の登録、poll の配列）で、runtime 側の提案に回す。
-  shim の publish は割り当て 0 回。rclcpp は SingleThreadedExecutor で 7 回（rmw_wait）、
-  EventsExecutor で 0 回。
+  malloc・calloc・realloc を 41 回（Events）、44 回（WaitSet）呼んでいた（測定）。27 回は CDR の
+  encode まわり（`Rcl.Cdr.Writer` がスカラーごとに `Bytes` を作る 24 回と、その解放の 3 回）。
+  これを直す PR #69 で 15 回・18 回に減った。残り 14 回は Emela の runtime（suspend の frame・resume、
+  task、event loop の登録、poll の配列）で、runtime 側の提案に回す。shim の publish は malloc・
+  calloc・realloc とも 0 回。rclcpp は SingleThreadedExecutor で 7 回（rmw_wait）、EventsExecutor で
+  executor のスレッドは 0 回。C-driven は 56 回（内訳はおおよそ）。
 - **優先度と CPU の固定。** CPU の固定は一般ユーザーでもできる。SCHED_FIFO は `ulimit -r` が 0
   なので一般ユーザーでは EPERM。root が `prlimit --rtprio` で上限を上げればプロセス自身で付けられ、
   Fast DDS のスレッドも XML の `thread_settings` で FIFO になった（SHM の受信スレッドは別の設定で、
   今回は未確認）。ただしこの WSL では FIFO にしても p99・p99.9 は変わらなかった。遅れの原因は
   guest の scheduler ではなく、Hyper-V の vCPU の割り当てと推測（未測定）。実機の PREEMPT_RT で
   測り直すのが次の一歩。
-- **ジッタ。** 起床の遅れの中央値（5 回の中央値）は Events 84 µs、C-driven 118 µs、rclcpp 176 µs、
-  rclcpp EventsExecutor 170 µs、WaitSet 233 µs。共有機なので数字は荒い。Events が速いのは
-  timerfd で起きるから。rcl_wait を使う形は timer slack（既定 50 µs）の分だけ遅く、slack を 1 ns
-  にすると rclcpp の中央値は 139 → 89 µs になった。WaitSet はさらにスレッドを 1 つ経由する。
+- **ジッタ。** 5 回測った回（負荷 3〜7）での起床の遅れの中央値は Events 84 µs、C-driven 118 µs、
+  rclcpp 176 µs、WaitSet 233 µs。rclcpp EventsExecutor（170 µs）は時刻を取る位置がスレッドの
+  受け渡しの前なので、起床の列は比べられない（応答の列で比べる）。共有機なので数字は荒い。
+  別の静かな回（3 回ずつ。この回の中だけで比べる）では、timer slack を 1 ns にすると rclcpp の
+  中央値が 139 → 89 µs になり、Events は変わらなかった。Events は timerfd で起き、slack（既定
+  50 µs）を受けないと考えられる。C-driven と WaitSet も rcl_wait で待つので同じ理由で遅れ、
+  WaitSet はさらにスレッドを 1 つ経由すると推測（どちらも slack を変えては測っていない）。
   p99・p99.9 はどの形も 220〜630 µs で重なり、rclemel の書き方では決まっていない。
 - **提案（Emela の runtime）。** frame・task・登録の free list、poll 配列の使い回し、境目の
-  `Bytes` を借りる形。**提案（rclemel）。** runtime スレッドへの優先度・CPU の指定を
-  `Rcl` の起動後に付ける API、Fast DDS の XML の同梱、`mlockall` と malloc の trim 抑止。
+  `Bytes` を借りる形、割り当てを数える実時間モード。**提案（rclemel）。** runtime スレッドへの
+  優先度・CPU の指定を `Rcl` の起動後に付ける API、Fast DDS の XML の例、`mlockall` と malloc の
+  trim 抑止。shim の keepalive の登録を Events の timer で省く変更は、shutdown との競合を避ける
+  書き方なら可能で、選択肢として残す。
 
 ## How it was measured
 
