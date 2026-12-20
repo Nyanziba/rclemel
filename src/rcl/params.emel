@@ -1,11 +1,12 @@
-# Parameters given at launch, as rcl parsed them: `--ros-args -p name:=value` and
-# `--params-file file.yaml`. Read-only: the values a node sees are fixed when it opens.
+# Parameter values, and the parameters given at launch as rcl parsed them: `--ros-args -p
+# name:=value` and `--params-file file.yaml`.
 #
 #   speed = Rcl.param("speed", default: 0.3)        # Float, from the default
 #   robot: String = Rcl.required_param("robot")     # the annotation picks the type
 #
 # rcl keeps the overrides as sections, one per node name or pattern in the YAML (`-p` adds to
 # `/**`). `resolve` picks a node's values from them; reading a value as a type is `ParamType`.
+# Declared parameters, and setting them, are `Rcl.ParamStore`.
 
 import Std.Bytes.{Bytes}
 import Std.Map.{Map}
@@ -38,15 +39,27 @@ pub error MissingParam(name: String) derive Show
 ## ParameterType name, such as `double`). `-p speed:=1` is an integer; a double is `1.0`.
 pub error ParamTypeMismatch(name: String, expected: String, actual: ParamValue) derive Show
 
+## A declaration or a set was refused: by the descriptor (not declared, read-only, another type,
+## out of range) or by a check that `Rcl.on_set_params` added. The reason is the one rclcpp gives.
+pub error ParamRejected(reason: String) derive Show
+
+## What a check added with `Rcl.on_set_params` says about the values about to be set.
+pub enum Verdict {
+  Accept
+  Reject(reason: String)
+}
+
 ## A type that a parameter can be read as: Bool, Int, Int64, Float, String, and a List of any of
 ## them. ROS integers are 64-bit; an Int read fails on a value outside Int's 32 bits.
 pub trait ParamType {
   fn from_param(name: String, value: ParamValue) -> Self fails ParamTypeMismatch
+  fn to_param(self) -> ParamValue
 }
 
 ## A type that an array parameter can hold.
 pub trait ParamItem {
   fn from_array_param(name: String, value: ParamValue) -> List[Self] fails ParamTypeMismatch
+  fn to_array_param(items: List[Self]) -> ParamValue
 }
 
 impl Bool: ParamType {
@@ -56,6 +69,8 @@ impl Bool: ParamType {
       _ -> fail ParamTypeMismatch(name:, expected: "bool", actual: value)
     }
   }
+
+  fn to_param(self) { BoolParam(self) }
 }
 
 impl Int: ParamType {
@@ -65,6 +80,8 @@ impl Int: ParamType {
       _ -> fail ParamTypeMismatch(name:, expected: INT32, actual: value)
     }
   }
+
+  fn to_param(self) { IntegerParam(Int64.from_int(self)) }
 }
 
 impl Int64: ParamType {
@@ -74,6 +91,8 @@ impl Int64: ParamType {
       _ -> fail ParamTypeMismatch(name:, expected: "integer", actual: value)
     }
   }
+
+  fn to_param(self) { IntegerParam(self) }
 }
 
 impl Float: ParamType {
@@ -83,6 +102,8 @@ impl Float: ParamType {
       _ -> fail ParamTypeMismatch(name:, expected: "double", actual: value)
     }
   }
+
+  fn to_param(self) { DoubleParam(self) }
 }
 
 impl String: ParamType {
@@ -92,10 +113,14 @@ impl String: ParamType {
       _ -> fail ParamTypeMismatch(name:, expected: "string", actual: value)
     }
   }
+
+  fn to_param(self) { StringParam(self) }
 }
 
 impl List[T: ParamItem]: ParamType {
   fn from_param(name, value) { ParamItem.from_array_param(name, value) }
+
+  fn to_param(self) { ParamItem.to_array_param(self) }
 }
 
 impl Bool: ParamItem {
@@ -105,6 +130,8 @@ impl Bool: ParamItem {
       _ -> fail ParamTypeMismatch(name:, expected: "bool array", actual: value)
     }
   }
+
+  fn to_array_param(items) { BoolArrayParam(items) }
 }
 
 impl Int: ParamItem {
@@ -114,6 +141,8 @@ impl Int: ParamItem {
       _ -> fail ParamTypeMismatch(name:, expected: "#{INT32} array", actual: value)
     }
   }
+
+  fn to_array_param(items) { IntegerArrayParam(List.map(items, Int64.from_int)) }
 }
 
 impl Int64: ParamItem {
@@ -123,6 +152,8 @@ impl Int64: ParamItem {
       _ -> fail ParamTypeMismatch(name:, expected: "integer array", actual: value)
     }
   }
+
+  fn to_array_param(items) { IntegerArrayParam(items) }
 }
 
 ## What an Int read expects: `Int64.to_int` keeps only the low 32 bits.
@@ -137,6 +168,8 @@ impl Float: ParamItem {
       _ -> fail ParamTypeMismatch(name:, expected: "double array", actual: value)
     }
   }
+
+  fn to_array_param(items) { DoubleArrayParam(items) }
 }
 
 impl String: ParamItem {
@@ -146,6 +179,8 @@ impl String: ParamItem {
       _ -> fail ParamTypeMismatch(name:, expected: "string array", actual: value)
     }
   }
+
+  fn to_array_param(items) { StringArrayParam(items) }
 }
 
 ## The values the node named `node` (fully qualified) sees: those of every section that names it,
