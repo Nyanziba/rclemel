@@ -55,11 +55,6 @@ pub error ReplayDiverged(n: Int, expected: String, actual: String) derive Show
 ## event before it reports that the node will not get there.
 pub const STUCK_MS: Int = 1000
 
-## How far ahead of virtual time a pending delivery may be and still not count as passed over by an
-## output. A task that hands work to another (a channel) may take its next message a few
-## milliseconds after the other task publishes; replay runs node code in no virtual time.
-pub const SLACK_MS: Int = 10
-
 const VERSION: Int = 1
 
 # ---- The record ----
@@ -424,12 +419,10 @@ type Tape(
   path: String,
   lines: Map[Int, Line],
   pending: Map[Int, Line],
-  deliveries: Map[Int, Bool],
   queues: Map[String, List[Int]],
   answers: Map[String, List[(Int, Answer)]],
   entities: Map[Int, Identity],
   low: Int,
-  low_delivery: Int,
   end: Int,
   nodes: List[(NodeId, String)],
   slots: List[(Slot, Int)],
@@ -522,12 +515,10 @@ fn load(path: String, text: String) -> Tape fails RecordFileError {
     path:,
     lines: Map.empty(),
     pending: Map.empty(),
-    deliveries: Map.empty(),
     queues: Map.empty(),
     answers: Map.empty(),
     entities: Map.empty(),
     low: 0,
-    low_delivery: 0,
     end: List.length(lines),
     nodes: [],
     slots: [],
@@ -541,10 +532,7 @@ fn load(path: String, text: String) -> Tape fails RecordFileError {
     t2 = Tape(lines: Map.insert(t.lines, line.n, line), ..t)
     line.entry match {
       Opened(entity:, id:) -> Tape(entities: Map.insert(t2.entities, entity, id), ..t2)
-      Delivered(entity:, delivery:) -> {
-        t3 = enqueue(t2, line, key_of(entity, channel_of(delivery)))
-        Tape(deliveries: Map.insert(t3.deliveries, line.n, True), ..t3)
-      }
+      Delivered(entity:, delivery:) -> enqueue(t2, line, key_of(entity, channel_of(delivery)))
       Sent(entity:, output:) -> enqueue(t2, line, key_of(entity, output_channel(output)))
       Refused(entity:, output:, ..) -> enqueue(t2, line, key_of(entity, output_channel(output)))
       Answered(entity:, answer:) -> {
@@ -602,24 +590,16 @@ fn wait_channel(kind: String, key: Int64) -> String {
   }
 }
 
-## Moves `low` past the lines that are consumed or not gated, and `low_delivery` past the lines that
-## are not pending deliveries.
+## Moves `low` past the lines that are consumed or not gated.
 fn advance(t: Tape) -> Tape {
-  low = first_from(t.low, t.end, |n| Map.contains(t.pending, n))
-  low_delivery = first_from(t.low_delivery, t.end, |n| Map.contains(t.deliveries, n))
-  Tape(low:, low_delivery:, ..t)
-}
-
-fn first_from(from: Int, end: Int, f: fn(Int) -> Bool) -> Int {
-  loop next(n: from) {
-    if n >= end || f(n) { n } else { next(n + 1) }
+  loop next(low: t.low) {
+    if low >= t.end || Map.contains(t.pending, low) { Tape(low:, ..t) } else { next(low + 1) }
   }
 }
 
 fn consume(t: Tape, k: String, n: Int) -> Tape {
   advance(Tape(
     pending: Map.remove(t.pending, n),
-    deliveries: Map.remove(t.deliveries, n),
     queues: Map.update(t.queues, k, |old| Option.map(old, |q| List.drop(q, 1))),
     ..t,
   ))
@@ -667,8 +647,7 @@ handler Replayer: Port + Wait {
   }
 
   fn publish(slot, cdr) {
-    clock <- Clock
-    expect(clock.now().to_unix_milliseconds(), slot, Published(cdr:))
+    expect(slot, Published(cdr:))
     ()
   }
 
@@ -695,14 +674,12 @@ handler Replayer: Port + Wait {
   }
 
   fn send_response(slot, header, cdr) {
-    clock <- Clock
-    expect(clock.now().to_unix_milliseconds(), slot, Responded(header:, cdr:))
+    expect(slot, Responded(header:, cdr:))
     ()
   }
 
   fn send_request(slot, cdr) {
-    clock <- Clock
-    expect(clock.now().to_unix_milliseconds(), slot, Requested(cdr:, seq: 0)) match {
+    expect(slot, Requested(cdr:, seq: 0)) match {
       Requested(seq:, ..) -> seq
       _ -> 0
     }
@@ -808,37 +785,30 @@ fn deliver(slot: Slot, channel: String, now_ms: Option[Int64]) -> Option[Deliver
   }
 }
 
-## Checks `actual` against the next recorded output of the entity and returns the recorded one. The
-## recorded output must not come after a delivery that has not happened yet: then the node sent it
-## too early. A recorded refusal fails with Shutdown, as the recorded send did.
-fn expect(now_ms: Int64, slot: Slot, actual: Output) -> Output fails Shutdown | RclError uses { State[Tape], Stderr } {
+## Checks `actual` against the next recorded output of the entity and returns the recorded one. A
+## recorded refusal fails again, as the recorded send did. Where the output falls between deliveries
+## is not compared: replay runs node code in no virtual time, so that position is timing.
+fn expect(slot: Slot, actual: Output) -> Output fails Shutdown | RclError uses { State[Tape], Stderr } {
   st <- State[Tape]
   t = live_tape()
   e = replayed_entity(slot)
   k = key_of(e, output_channel(actual))
   recorded = head(t, k) |> Option.and_then(|n| Map.get(t.lines, n))
-  early = Map.get(t.lines, t.low_delivery) |> Option.and_then(|d| {
-    recorded |> Option.and_then(|r| {
-      passed = d.t_ms <= now_ms || d.t_ms > now_ms + Int64.from_int(SLACK_MS)
-      if Map.contains(t.deliveries, d.n) && d.n < r.n && passed { Some(d) } else { None }
-    })
-  })
-  (recorded, early) match {
-    (Some(line), Some(d)) -> diverge(Divergence(n: d.n, expected: describe(t, d), actual: show_output(t, e, actual)))
-    (Some(Line(n:, entry: Sent(output:, ..), ..)), None) where same_output(output, actual) -> {
+  recorded match {
+    Some(Line(n:, entry: Sent(output:, ..), ..)) where same_output(output, actual) -> {
       st.set(consume(t, k, n))
       output
     }
-    (Some(Line(n:, entry: Refused(output:, reason:, ..), ..)), None) where same_output(output, actual) -> {
+    Some(Line(n:, entry: Refused(output:, reason:, ..), ..)) where same_output(output, actual) -> {
       st.set(consume(t, k, n))
       reason match {
         Some(message) -> fail RclError(message:)
         None -> fail Shutdown
       }
     }
-    (Some(line), None) -> diverge(Divergence(n: line.n, expected: describe(t, line), actual: show_output(t, e, actual)))
-    (None, _) -> diverge(Divergence(
-      n: Int.max(0, Int.min(t.low, t.end - 1)),
+    Some(line) -> diverge(Divergence(n: line.n, expected: describe(t, line), actual: show_output(t, e, actual)))
+    None -> diverge(Divergence(
+      n: Int.max(0, t.end - 1),
       expected: "no more #{output_channel(actual)} on #{entity_name(t, e)}",
       actual: show_output(t, e, actual),
     ))

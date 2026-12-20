@@ -211,7 +211,7 @@ fn a_node_that_publishes_once_more_diverges() {
       }
     })
   })
-  assert String.contains(outcome, "take on subscription stamps/in of stamper")
+  assert String.contains(outcome, "publish on publisher stamps/out of stamper")
 }
 
 @test

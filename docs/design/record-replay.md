@@ -48,21 +48,18 @@ is the replay position.
   come on virtual time. Otherwise a take returns nothing and a `wait` sleeps on virtual time. This
   one gate reproduces the wake order of the tasks. `try_take` skips the time check, so a poll a few
   milliseconds early on virtual time still gets its message.
-- An output must equal the next recorded output of its entity, and no recorded delivery before it
-  may still be waiting, unless that delivery is due within `SLACK_MS` (10) virtual milliseconds.
-  One task may take its next message a few milliseconds after another task, woken by a channel,
-  publishes, and replay runs node code in no virtual time. An output that moves across a delivery
-  further ahead, even with the same bytes, is a divergence at that delivery. A different output, or one sent too early, is a divergence at once. A
-  missing one holds the position, so the deliveries after it never come. After `STUCK_MS` (1000)
-  virtual milliseconds past the recorded time of the position, replay reports a divergence at the
-  missing output.
+- An output must equal the next recorded output of its entity. A different one, or one more than
+  the record holds, is a divergence at once. A missing one holds the position, so the deliveries
+  after it never come. After `STUCK_MS` (1000) virtual milliseconds past the recorded time of the
+  position, replay reports a divergence at the missing output.
 - Deliveries come at their recorded time, relative to the start of the record, so `Clock.now()` in
   the node reads the recorded time when a message arrives (`test/record_test.emel` checks this).
 - Past the end of the record, a take returns nothing and a `wait` fails with `Shutdown`, as when the
   recorded run was stopped. `each`, `every` and `serve` end normally on it. A send that failed with
   `Shutdown` in the recorded run marks where the run was shutting down, so a `wait` fails with
-  `Shutdown` once it is the earliest event left and its recorded time has come. When two tasks
-  race to their final sends at shutdown, the one that loses may be reported as "the node ended". An output past the end is a divergence.
+  `Shutdown` once it is the earliest event left and its recorded time has come. An output past
+  the end is a divergence. When two tasks race to their final sends at shutdown, the one that
+  loses may be reported as "the node ended".
 - At a divergence, replay writes the line to stderr, and every later data operation fails with
   `Shutdown`, so the node ends. The layer then fails with `ReplayDiverged`, also when the
   `Shutdown` leaves the node's code. A node that turns that `Shutdown` into an error of its own
@@ -72,9 +69,12 @@ is the replay position.
 - A `wait` on an entity the node has closed, or whose node it has closed, fails with `Shutdown`, also
   when the close comes during the wait, as in `Rcl` and TestRos.
 
-Outputs are matched per entity, not in one global order. Two tasks that publish on different
-topics between two deliveries may do so in either order, and that is not a difference a user of
-the node can see.
+Outputs are matched per entity, by content and order. Where an output falls between deliveries
+is not compared. Replay runs node code in no virtual time, and a real recording carries latency
+that replay does not reproduce (a channel handoff, a late `Clock.sleep`), so that position is
+timing, not behavior. A node that sends the same bytes the same number of times on each entity,
+but after another delivery, matches. Two tasks that publish on different topics between two
+deliveries may do so in either order.
 
 ## The file
 
@@ -110,6 +110,7 @@ constructor or `_`, and `_` takes no guard), so the layer can only catch `Shutdo
 | --- | --- |
 | Deliveries gated on the earliest pending event, outputs compared per entity (this design) | Kept. It reproduces the wake order and tolerates the noise that only the real executor makes. |
 | A full transcript: every `Port` call, empty takes and wakes included, replayed one by one | Not kept. Spurious wake-ups and the burst yield of real `Rcl` are not in TestRos, and a fixed node that polls once more would diverge with identical outputs. |
+| Outputs also checked against the deliveries before them, with a time window | Not kept. Four review rounds found that any window either misses an output moved across a delivery or flags a handoff whose real latency replay does not reproduce. |
 | Deliveries fed through TestRos (publish the recorded messages into the simulated graph at their times) | Not kept. TestRos then decides which task wakes first, so the order is not the recorded one. |
 
 ## What can be made deterministic
