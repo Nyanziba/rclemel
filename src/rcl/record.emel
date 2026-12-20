@@ -910,8 +910,10 @@ fn await_turn(slot: Slot, k: String) -> () fails Shutdown uses { State[Tape], Cl
           clock.sleep(sleep_ms(low_ticks - now_ticks))
         } else if now_ticks - low_ticks > stuck_ticks() {
           check_stuck(t, now_ticks)
-        } else {
+        } else if now_ticks - low_ticks < TICKS_PER_MS {
           clock.sleep(1)
+        } else {
+          clock.sleep(Int64.to_int(TICKS_PER_MS))
         }
         again()
       }
