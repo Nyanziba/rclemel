@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
 /* rclemel: OS processes for the supervisor (`@external(c, "./proc.c", ...)` in proc.emel). POSIX
- * and Linux (prctl, close_range), no ROS. The forked child runs only async-signal-safe calls: the
- * parent may have other threads (DDS), and only the forking thread exists in the child. */
+ * and Linux (prctl, close_range), no ROS. The parent may have other threads (DDS), and only the
+ * forking thread exists in the child, so the child sticks to calls that are safe there: the POSIX
+ * async-signal-safe list, plus prctl and execvp, which are not on that list but are safe after fork
+ * in glibc in practice. */
 
 #include <errno.h>
 #include <limits.h>
