@@ -66,13 +66,20 @@ fallback_check() {
 
 # with_peer PEER: starts the process the cycling mode talks to (stress_pub or add_server).
 with_peer() {
-  $M "$1" > /dev/null 2>&1 &
+  peer_name=$1
+  $M "$1" > "$LOG/peer" 2>&1 &
   peer=$!
   sleep 1
 }
+# end_peer: the peer must have lived through every run, and exits 0 on SIGINT.
 end_peer() {
-  kill -INT "$peer"
+  local alive=0 code
+  kill -0 "$peer" 2>/dev/null && alive=1
+  kill -INT "$peer" 2>/dev/null
   wait "$peer"
+  code=$?
+  check "$peer_name served every run and exits 0 on SIGINT" "[ $alive = 1 ] && [ $code = 0 ]"
+  [ $alive = 1 ] || echo "    $peer_name ended early with $code: $(tail -3 "$LOG/peer")"
 }
 
 # cycles RUN: for each cycling mode and readiness, RUN LABEL ARGS... (ARGS without the binary).
