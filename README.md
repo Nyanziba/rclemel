@@ -28,6 +28,36 @@ with Process, Rcl(executor: Events), Node(name: "talker") {
 The API is in [docs/design/usage.md](docs/design/usage.md); the reasons are in
 [docs/design/rationale.md](docs/design/rationale.md).
 
+## Topics as values: the Ros layer
+
+`Ros` (`src/ros.emel`) is a layer on top of these effects for nodes written with callbacks. A topic
+is a value, and the node opens what a call needs on first use:
+
+```emela
+const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")
+const CMD: Topic[Twist] = Ros.topic("/turtle1/cmd_vel")
+
+pub fn main() {
+  with Process {
+    Ros.run("emela_turtle", || {
+      Ros.every(Duration.milliseconds(100), || CMD.publish(Turtle.steer(POSE.latest())))
+      ()
+    })
+  }
+}
+```
+
+Callbacks run as tasks until Ctrl-C, and `Ros.simulate` runs the same body on TestRos. The design is
+in [docs/design/ros-api.md](docs/design/ros-api.md); `./run.sh run -- turtle_ros` runs the example.
+
+## C-driven mode
+
+`main driven <node>` runs a C `main` and `rcl_wait` loop instead. The loop calls typed Emela fns
+through the entry adapters of `Rcl.Driven` (`@entry(Driven.on_tick)`), one launch per sample or
+tick, and publishes what they send. Node logic is then a pure function of one message or of the
+latest samples, with no state in Emela. See
+[docs/design/c-driven.md](docs/design/c-driven.md) and `src/examples/turtle_driven.emel`.
+
 ## Build, run, test
 
 Needs Linux, ROS 2 Lyrical in `/opt/ros/lyrical` (`setup/install_ros2_lyrical.sh`) and Emela 0.29.1
@@ -38,13 +68,16 @@ in `~/.emela/bin/emela`.
 ./run.sh run -- listener        # and in another shell: ./run.sh run -- talker
 ./run.sh run -- ticker_ws       # the same node on the WaitSet executor; see src/main.emel for all
 ./run.sh test                   # node logic on TestRos: no ROS graph needed
+target/emela/native/main driven turtle    # the turtle again, driven from C
 ```
 
 ## Checks
 
 - `./verify.sh` runs `emela check`, the tests on the js and native targets, the native build, gcc
-  `-Wall -Wextra` on the shim and a smoke test over Fast DDS (`ROS_DOMAIN_ID=57`, SHM).
+  `-Wall -Wextra` on the shim and a smoke test over Fast DDS (`ROS_DOMAIN_ID`, 57 by default, SHM).
 - `./stress.sh [rounds]` loads the wake protocol: cancels racing completions, SIGINT mid-stream, a
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
+- `./driven_smoke.sh` checks C-driven mode: the driver's structure, its command line, echo against
+  demo_nodes_cpp and the turtle against turtlesim (`ROS_DOMAIN_ID=59`).

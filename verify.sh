@@ -6,18 +6,19 @@ step() { echo "=== $*"; }
 step "emela check"; $E check; echo "exit $?"
 step "emela test --target js (no ROS, no C)"; $E test --target js 2>&1 | tail -3
 step "emela test --target native (no ROS headers or libraries)"; env -u EMELA_CC_ARGS $E test --target native 2>&1 | tail -3
+step "./run.sh test"; ./run.sh test; echo "exit $?"
 step "native build with rcl"; ./run.sh build > build.log 2>&1; echo "exit $?"
 grep -E "error|rcl_shim\.c" build.log | head -30
 ls -la target/emela/native/main 2>&1
-step "gcc -fsyntax-only -Wall -Wextra on the shim"
+step "gcc -fsyntax-only -Wall -Wextra on the shim and the C driver"
 INC=""; for d in /opt/ros/lyrical/include/*/; do INC+=" -I$d"; done
-gcc -std=c11 -fsyntax-only -Wall -Wextra $INC -Itarget/emela/native src/rcl_shim.c 2>&1 | head -40
+gcc -std=c11 -fsyntax-only -Wall -Wextra $INC -Itarget/emela/native src/rcl_shim.c src/driven/rclemel_driven.c 2>&1 | head -40
 echo "exit ${PIPESTATUS[0]}"
 
-step "smoke on ROS_DOMAIN_ID=57: Events and WaitSet; SIGINT stops; exit codes are the program's"
+step "smoke on ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57}: Events and WaitSet; SIGINT stops; exit codes are the program's"
 if [ -x target/emela/native/main ]; then
   source /opt/ros/lyrical/setup.bash
-  export ROS_DOMAIN_ID=57 FASTDDS_BUILTIN_TRANSPORTS=SHM
+  export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM
   M=target/emela/native/main
   T="timeout --preserve-status -s INT"
   for pair in "listener ticker" "listener_ws ticker_ws" "listener_ws ticker" "listener ticker_ws"; do

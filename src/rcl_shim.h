@@ -110,6 +110,10 @@
  * until the wait thread is out of rcl_wait), complete any parked task with SHUTDOWN and set closed,
  * wait for cb_busy == 0, rcl_*_fini, bump the generation, free. Emela's with nesting guarantees entities close before their node, and
  * nodes before the context; context_close joins the threads, then rcl_shutdown, rcl_context_fini.
+ * Entities opened by value (the Ros layer) may outlive their with when a run ends early: node_close
+ * closes every entity still open in the node before rcl_node_fini. A park on a stale handle means
+ * the entity was closed by another task before the park, and completes with SHUTDOWN, as a close
+ * during the park does.
  *
  * Locks, in order: rmw listener mutex -> calls_lock -> em_inbox_lock (inside em_complete_*);
  * em_inbox_lock is a leaf (the runtime calls nothing and takes no lock under it), and no shim lock is
@@ -246,6 +250,7 @@ typedef struct rclem_slot {
   rcl_timer_call_info_t timer_info;               /* last fire, runtime thread only */
   int timer_fd;                                   /* Events timers; -1 otherwise */
   uint32_t burst;                                 /* takes in a row, runtime thread only */
+  int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
 } rclem_slot;
 
@@ -315,6 +320,8 @@ int64_t rclem_slot_timer_actual(int64_t slot);
 void rclem_slot_timer_cancel(int64_t slot);
 void rclem_slot_timer_reset(int64_t slot);
 bool rclem_slot_server_ready(int64_t slot);
+int32_t rclem_slot_matched(int64_t slot);
+int64_t rclem_slot_taken_at(int64_t slot);
 void rclem_slot_park(int64_t slot, int64_t key, em_task *task);
 void rclem_slot_park_server(int64_t slot, em_task *task);
 
