@@ -805,13 +805,17 @@ static rmw_time_t time_of(int64_t ms) {
   return (rmw_time_t){(uint64_t)(ms / 1000), (uint64_t)(ms % 1000) * 1000000u};
 }
 
-/* The whole profile from the arguments: no field is left to an rmw default. A time of 0 is
- * refused here too (Qos.check refuses it first), because rmw would read it as its default. */
+/* The whole profile from the arguments: no field is left to an rmw default. A time of 0 and a
+ * KeepLast depth of 0 are refused here too (Qos.check refuses them first), because rmw would read
+ * them as its default. */
 static bool qos_of(int32_t history, int32_t depth, int32_t reliability, int32_t durability,
                    int64_t deadline_ms, int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms,
                    rmw_qos_profile_t *q) {
   if (deadline_ms == 0 || lifespan_ms == 0 || lease_ms == 0)
     return fail_msg("a QoS time of 0 means the rmw default; use a positive time or infinite"), false;
+  if (history == 0 && depth <= 0)
+    return fail_msg("a KeepLast depth of %d: rmw reads 0 as its default", depth), false;
+  if (liveliness != 1 && liveliness != 3) return fail_msg("unknown liveliness code %d", liveliness), false;
   memset(q, 0, sizeof *q);
   q->history = history ? RMW_QOS_POLICY_HISTORY_KEEP_ALL : RMW_QOS_POLICY_HISTORY_KEEP_LAST;
   q->depth = (size_t)(depth > 0 ? depth : 0);

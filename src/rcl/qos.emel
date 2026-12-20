@@ -95,10 +95,18 @@ pub fn best_effort(qos: Qos) -> Qos {
 
 ## Why `qos` cannot be used, or None. Rcl and TestRos both refuse what this refuses.
 pub fn check(qos: Qos) -> Option[String] {
+  shallow = qos.history match {
+    KeepLast(depth:) -> depth <= 0
+    KeepAll -> False
+  }
   bounds = [("deadline", qos.deadline), ("lifespan", qos.lifespan), ("liveliness lease", lease(qos))]
-  bounds |> List.find(|(_, l)| ms(l) == 0) |> Option.map(|(name, _)| {
-    "the #{name} must be positive (Unlimited for none): rmw reads 0 as its default"
-  })
+  if shallow {
+    Some("the KeepLast depth must be positive (KeepAll for no limit): rmw reads 0 as its default")
+  } else {
+    bounds |> List.find(|(_, l)| ms(l) == 0) |> Option.map(|(name, _)| {
+      "the #{name} must be positive (Unlimited for none): rmw reads 0 as its default"
+    })
+  }
 }
 
 ## The DDS rule, offered (writer) against requested (reader): the first policy that fails, in the

@@ -34,6 +34,13 @@ fn a_zero_or_negative_time_is_refused_because_rmw_reads_0_as_its_default() {
 }
 
 @test
+fn a_keep_last_depth_of_0_or_less_is_refused_because_rmw_reads_0_as_its_default() {
+  assert Qos.check(Qos.keep_last(0)) != None
+  assert Qos.check(Qos.transient_local(-1)) != None
+  assert Qos.check(Qos.keep_last(1)) == None
+}
+
+@test
 fn a_writer_that_offers_less_than_the_reader_requests_is_incompatible() {
   q = Qos.keep_last(10)
   assert Qos.incompatible(Qos.sensor_data(), q) == Some(ReliabilityPolicy)
