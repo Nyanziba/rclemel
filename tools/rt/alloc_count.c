@@ -58,12 +58,17 @@ static long tid(void) {
 }
 
 static void resolve(void) {
-  if (real_malloc) return;
+  static int resolving;
+  if (real_free || resolving) return;
+  resolving = 1;
   real_calloc = dlsym(RTLD_NEXT, "calloc");
   real_malloc = dlsym(RTLD_NEXT, "malloc");
   real_realloc = dlsym(RTLD_NEXT, "realloc");
   real_free = dlsym(RTLD_NEXT, "free");
+  resolving = 0;
 }
+
+static bool from_boot(const void *p) { return (const char *)p >= boot && (const char *)p < boot + sizeof boot; }
 
 static void count(int kind, size_t n) {
   if (!atomic_load_explicit(&window, memory_order_relaxed) || busy) return;
@@ -89,6 +94,7 @@ void *malloc(size_t n) {
 }
 
 void *calloc(size_t k, size_t n) {
+  resolve();
   if (!real_calloc) {
     if (boot_used + k * n > sizeof boot) return NULL;
     void *p = boot + boot_used;
@@ -102,11 +108,16 @@ void *calloc(size_t k, size_t n) {
 void *realloc(void *p, size_t n) {
   resolve();
   count(2, n);
+  if (from_boot(p)) {
+    void *q = real_malloc(n);
+    if (q) memcpy(q, p, n < (size_t)(boot + sizeof boot - (char *)p) ? n : (size_t)(boot + sizeof boot - (char *)p));
+    return q;
+  }
   return real_realloc(p, n);
 }
 
 void free(void *p) {
-  if ((char *)p >= boot && (char *)p < boot + sizeof boot) return;
+  if (from_boot(p)) return;
   resolve();
   if (p) count(3, 0);
   real_free(p);

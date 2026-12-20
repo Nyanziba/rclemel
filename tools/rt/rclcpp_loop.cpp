@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
   exec->spin();
   if (const char *path = std::getenv("RCLEM_RT_OUT")) {
     FILE *f = std::fopen(path, "w");
+    if (!f) return 1;
     for (auto &r : rows)
       std::fprintf(f, "%lld %lld %lld\n", (long long)r[0], (long long)r[1], (long long)r[2]);
     std::fclose(f);
