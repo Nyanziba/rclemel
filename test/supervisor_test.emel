@@ -71,7 +71,7 @@ fn on_failure_respawns_a_crash_after_the_delay() {
   assert p.phase == Backoff(until: at(700))
   assert p.retries == 1
   assert p.last_exit == Some(record)
-  assert actions == [Report(record:, failure: True, next: Backoff(until: at(700)))]
+  assert actions == [Report(record:, failure: True)]
   (p, early) = Model.step(p, Tick, at(699))
   assert early == []
   (_, late) = Model.step(p, Tick, at(700))
@@ -110,21 +110,21 @@ fn reaching_max_retries_gives_failed() {
     Report(
       record: ExitRecord(at: at(500), exit: Code(code: 3), uptime: Duration.milliseconds(500)),
       failure: True,
-      next: failed,
     ),
   ]
 }
 
 @test
-fn stop_interrupts_and_the_exit_is_not_a_failure() {
+fn stop_interrupts_and_the_exit_is_reported_but_not_a_failure() {
   (p, actions) = Model.step(running(Always, -1), Cmd(command: Stop), at(100))
   assert actions == [Signal(pid: 10, signal: 2)]
-  assert p.phase == Stopping(pid: 10, since: at(100), step: Interrupt, deadline: at(1100), then_start: False)
+  assert p.phase == Stopping(pid: 10, since: at(0), step: Interrupt, deadline: at(1100), then_start: False)
   (p, actions) = Model.step(p, Exited(exit: Killed(signal: 2)), at(150))
-  assert actions == []
+  record = ExitRecord(at: at(150), exit: Killed(signal: 2), uptime: Duration.milliseconds(150))
+  assert actions == [Report(record:, failure: False)]
   assert p.phase == Stopped
   assert p.retries == 0
-  assert p.last_exit == Some(ExitRecord(at: at(150), exit: Killed(signal: 2), uptime: Duration.milliseconds(50)))
+  assert p.last_exit == Some(record)
 }
 
 @test
@@ -134,7 +134,8 @@ fn restart_while_running_spawns_after_the_exit() {
   assert actions == [Signal(pid: 10, signal: 2)]
   assert p.retries == 0
   (p, actions) = Model.step(p, Exited(exit: Code(code: 0)), at(200))
-  assert actions == [Spawn]
+  record = ExitRecord(at: at(200), exit: Code(code: 0), uptime: Duration.milliseconds(200))
+  assert actions == [Spawn, Report(record:, failure: False)]
   (p, _) = Model.step(p, Spawned(pid: 11), at(200))
   assert p.phase == Running(pid: 11, since: at(200))
   assert p.starts == 2
@@ -161,11 +162,12 @@ fn start_or_stop_during_stopping_decides_what_the_exit_does() {
   (p, actions) = Model.step(p, Cmd(command: Start), at(10))
   assert actions == []
   (restarted, spawn) = Model.step(p, Exited(exit: Code(code: 0)), at(20))
-  assert spawn == [Spawn]
+  assert spawn == [Spawn, Report(record: ExitRecord(at: at(20), exit: Code(code: 0), uptime: Duration.milliseconds(20)), failure: False)]
   assert restarted.phase == Stopped
   (p, _) = Model.step(p, Cmd(command: Stop), at(30))
-  (_, none) = Model.step(p, Exited(exit: Code(code: 0)), at(40))
-  assert none == []
+  (stopped, report) = Model.step(p, Exited(exit: Code(code: 0)), at(40))
+  assert report == [Report(record: ExitRecord(at: at(40), exit: Code(code: 0), uptime: Duration.milliseconds(40)), failure: False)]
+  assert stopped.phase == Stopped
 }
 
 @test
@@ -202,10 +204,22 @@ fn commands_are_idempotent() {
 }
 
 @test
-fn spawn_failure_is_failed() {
-  (p, _) = Model.step(Model.new(spec(Always, -1)), SpawnFailed(reason: "Permission denied"), at(0))
+fn spawn_failure_with_respawn_never_is_failed() {
+  (p, actions) = Model.step(Model.new(spec(Never, -1)), SpawnFailed(reason: "Permission denied"), at(0))
   assert p.phase == Failed(reason: "spawn: Permission denied")
-  assert Model.phase_name(p.phase) == "failed"
+  assert actions == []
+}
+
+@test
+fn spawn_failure_backs_off_and_retries_like_a_crash() {
+  (p, actions) = Model.step(Model.new(spec(OnFailure, 2)), SpawnFailed(reason: "Resource temporarily unavailable"), at(0))
+  assert p.phase == Backoff(until: at(200))
+  assert p.retries == 1
+  assert actions == []
+  (_, spawn) = Model.step(p, Tick, at(200))
+  assert spawn == [Spawn]
+  (p, _) = Model.step(Proc(retries: 2, ..p), SpawnFailed(reason: "Resource temporarily unavailable"), at(300))
+  assert p.phase == Failed(reason: "gave up after 2 restarts: spawn: Resource temporarily unavailable")
 }
 
 @test

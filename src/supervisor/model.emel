@@ -71,7 +71,7 @@ pub enum Event {
 pub enum Action {
   Spawn
   Signal(pid: Int, signal: Int)
-  Report(record: ExitRecord, failure: Bool, next: Phase)
+  Report(record: ExitRecord, failure: Bool)
 }
   derive Eq, Show
 
@@ -105,17 +105,21 @@ pub fn is_alive(proc: Proc) -> Bool { Option.is_some(pid(proc)) }
 
 ## One transition. The table in docs/design/supervisor.md is the spec. Rules:
 ## - Start / Restart in Stopped, Failed, Backoff: [Spawn], retries = 0.
-## - Stop in Running: Stopping(Interrupt, deadline = now + stop_timeout, then_start = False), [Signal(pid, SIGINT)].
+## - Stop in Running(since): Stopping(since, Interrupt, deadline = now + stop_timeout, then_start = False),
+##   [Signal(pid, SIGINT)]. `since` stays the start time, so the uptime counts from the start.
 ## - Restart in Running: same with then_start = True, retries = 0.
 ## - Start / Restart in Stopping: then_start = True. Stop in Stopping: then_start = False.
 ## - Stop in Backoff: Stopped. Other commands that change nothing: (proc, []).
-## - Spawned(pid): Running(pid, now), starts + 1. SpawnFailed(r): Failed("spawn: r").
-## - Exited in Running: record = ExitRecord(now, exit, now - since), last_exit = record.
-##   respawn = Always, or OnFailure and is_failure(exit); allowed = max_retries < 0 or retries < max_retries.
+## - Spawned(pid): Running(pid, now), starts + 1.
+## - Exited in Running: record = ExitRecord(now, exit, now - since), last_exit = record, then the policy
+##   with failure = is_failure(exit) and reason = describe(exit). Actions: [Report(record, failure)].
+## - SpawnFailed(r): the policy with failure = True and reason = "spawn: r", no Report (nothing ran).
+## - The policy: respawn = Always, or OnFailure and failure; allowed = max_retries < 0 or retries < max_retries.
 ##   respawn and allowed: Backoff(now + delay), retries + 1. respawn and not allowed: Failed("gave up after N restarts: <reason>").
-##   no respawn: Failed(<reason>) on failure, Stopped otherwise. Actions: [Report(record, is_failure(exit), next phase)].
-## - Exited in Stopping: last_exit recorded, never a failure, no Report. then_start: [Spawn] (phase Stopped until Spawned).
-##   Otherwise Stopped.
+##   no respawn: Failed(<reason>) on failure, Stopped otherwise.
+## - Exited in Stopping: last_exit recorded, never a failure. then_start: [Spawn, Report(record, False)] (phase
+##   Stopped until Spawned; Spawn first because the Report's file append suspends). Otherwise Stopped,
+##   [Report(record, False)].
 ## - Tick in Backoff past `until`: [Spawn]. Tick in Stopping past `deadline`: next step (Terminate, then Kill),
 ##   new deadline = now + stop_timeout, [Signal(pid, SIGTERM or SIGKILL)]. Kill stays Kill (re-send SIGKILL each deadline).
 ## - Events that do not apply to the phase (Exited in Stopped, Tick elsewhere): (proc, []).
@@ -123,7 +127,10 @@ pub fn step(proc: Proc, event: Event, now: Instant) -> (Proc, List[Action]) {
   event match {
     Cmd(command:) -> commanded(proc, command, now)
     Spawned(pid:) -> (Proc(phase: Running(pid:, since: now), starts: proc.starts + 1, ..proc), [])
-    SpawnFailed(reason:) -> (Proc(phase: Failed(reason: "spawn: #{reason}"), ..proc), [])
+    SpawnFailed(reason:) -> {
+      (phase, retries) = by_policy(proc, True, "spawn: #{reason}", now)
+      (Proc(phase:, retries:, ..proc), [])
+    }
     Exited(exit:) -> exited(proc, exit, now)
     Tick -> ticked(proc, now)
   }
@@ -131,8 +138,8 @@ pub fn step(proc: Proc, event: Event, now: Instant) -> (Proc, List[Action]) {
 
 fn commanded(proc: Proc, command: Command, now: Instant) -> (Proc, List[Action]) {
   (proc.phase, command) match {
-    (Running(pid:, ..), Stop) -> interrupt(proc, pid, now, False)
-    (Running(pid:, ..), Restart) -> interrupt(Proc(retries: 0, ..proc), pid, now, True)
+    (Running(pid:, since:), Stop) -> interrupt(proc, pid, since, now, False)
+    (Running(pid:, since:), Restart) -> interrupt(Proc(retries: 0, ..proc), pid, since, now, True)
     (Running(..), Start) -> (proc, [])
     (Stopping(pid:, since:, step:, deadline:, ..), Stop) -> {
       (Proc(phase: Stopping(pid:, since:, step:, deadline:, then_start: False), ..proc), [])
@@ -146,9 +153,9 @@ fn commanded(proc: Proc, command: Command, now: Instant) -> (Proc, List[Action])
   }
 }
 
-fn interrupt(proc: Proc, pid: Int, now: Instant, then_start: Bool) -> (Proc, List[Action]) {
+fn interrupt(proc: Proc, pid: Int, since: Instant, now: Instant, then_start: Bool) -> (Proc, List[Action]) {
   deadline = Instant.add(now, proc.spec.stop_timeout)
-  phase = Stopping(pid:, since: now, step: Interrupt, deadline:, then_start:)
+  phase = Stopping(pid:, since:, step: Interrupt, deadline:, then_start:)
   (Proc(phase:, ..proc), [Signal(pid:, signal: sigint())])
 }
 
@@ -157,30 +164,36 @@ fn exited(proc: Proc, exit: Exit, now: Instant) -> (Proc, List[Action]) {
     Running(since:, ..) -> {
       record = ExitRecord(at: now, exit:, uptime: Instant.since(now, since))
       failure = is_failure(exit)
-      policy = proc.spec.policy
-      respawn = policy.respawn match {
-        Always -> True
-        OnFailure -> failure
-        Never -> False
-      }
-      allowed = policy.max_retries < 0 || proc.retries < policy.max_retries
-      (phase, retries) = if respawn && allowed {
-        (Backoff(until: Instant.add(now, policy.delay)), proc.retries + 1)
-      } else if respawn {
-        (Failed(reason: "gave up after #{proc.retries} restarts: #{describe(exit)}"), proc.retries)
-      } else if failure {
-        (Failed(reason: describe(exit)), proc.retries)
-      } else {
-        (Stopped, proc.retries)
-      }
-      (Proc(phase:, retries:, last_exit: Some(record), ..proc), [Report(record:, failure:, next: phase)])
+      (phase, retries) = by_policy(proc, failure, describe(exit), now)
+      (Proc(phase:, retries:, last_exit: Some(record), ..proc), [Report(record:, failure:)])
     }
     Stopping(since:, then_start:, ..) -> {
       record = ExitRecord(at: now, exit:, uptime: Instant.since(now, since))
       next = Proc(phase: Stopped, last_exit: Some(record), ..proc)
-      if then_start { (next, [Spawn]) } else { (next, []) }
+      report = Report(record:, failure: False)
+      if then_start { (next, [Spawn, report]) } else { (next, [report]) }
     }
     _ -> (proc, [])
+  }
+}
+
+## The phase and retry count after the process ended or never started.
+fn by_policy(proc: Proc, failure: Bool, reason: String, now: Instant) -> (Phase, Int) {
+  policy = proc.spec.policy
+  respawn = policy.respawn match {
+    Always -> True
+    OnFailure -> failure
+    Never -> False
+  }
+  allowed = policy.max_retries < 0 || proc.retries < policy.max_retries
+  if respawn && allowed {
+    (Backoff(until: Instant.add(now, policy.delay)), proc.retries + 1)
+  } else if respawn {
+    (Failed(reason: "gave up after #{proc.retries} restarts: #{reason}"), proc.retries)
+  } else if failure {
+    (Failed(reason:), proc.retries)
+  } else {
+    (Stopped, proc.retries)
   }
 }
 
