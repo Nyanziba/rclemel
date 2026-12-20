@@ -1,0 +1,28 @@
+# rt_loop: the 500 Hz control loop of docs/design/realtime.md. Each tick publishes one fixed Twist,
+# then records when the tick was due, when it ran (rcl's call info) and when the publish returned
+# (rt_probe.c, which writes the rows to $RCLEM_RT_OUT at exit). `main rt_loop [ws]`. `record` is
+# declared `uses {}` so the loop can call it without a handler of its own; it only stores a row.
+
+import GeometryMsgs.{Twist, Vector3}
+import Rcl.{Executor, Node, Publisher, Rcl, Timer}
+import Rcl.Qos
+import Std.Duration
+
+## 20 s at 500 Hz.
+pub const TICKS: Int = 10000
+
+pub fn main(executor: Executor) {
+  with Rcl(executor:), Node(name: "rt_loop") {
+    with cmd = Publisher[Twist](topic: "rt_cmd", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(2)) {
+      twist = Twist(linear: Vector3(x: 0.5, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: 0.25))
+      List.each(List.range(0, TICKS), |_| {
+        e = tick.tick()
+        cmd.publish(twist)
+        record(e.expected_ns, e.actual_ns)
+      })
+    }
+  }
+}
+
+@external(c, "./rt_probe.c", "rclem_rt_record")
+fn record(expected_ns: Int64, actual_ns: Int64) -> () uses {}

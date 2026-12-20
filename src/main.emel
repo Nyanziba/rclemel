@@ -4,6 +4,7 @@
 import Examples.AddTwoInts
 import Examples.Fusion
 import Examples.Listener
+import Examples.RtLoop
 import Examples.Stress
 import Examples.Talker
 import Examples.Ticker
@@ -46,6 +47,7 @@ fn main() {
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
+      Some("rt_loop") -> RtLoop.main(executor_named(args.get(1)))
       Some("stress_pub") -> Stress.flood(executor_named(args.get(1)))
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
