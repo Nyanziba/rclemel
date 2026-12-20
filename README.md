@@ -71,6 +71,13 @@ in `~/.emela/bin/emela`.
 target/emela/native/main driven turtle    # the turtle again, driven from C
 ```
 
+## colcon
+
+rclemel is an ament package. `colcon build` installs the Pome to `share/rclemel/emela/` and
+registers it as the `emela_packages` resource. A ROS package written in Emela uses
+`<build_type>emela</build_type>` with [colcon-emela](colcon-emela/README.md), which generates the
+message Pomes it depends on, builds it against rcl, and installs it for `ros2 run`.
+
 ## Checks
 
 - `./verify.sh` runs `emela check`, the tests on the js and native targets, the native build, gcc
