@@ -69,3 +69,27 @@ fn each_mistake_names_the_node_and_field() {
   assert error_of(one_node("\"name\": \"a\", \"cmd\": [\"x\"], \"stop_timeout_ms\": 1.5")) == "node a: stop_timeout_ms: expected an integer"
   assert error_of("{\"nodes\": [{\"name\": \"a\", \"cmd\": [\"x\"]}, {\"name\": \"a\", \"cmd\": [\"y\"]}]}") == "node a: name: used twice"
 }
+
+@test
+fn names_are_capped_at_64_characters() {
+  long = String.join(List.map(List.range(0, 64), |_| "a"), "")
+  assert error_of(one_node("\"name\": \"#{long}\", \"cmd\": [\"x\"]")) == "parsed"
+  assert error_of(one_node("\"name\": \"#{long}b\", \"cmd\": [\"x\"]")) == "nodes[0]: name: longer than 64 characters"
+}
+
+@test
+fn nul_is_rejected_in_arguments_and_log_dir() {
+  assert error_of(one_node("\"name\": \"a\", \"cmd\": [\"x\", \"y\\u0000z\"]")) == "node a: cmd: an argument holds U+0000"
+  assert error_of("{\"log_dir\": \"l\\u0000g\", \"nodes\": []}") == "config: log_dir: holds U+0000"
+}
+
+@test
+fn timing_fields_have_lower_bounds() {
+  node = "\"name\": \"a\", \"cmd\": [\"x\"]"
+  assert error_of(one_node("#{node}, \"stop_timeout_ms\": 0")) == "node a: stop_timeout_ms: 0 is below 1"
+  assert error_of(one_node("#{node}, \"stop_timeout_ms\": 1")) == "parsed"
+  assert error_of(one_node("#{node}, \"respawn_delay_ms\": -1")) == "node a: respawn_delay_ms: -1 is below 0"
+  assert error_of(one_node("#{node}, \"respawn_delay_ms\": 0")) == "parsed"
+  assert error_of(one_node("#{node}, \"respawn_max_retries\": -2")) == "node a: respawn_max_retries: -2 is below -1"
+  assert error_of(one_node("#{node}, \"respawn_max_retries\": -1")) == "parsed"
+}

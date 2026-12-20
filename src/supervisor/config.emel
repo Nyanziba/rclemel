@@ -26,6 +26,9 @@ impl ConfigError: Show {
   fn show(self) { "supervisor: #{self.message}" }
 }
 
+## Longer names make service names that rcl rejects or that no one types.
+const MAX_NAME: Int = 64
+
 pub type Config(log_dir: String, specs: List[Spec]) derive Eq, Show
 
 pub fn load(path: String) -> Config fails ConfigError uses { FileSystem } {
@@ -46,6 +49,9 @@ pub fn parse(text: String) -> Config fails ConfigError {
   }
   top = object(root, "config")
   log_dir = string_field(top, "log_dir", Some("supervisor_logs"), "config")
+  if has_nul(log_dir) {
+    fail ConfigError(message: "config: log_dir: holds U+0000")
+  }
   entries = Map.get(top, "nodes") match {
     Some(Items(xs)) -> xs
     Some(_) -> fail ConfigError(message: "config: nodes: expected a list")
@@ -66,6 +72,9 @@ fn spec(index: Int, d: Dynamic) -> Spec fails ConfigError {
   name = string_field(fields, "name", None, "nodes[#{index}]")
   if !valid_name(name) {
     fail ConfigError(message: "nodes[#{index}]: name: \"#{name}\" is not [A-Za-z][A-Za-z0-9_]*")
+  }
+  if List.length(String.code_points(name)) > MAX_NAME {
+    fail ConfigError(message: "nodes[#{index}]: name: longer than #{MAX_NAME} characters")
   }
   context = "node #{name}"
   cmd = Map.get(fields, "cmd") match {
@@ -88,10 +97,10 @@ fn spec(index: Int, d: Dynamic) -> Spec fails ConfigError {
     autostart: bool_field(fields, "autostart", True, context),
     policy: Policy(
       respawn:,
-      delay: milliseconds(int_field(fields, "respawn_delay_ms", 1000, context)),
-      max_retries: int_field(fields, "respawn_max_retries", -1, context),
+      delay: milliseconds(int_field(fields, "respawn_delay_ms", 1000, 0, context)),
+      max_retries: int_field(fields, "respawn_max_retries", -1, -1, context),
     ),
-    stop_timeout: milliseconds(int_field(fields, "stop_timeout_ms", 5000, context)),
+    stop_timeout: milliseconds(int_field(fields, "stop_timeout_ms", 5000, 1, context)),
   )
 }
 
@@ -99,6 +108,8 @@ fn argument(d: Dynamic, context: String) -> String fails ConfigError {
   d match {
     Text(s) -> if String.contains(s, "\n") {
       fail ConfigError(message: "#{context}: cmd: an argument holds a newline")
+    } else if has_nul(s) {
+      fail ConfigError(message: "#{context}: cmd: an argument holds U+0000")
     } else {
       s
     }
@@ -112,6 +123,9 @@ fn valid_name(name: String) -> Bool {
     None -> False
   }
 }
+
+## C strings end at U+0000, so the helper would see a shorter argument or path than the config holds.
+fn has_nul(s: String) -> Bool { List.any(String.code_points(s), |c| c == 0) }
 
 fn is_letter(c: Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
 
@@ -137,13 +151,18 @@ fn string_field(fields: Map[String, Dynamic], key: String, default: Option[Strin
   }
 }
 
-fn int_field(fields: Map[String, Dynamic], key: String, default: Int, context: String) -> Int fails ConfigError {
-  Map.get(fields, key) match {
+fn int_field(fields: Map[String, Dynamic], key: String, default: Int, min: Int, context: String) -> Int
+  fails ConfigError {
+  n = Map.get(fields, key) match {
     Some(d) -> { Dynamic.int(d) } escape {
       DecodeError(..) -> fail ConfigError(message: "#{context}: #{key}: expected an integer")
     }
     None -> default
   }
+  if n < min {
+    fail ConfigError(message: "#{context}: #{key}: #{n} is below #{min}")
+  }
+  n
 }
 
 fn bool_field(fields: Map[String, Dynamic], key: String, default: Bool, context: String) -> Bool fails ConfigError {
