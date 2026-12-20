@@ -69,6 +69,11 @@ LD_PRELOAD=$PWD/alloc_count.so RT_ALLOC_OUT=alloc.txt target/emela/native/main r
 python3 tools/rt/alloc_report.py alloc.txt 3
 ```
 
+The matrix ran each variant's command (the table above) with `RCLEM_RT_OUT=rows_<variant>_<rep>.txt`,
+five repetitions with the order rotated, and `python3 tools/rt/matrix.py <dir>` made the table. The
+`driven` rows came from a local, uncommitted change to `feat/c-driven` (described in the table above),
+because that branch has no recorder.
+
 These tools are small on purpose. Once the benchmark suite of #17 is on main, the loop and the
 recorder belong there as one more scenario.
 
@@ -80,8 +85,10 @@ for rclcpp), so the window is exactly 5000 periods of steady state, and it split
 the thread that publishes and all other threads. On the publishing thread it keeps a backtrace of
 each allocation; `tools/rt/alloc_report.py` symbolizes them with `addr2line` against a `-g` build.
 
-Allocations per period (malloc + calloc + realloc), measured, one run each over 5000 periods. The
-counts are exact integers per period in every run, so a single run is enough here.
+Allocations per period (malloc + calloc + realloc), measured, one run each over 5000 periods. On
+the publishing thread the counts are whole numbers per period in every run (the loop does the same
+work each period), so a single run is enough. The counter does not wrap `posix_memalign`,
+`aligned_alloc` or `memalign`, so "no allocation" below means no malloc, calloc or realloc.
 
 | Variant | Publishing thread | Other threads | Bytes per period (publishing thread) |
 |---|---|---|---|
@@ -98,7 +105,7 @@ Where the 41 of `events` went, before #69:
 | Count | Where | Owner |
 |---|---|---|
 | 24 | `Twist`'s encode: `Rcl.Cdr.Writer` made a `Bytes` per scalar, `Bytes.concat` grew a buffer | rclemel, fixed by #69 |
-| 3 | `em_drop` inside `publish`, releasing the parts of the encoding | rclemel, gone with #69 |
+| 3 | `em_drop` inside `publish`, releasing the parts of the encoding (counted with the encode as "27" elsewhere) | rclemel, gone with #69 |
 | 5 | `em_rt_alloc`: frames of suspended state machines (the loop's closure, `Timer.tick`'s loop, `Rcl.wait`) | Emela runtime |
 | 2 | `em_resume_new`: the resume of each suspension | Emela runtime |
 | 2 | `em_alloc` of objects too large for the size-class bins, in the same state machines | Emela runtime |
@@ -107,22 +114,25 @@ Where the 41 of `events` went, before #69:
 | 2 | `em_loop_turn`: `pfds` and `seqs`, malloc'd on every turn of the event loop | Emela runtime |
 
 With #69, `Twist`'s encode makes one allocation (the final `Bytes`), and the 14 others are all the
-runtime's. `WaitSet` adds a second task per period on the runtime thread, and the wait thread
-allocates 9 times per period inside `rcl_wait` (rcl and rmw, outside rclemel). The shim's
-`rclem_slot_publish` allocates nothing: rmw reads the buffer that Emela passes, and Fast DDS's SHM
-transport takes no allocation on this path.
+runtime's. `WaitSet` makes 3 more on the runtime thread (a second task, resume and frame per
+period: the chains show 2 `em_task_new` and 2 `em_resume_new` instead of 1). Its other threads make
+9 per period; the counter keeps no backtraces off the publishing thread, so that these are the wait
+thread inside `rcl_wait` is inferred, not measured. The shim's `rclem_slot_publish` makes no
+malloc, calloc or realloc: rmw reads the buffer that Emela passes, and nothing on Fast DDS's SHM
+path allocates on the publishing thread.
 
-`driven` makes 56 per period. From the symbolized chains, roughly: 27 in `Twist`'s encode (which #69
+`driven` makes 56 per period. From the symbolized chains, roughly (the groups add to 55): 27 in `Twist`'s encode (which #69
 removes; not measured on that branch), 7 in `Pose`'s decode (`Rcl.Cdr.Reader` slices a `Bytes` per
 field), 11 in building and framing the reply (`Driven.send`, `Driven.reply`), 7 for the launch of
 each call (fiber, run queue, frame, the exported `Bytes`), 3 in `rmw_wait`.
 
 The rclcpp numbers say what is reachable. `SingleThreadedExecutor` allocates 6 times per period in
 `rmw_fastrtps_shared_cpp::__rmw_wait` and once for the `rcl_timer_call_info_t` of the `TimerInfo`
-callback. `EventsExecutor` allocates nothing on its thread: the timer manager thread does 3.
+callback. `EventsExecutor` makes no malloc on its thread; other threads make 3 per period (which
+thread was not recorded; the timer manager thread is the likely one).
 
 Emela objects per period, measured with the runtime's own counter (`-DEMELA_ALLOC_STATS`, whole run
-of 10000 periods divided by 10000, before #69): 248, of which `cons` 175, `String` 20, `Some` 14,
+of 10000 periods divided by 10000, before #69): 248, the largest being `cons` 175, `String` 20, `Some` 14,
 `Twist` encode closures 12, `List.map` 12, `Writer` 7, `Rcl.Timer` 2, `resume` 2, `TimerEvent` 1.
 Fixed-size objects come from size-class bins (a pop, no malloc) once the loop is warm, which is why
 248 objects cost 41 mallocs. #69 moves work from `Bytes` (malloc) to `cons` (binned): more objects,
@@ -155,10 +165,12 @@ Each removes allocations that every suspending loop pays, whatever its node code
 
 The keepalive `em_after` that `park_on` registers looks redundant for an Events timer, whose
 `em_on_readable` also keeps the event loop alive, and dropping it would save one malloc per tick.
-It is not redundant: when the signal relay thread claims the task for shutdown at the moment the
-timerfd fires, `timer_ready_cb` loses the race and returns without registering anything, and until
-the relay thread's completion arrives nothing is registered, which the runtime treats as a stalled
-run. Free lists in the runtime (proposal 1) remove that malloc without the race.
+Dropping it alone is wrong: when the signal relay thread claims the task for shutdown at the moment
+the timerfd fires, `timer_ready_cb` loses the CAS and returns without registering anything, and
+until the relay thread's completion arrives nothing keeps the launch alive (rcl_shim.h, Keepalive).
+Registering the keepalive only in that losing branch would close the window. That edits the wake
+protocol, which several open branches touch, for one malloc that free lists in the runtime
+(proposal 1) also remove, so it is left as an option rather than done here.
 
 ## Threads, priority and CPU affinity
 
@@ -233,8 +245,13 @@ What the numbers say:
   through a futex or condition variable. Those timeouts get the thread's timer slack, 50 µs by
   default for SCHED_OTHER threads. The second table checks this: setting the slack to 1 ns
   (`tools/rt/timerslack.so`) moves `cpp`'s median from 139 to 89 µs and leaves `events` where it
-  was. `ws` adds about 150 µs on top of that: its wait thread wakes, then wakes the runtime thread
-  through the event loop's pipe, so every tick pays two thread wake-ups instead of one.
+  was. `ws` is 149 µs behind `events`. If slack accounts for about 50 µs of that, as it does for
+  `cpp`, the rest (about 100 µs) fits a second thread wake-up per tick: the wait thread wakes, then
+  wakes the runtime thread through the event loop's pipe. Inferred; `ws` was not run with Slack.
+- **`cppev` is not like for like.** rclcpp's EventsExecutor calls the timer (and so takes
+  `actual_call_time`) on its timer manager thread before handing the event to the executor thread,
+  as far as we recall rclcpp's source (not checked here). Its wake column then stops before a thread
+  hop that the others include; its response column (publish returned) is the comparable one.
 - **Tails.** At p99 and p99.9 the variants overlap within their ranges (about 220 to 630 µs), except
   that `ws` is the highest. The tail is not set by rclemel's code: rclcpp's is the same size.
 - **Allocation.** #69 removes 26 mallocs per period from `events`, on the order of a microsecond of work
@@ -245,7 +262,8 @@ What the numbers say:
 Policies, measured in a second session: 3 runs of each, rotated, load average 0.2 to 1.4 (quieter
 than the table above, so compare only within this table). As root on the running process:
 `Fifo` is `chrt -f -p 50` and `taskset -p -c 4` on the runtime thread only; `FifoAll` is
-`chrt -a -f -p 50` on every thread; `Slack` is the timer slack set to 1 ns for every thread.
+`chrt -a -f -p 50` on every thread. `Slack` is not a policy change from outside: the program is
+started with `tools/rt/timerslack.so` preloaded, which sets the timer slack to 1 ns for its threads.
 
 | Variant | wake p50 | wake p99 | wake p99.9 | wake max |
 |---|---|---|---|---|
