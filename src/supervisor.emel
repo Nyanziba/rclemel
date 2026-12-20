@@ -219,7 +219,7 @@ fn dispatch(log_dir: String, name: String, event: Event) {
         }
         _ -> ()
       }
-      List.each(List.append(actions, more), |a| act(log_dir, next, a))
+      List.each(List.filter(List.append(actions, more), |a| a != Spawn), |a| act(log_dir, next, a))
     }
     None -> ()
   }
@@ -228,7 +228,7 @@ fn dispatch(log_dir: String, name: String, event: Event) {
 fn act(log_dir: String, proc: Model.Proc, action: Model.Action) {
   os <- Processes
   action match {
-    Spawn -> () # carried out by dispatch before the write
+    Spawn -> () # dispatch carries it out before the write and filters it out
     Signal(pid:, signal:) -> os.signal(pid, signal)
     Report(record:, failure:) -> report(log_dir, proc, record, failure)
   }
