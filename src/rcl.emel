@@ -554,7 +554,7 @@ pub fn every(timer: use Tick, f: fn(TimerEvent) -> ()) {
   }
 }
 
-## Runs `f` on each QoS event until shutdown, or until the watcher or its entity closes.
+## Runs `f` on each QoS event until shutdown.
 pub fn each_event[S](watch: use Watch[S], f: fn(S) -> ()) {
   loop next() {
     go_on = {

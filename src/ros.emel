@@ -254,7 +254,8 @@ pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback {
 #
 # Each calls `f` in a task of its own until `cancel`, `close` or shutdown. The reader-side ones watch
 # the topic's reader (opened on first use, as for `latest`), the writer-side ones its writer (as for
-# `publish`). One callback per topic and kind: a second is an RclError.
+# `publish`). One callback per topic and kind: a second is an RclError. Only `latest` and
+# `last_received` drain that reader, so on a KeepAll + Reliable topic it can fill.
 
 ## Each deadline (`topic.qos.deadline`) that passes with no message, from the first message on.
 pub fn on_deadline_missed[M: Message](topic: Topic[M], f: fn(DeadlineMissed) -> ()) -> Callback fails Shutdown | RclError {
