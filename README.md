@@ -92,6 +92,13 @@ in `~/.emela/bin/emela`.
 target/emela/native/main driven turtle    # the turtle again, driven from C
 ```
 
+## colcon
+
+rclemel is an ament package. `colcon build` installs the Pome to `share/rclemel/emela/` and
+registers it as the `emela_packages` resource. A ROS package written in Emela uses
+`<build_type>emela</build_type>` with [colcon-emela](colcon-emela/README.md), which generates the
+message Pomes it depends on, builds it against rcl, and installs it for `ros2 run`.
+
 ## Checks
 
 - `./verify.sh` runs `emela check`, the tests on the js and native targets, the native build, gcc
@@ -100,6 +107,9 @@ target/emela/native/main driven turtle    # the turtle again, driven from C
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
+  It also refuses the on-new-data setters, so Events falls back to the wait thread.
+- `./leaks.sh` checks for leaks over open/close cycles and at shutdown: `EMELA_LEAK_CHECK` and
+  memory growth, plus LeakSanitizer with `A=` (an ASan build).
 - `./lifecycle_smoke.sh` checks lifecycle nodes with `ros2 lifecycle`, and compares the state
   machine with rcl_lifecycle's through rclpy (`ROS_DOMAIN_ID=76`).
 - `./driven_smoke.sh` checks C-driven mode: the driver's structure, its command line, echo against
