@@ -46,7 +46,7 @@ fn main() {
       Some("turtle_ros") -> TurtleRos.main()
       Some("layered") -> (args.get(1), args.get(2)) match {
         (Some(path), Some(node)) -> Layered.main(path, node)
-        _ -> console.print_error_line("usage: main layered <config.json> listener|ticker|echo")
+        _ -> console.print_error_line("usage: main layered <config.json> listener|ticker|fusion|echo")
       }
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()

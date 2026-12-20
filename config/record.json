@@ -1,0 +1,6 @@
+{
+  "executor": "events",
+  "layers": [
+    {"record": {"path": "run.rec"}}
+  ]
+}

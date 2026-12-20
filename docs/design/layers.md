@@ -2,15 +2,15 @@
 
 Issue #22 asks whether the way a program runs (its executor, and layers such as record, faults and
 timing) can change through configuration alone, with no change to node code. `Rcl.Layers`
-(`src/rcl/layers.emel`) is the mechanism. It ships one layer, `trace`. The record and replay (#23),
-fault (#24) and timing (#33) layers come later, each as one more case.
+(`src/rcl/layers.emel`) is the mechanism. It has the `trace`, `record` and `replay` layers
+(`record-replay.md`). The fault (#24) and timing (#33) layers come later, each as one more case.
 
 ## Shape
 
 ```text
 Config(base: Base, layers: List[Layer])        parsed from JSON before anything opens
   Base   = Real(executor: Executor) | Simulated
-  Layer  = Trace(tag:)                          closed enum, one case per layer
+  Layer  = Trace(tag:) | Record(path:) | Replay(path:)   closed enum, one case per layer
 
 run(config, body)
   Real(executor:) -> with Rcl(executor:) { stack(layers, body) }
@@ -19,6 +19,8 @@ run(config, body)
 stack(layers, body)                             recursion over the list, first = outermost
   []                -> body()
   [Trace(tag:), ..] -> with Tracer(tag:) { stack(rest, body) }
+  [Record(path:), ..] -> Record.recording(path, || stack(rest, body))
+  [Replay(path:), ..] -> Record.replaying(path, || stack(rest, body))
 ```
 
 A layer is a handler of `Port`. Each operation asks for `Port` again (`outer <- Port`), which
@@ -46,8 +48,9 @@ also sees CDR bytes, which a recorder can write as they are.
 - Node code is typed against `Port`, `Wait` and the entity effects only. The `uses` of `run` is the
   union of every layer's requirements, whether or not the config uses that layer.
 - The config cannot express a wrong order, but it can express a surprising one. The next section
-  shows how order changes meaning. No type rules out a combination yet. When one is needed (for
-  example, replay below faults), `parse` is where it fails, with its own typed error.
+  shows how order changes meaning. No type rules out a combination. `parse` rejects the one that
+  is wrong for sure: a `replay` that is not the last layer or not on the `test` executor fails with
+  `MisplacedReplay`.
 
 ## Order
 

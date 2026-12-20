@@ -1,0 +1,320 @@
+# Rcl.Record on TestRos: a run recorded through the record layer replays on its own, with the same
+# outputs, and a node that behaves differently is stopped at the line where it parts from the record.
+
+import Examples.AddTwoInts
+import Examples.Fusion
+import Examples.Fusion.{Latest}
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{Client, Node, RclError, Shutdown, Publish, Publisher, Ros, Service, Subscribe, Subscription, Tick, Timer}
+import Rcl.Layers
+import Rcl.Layers.{MisplacedReplay, Record, Replay, UnknownExecutor, UnknownField, UnknownLayer}
+import Rcl.Qos
+import Rcl.Record
+import Rcl.Interface.{CdrError, Message}
+import Rcl.Record.{Delivered, Line, Matched, Opened, Published, RecordFileError, ReplayDiverged, Sent}
+import StdMsgs.{Int32}
+import Std.Bytes
+import Std.Bytes.{Bytes}
+import Std.Clock.{Clock}
+import Std.Duration
+import Std.Json
+import Std.Json.{SyntaxError}
+import Std.Dynamic.{DecodeError}
+import Std.FileSystem.{FileSystem, TestFileSystem, TestFiles}
+import Std.Process.{Stderr, StderrText, TestStderr}
+import Std.State.{State}
+import Std.Task.{Task}
+
+const PATH: String = "fusion.rec"
+
+@test
+fn a_line_survives_its_json() {
+  lines = [
+    Line(n: 0, t_ms: 0, entry: Opened(entity: 0, id: Record.Identity(node: "n", kind: "subscription", name: "/a", type_name: "std_msgs/msg/Int32", ordinal: 0))),
+    Line(n: 1, t_ms: 12, entry: Delivered(entity: 0, delivery: Record.Message(cdr: Int32(data: 7).encode(), at_ms: Some(11)))),
+    Line(n: 2, t_ms: 12, entry: Delivered(entity: 0, delivery: Record.Message(cdr: Bytes.empty(), at_ms: None))),
+    Line(n: 3, t_ms: 13, entry: Delivered(entity: 1, delivery: Record.Request(header: Int32(data: 1).encode(), cdr: Int32(data: 2).encode()))),
+    Line(n: 4, t_ms: 14, entry: Delivered(entity: 2, delivery: Record.Response(seq: 9, cdr: Int32(data: 3).encode()))),
+    Line(n: 5, t_ms: 15, entry: Delivered(entity: 3, delivery: Record.Fired(expected_ns: 1700000000000000000, actual_ns: 1700000000000000001))),
+    Line(n: 6, t_ms: 16, entry: Delivered(entity: 2, delivery: Record.ServerUp)),
+    Line(n: 7, t_ms: 17, entry: Sent(entity: 4, output: Published(cdr: Int32(data: 4).encode()))),
+    Line(n: 8, t_ms: 18, entry: Sent(entity: 1, output: Record.Responded(header: Int32(data: 1).encode(), cdr: Int32(data: 5).encode()))),
+    Line(n: 9, t_ms: 19, entry: Sent(entity: 2, output: Record.Requested(cdr: Int32(data: 6).encode(), seq: 9))),
+    Line(n: 10, t_ms: 20, entry: Record.Answered(entity: 4, answer: Matched(count: 2))),
+    Line(n: 11, t_ms: 21, entry: Record.Answered(entity: 2, answer: Record.ServerReady(ready: True))),
+  ]
+  text = String.concat(List.map(lines, |l| "#{Json.to_string(Record.encode(l))}\n"))
+  assert Record.parse_record("t.rec", "{\"rclemel_record\":1,\"start_ms\":0}\n#{text}") == lines
+}
+
+@test
+fn a_record_of_another_version_is_refused() {
+  outcome = {
+    Record.parse_record("t.rec", "{\"rclemel_record\":2}\n")
+    "parsed"
+  } escape {
+    RecordFileError(message:, ..) -> message
+  }
+  assert outcome == "version 2, expected 1"
+}
+
+@test
+fn replay_needs_the_test_executor_and_the_last_place() {
+  assert misplaced("{\"executor\": \"events\", \"layers\": [{\"replay\": {\"path\": \"a.rec\"}}]}") == "replay needs the test executor"
+  assert misplaced("{\"executor\": \"test\", \"layers\": [{\"replay\": {\"path\": \"a.rec\"}}, {\"trace\": {}}]}") == "replay must be the last layer"
+  assert misplaced("{\"executor\": \"test\", \"layers\": [{\"trace\": {}}, {\"replay\": {\"path\": \"a.rec\"}}]}") == "parsed"
+}
+
+@test
+fn the_record_holds_the_deliveries_and_outputs_of_the_node_only() {
+  lines = Record.parse_record(PATH, file(record_fusion()))
+  assert published(lines) == [300, 200, 100]
+  assert List.length(List.filter(lines, is_take)) == 4
+  assert List.length(List.filter(lines, |l| String.contains(Json.to_string(Record.encode(l)), "\"fire\""))) == 3
+}
+
+@test
+fn a_recorded_fusion_replays_without_its_sensors() {
+  files = record_fusion()
+  ((_, err), _) = State.run(files, || with TestFileSystem {
+    State.run(StderrText(text: ""), || with TestStderr { Layers.simulate([Replay(path: PATH)], || fusion_node(Fusion.nearest)) })
+  })
+  assert String.contains(err.text, "[replay] 10 events matched fusion.rec")
+}
+
+@test
+fn a_changed_node_stops_at_its_first_different_output() {
+  files = record_fusion()
+  lines = Record.parse_record(PATH, file(files))
+  first_publish = List.find(lines, is_publish) |> Option.map(|l| l.n) |> Option.or(-1)
+  (outcome, _) = State.run(files, || with TestFileSystem {
+    quiet(|| {
+      {
+        Layers.simulate([Replay(path: PATH)], || fusion_node(farthest))
+        "matched"
+      } escape {
+        ReplayDiverged(n:, expected:, actual:) -> "#{n}|#{expected}|#{actual}"
+      }
+    })
+  })
+  parts = String.split(outcome, "|")
+  assert List.get(parts, 0) == Some("#{first_publish}")
+  assert Option.map(List.get(parts, 1), |s| String.contains(s, "publish on publisher range/nearest of fusion")) == Some(True)
+}
+
+@test
+fn a_node_that_stops_publishing_is_reported_at_the_missing_output() {
+  files = record_fusion()
+  lines = Record.parse_record(PATH, file(files))
+  first_publish = List.find(lines, is_publish) |> Option.map(|l| l.n) |> Option.or(-1)
+  (outcome, _) = State.run(files, || with TestFileSystem {
+    quiet(|| {
+      {
+        Layers.simulate([Replay(path: PATH)], || fusion_node(|_| None))
+        "matched"
+      } escape {
+        ReplayDiverged(n:, ..) -> "#{n}"
+      }
+    })
+  })
+  assert outcome == "#{first_publish}"
+}
+
+@test
+fn a_recorded_server_replays_its_requests_and_checks_its_responses() {
+  (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
+    quiet(|| {
+      Rcl.simulate(|| {
+        with tasks = Task.Group {
+          tasks.start(|| Layers.stack([Record(path: "add.rec")], add_server))
+          with Node(name: "client") {
+            with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+              assert AddTwoInts.ask(client, 2, 3) == Some(5)
+              assert AddTwoInts.ask(client, 40, 2) == Some(42)
+            }
+          }
+          ros <- Ros
+          ros.shutdown()
+        }
+      })
+    })
+  })
+  ((_, err), _) = State.run(files, || with TestFileSystem {
+    State.run(StderrText(text: ""), || with TestStderr { Layers.simulate([Replay(path: "add.rec")], add_server) })
+  })
+  assert String.contains(err.text, "[replay] 4 events matched add.rec")
+}
+
+@test
+fn a_recorded_client_gets_its_responses_back_by_sequence_number() {
+  ((sums, _), files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
+    quiet(|| {
+      Rcl.simulate(|| {
+        with tasks = Task.Group {
+          tasks.start(add_server)
+          sums = Layers.stack([Record(path: "ask.rec")], ask_twice)
+          ros <- Ros
+          ros.shutdown()
+          sums
+        }
+      })
+    })
+  })
+  assert sums == [Some(5), Some(42)]
+  (((replayed, _), err), _) = State.run(files, || with TestFileSystem {
+    State.run(StderrText(text: ""), || with TestStderr { Layers.simulate([Replay(path: "ask.rec")], ask_twice) })
+  })
+  assert replayed == [Some(5), Some(42)]
+  assert String.contains(err.text, "events matched ask.rec")
+}
+
+# ---- the recorded run ----
+
+fn record_fusion() -> TestFiles fails Shutdown | RclError | CdrError | RecordFileError | ReplayDiverged {
+  (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
+    quiet(|| {
+      Rcl.simulate(|| {
+        with tasks = Task.Group {
+          tasks.start(drive_sensors)
+          Layers.stack([Record(path: PATH)], || fusion_node(Fusion.nearest))
+        }
+      })
+    })
+  })
+  files
+}
+
+## Left 500 at 30 ms, right 300 at 80, left 200 at 150, right 100 at 250, then shutdown at 370: the
+## 100 ms timer of fusion publishes 300, 200 and 100.
+fn drive_sensors() {
+  clock <- Clock
+  ros <- Ros
+  with Node(name: "sensors") {
+    sensors = Qos.sensor_data()
+    with left = Publisher[Int32](topic: "range/left", qos: sensors), right = Publisher[Int32](topic: "range/right", qos: sensors) {
+      clock.sleep(30)
+      left.publish(Int32(data: 500))
+      clock.sleep(50)
+      right.publish(Int32(data: 300))
+      clock.sleep(70)
+      left.publish(Int32(data: 200))
+      clock.sleep(100)
+      right.publish(Int32(data: 100))
+      clock.sleep(120)
+    }
+  }
+  ros.shutdown()
+}
+
+fn fusion_node(pick: fn(Latest) -> Option[Int]) {
+  with Node(name: "fusion") {
+    sensors = Qos.sensor_data()
+    with left = Subscription[Int32](topic: "range/left", qos: sensors), right = Subscription[Int32](topic: "range/right", qos: sensors) {
+      with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)) {
+        fuse_with(pick, left, right, tick, out)
+      }
+    }
+  }
+}
+
+## Fusion.fuse with the choice of reading as a parameter, so a test can change the node.
+fn fuse_with(
+  pick: fn(Latest) -> Option[Int],
+  left: use Subscribe[Int32],
+  right: use Subscribe[Int32],
+  tick: use Tick,
+  out: use Publish[Int32],
+) {
+  State.run(Latest(left: None, right: None), || {
+    Task.all([
+      || Rcl.each(left, |m| {
+        st <- State[Latest]
+        st.update(|l| Latest(left: Some(m.data), ..l))
+      }),
+      || Rcl.each(right, |m| {
+        st <- State[Latest]
+        st.update(|l| Latest(right: Some(m.data), ..l))
+      }),
+      || Rcl.every(tick, |_| {
+        st <- State[Latest]
+        pick(st.get()) match {
+          Some(d) -> out.publish(Int32(data: d))
+          None -> ()
+        }
+      }),
+    ])
+  })
+  ()
+}
+
+fn farthest(l: Latest) -> Option[Int] {
+  (l.left, l.right) match {
+    (Some(a), Some(b)) -> Some(Int.max(a, b))
+    _ -> None
+  }
+}
+
+fn add_server() {
+  with Node(name: "server") {
+    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+      AddTwoInts.serve_adds(add)
+    }
+  }
+}
+
+fn ask_twice() -> List[Option[Int64]] fails Shutdown | CdrError | RclError {
+  with Node(name: "asker") {
+    with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+      [AddTwoInts.ask(client, 2, 3), AddTwoInts.ask(client, 40, 2)]
+    }
+  }
+}
+
+fn quiet[A, E, R](body: fn() -> A fails E uses { Stderr, R }) -> A fails E uses { R } {
+  (value, _) = State.run(StderrText(text: ""), || with TestStderr { body() })
+  value
+}
+
+# ---- reading the record ----
+
+fn file(files: TestFiles) -> String {
+  List.find(files.files, |(p, _)| p == PATH) |> Option.map(|(_, text)| text) |> Option.or("")
+}
+
+fn is_publish(l: Line) -> Bool {
+  l.entry match {
+    Sent(output: Published(..), ..) -> True
+    _ -> False
+  }
+}
+
+fn is_take(l: Line) -> Bool {
+  l.entry match {
+    Delivered(delivery: Record.Message(..), ..) -> True
+    _ -> False
+  }
+}
+
+fn published(lines: List[Line]) -> List[Int] fails CdrError {
+  cdrs = List.filter_map(lines, |l| {
+    l.entry match {
+      Sent(output: Published(cdr:), ..) -> Some(cdr)
+      _ -> None
+    }
+  })
+  List.map(cdrs, data_of)
+}
+
+fn data_of(cdr: Bytes) -> Int fails CdrError {
+  m: Int32 = Message.decode(cdr)
+  m.data
+}
+
+fn misplaced(text: String) -> String fails SyntaxError | DecodeError | UnknownExecutor | UnknownLayer | UnknownField {
+  {
+    Layers.parse(text)
+    "parsed"
+  } escape {
+    MisplacedReplay(reason:) -> reason
+  }
+}
