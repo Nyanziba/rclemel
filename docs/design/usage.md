@@ -12,6 +12,7 @@ rclemela/
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
   src/rcl/sim.emel         Rcl.Sim: the in-memory graph behind TestRos, as pure functions
   src/rcl/layers.emel      Rcl.Layers: the executor and Port layers, chosen from a config file
+  src/rcl/timing.emel      Rcl.Timing: the timing layer and `with Timing("name")` spans
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
   src/std_msgs.emel, src/example_interfaces.emel   hand-written messages in the generated shape
   src/examples/*.emel      the programs below
@@ -299,8 +300,9 @@ to the `Port` outside it, so it sees every publish, take, request and timer of e
 - `executor` is `events`, `waitset` (`Rcl(executor:)`) or `test` (TestRos on virtual time).
 - `layers` lists the layers from the outside in. The node's operations reach the last one first.
   It defaults to none, which is the production setting.
-- The one layer so far is `trace`. It forwards each operation, then writes it to stderr as
-  `[tag] ...`. The tag defaults to `trace`.
+- `trace` forwards each operation, then writes it to stderr as `[tag] ...`. The tag defaults to
+  `trace`.
+- `timing` measures handler runs and spans, and publishes the stats (next section).
 - An unknown executor, layer or key fails with `UnknownExecutor(name:)`, `UnknownLayer(name:)` or
   `UnknownField(name:, of:)` before the context opens. A layer that is not an object with one key
   fails with `DecodeError`.
@@ -336,6 +338,40 @@ Rcl.simulate(|| with DropEverySecond { Layers.stack([Trace(tag: "intent")], send
 A program that calls `Layers.run` links rcl even when its config says `test`, because the `events`
 and `waitset` arms open `Rcl`. Under `emela test` (js, or native without ROS), call
 `Layers.simulate(layers, body)` instead. It is the `test` arm of `run` and also returns the world.
+
+### Measuring handler runs
+
+The `timing` layer (`Rcl.Timing`, `src/rcl/timing.emel`) measures how long each handler run takes,
+with no change to node code:
+
+```json
+{"executor": "events", "layers": [{"timing": {"topic": "/rclemel/timing", "period_ms": 1000}}]}
+```
+
+- A run starts when a take or a timer call returns something and ends at the next take or call on
+  the same entity. So `each`, `every` and `serve` are measured one run at a time, also in a burst.
+  A run includes the decode and any wait inside the handler.
+- A run is named `node/topic`, `node/service` or `node/timer_<ms>ms`.
+- Code names finer spans with `with Timing("name") { ... }`. Nested spans give `parse/fit`. Under a
+  config with no timing layer, a span measures nothing.
+- Every `period_ms` (default 1000) the layer publishes what it measured since the last publish on
+  `topic` (default `/rclemel/timing`) as a `diagnostic_msgs/msg/DiagnosticArray`: one status per
+  path, sorted, with `count`, `mean_ns`, `max_ns` and `last_ns`. ROS messages cannot nest, so the
+  tree is in the `/` of the names. rqt_robot_monitor shows that as a tree, and Foxglove's Raw
+  Messages panel shows each status with its values.
+
+```emela
+Rcl.each(chatter, |msg| {
+  with Timing("parse") {
+    ...
+    with Timing("fit") { ... }
+  }
+})
+```
+
+```bash
+ros2 topic echo /rclemel/timing diagnostic_msgs/msg/DiagnosticArray
+```
 
 ## Testing node logic without ROS
 
