@@ -24,7 +24,7 @@ its own replay rule.
 | Class | Operations | Recorded | On replay |
 | --- | --- | --- | --- |
 | Delivery | a take that returned data, `take_request`, `take_response`, `fire` that fired, `wait_server` returning | the CDR, request header, sequence number or timer times, and the receive time (`taken_at`) | fed to the node in recorded order |
-| Output | `publish`, `send_response`, `send_request` | the CDR (and header, and the sequence number the request got), and whether the send failed | compared with the record, per entity, in order; a recorded failure fails again with `Shutdown` |
+| Output | `publish`, `send_response`, `send_request` | the CDR (and header, and the sequence number the request got), and whether the send failed | compared with the record, per entity, in order; a recorded failure fails again, with `Shutdown` or with `RclError` and its message |
 | Answer | `matched`, `server_ready` | the value | the latest recorded value before the replay position |
 | Lifecycle | `open`, `close`, nodes, `cancel_timer`, `reset_timer` | one `open` line per entity, which names it | forwarded to TestRos |
 
@@ -49,20 +49,26 @@ is the replay position.
   one gate reproduces the wake order of the tasks. `try_take` skips the time check, so a poll a few
   milliseconds early on virtual time still gets its message.
 - An output must equal the next recorded output of its entity, and no recorded delivery before it
-  may still be waiting. A different output, or one sent too early, is a divergence at once. A
+  whose time has come may still be waiting. A delivery whose recorded time is still ahead does not
+  count: one task may take its next message a few milliseconds after another task, woken by a
+  channel, publishes. A different output, or one sent too early, is a divergence at once. A
   missing one holds the position, so the deliveries after it never come. After `STUCK_MS` (1000)
   virtual milliseconds past the recorded time of the position, replay reports a divergence at the
   missing output.
 - Deliveries come at their recorded time, relative to the start of the record, so `Clock.now()` in
   the node reads the recorded time when a message arrives (`test/record_test.emel` checks this).
 - Past the end of the record, a take returns nothing and a `wait` fails with `Shutdown`, as when the
-  recorded run was stopped. `each`, `every` and `serve` end normally on it. An output past the end
-  is a divergence: a send that failed at the end of the recorded run is in the record as a failure.
+  recorded run was stopped. `each`, `every` and `serve` end normally on it. A send that failed with
+  `Shutdown` in the recorded run marks where the run was shutting down, so a `wait` fails with
+  `Shutdown` once it is the earliest event left. An output past the end is a divergence.
 - At a divergence, replay writes the line to stderr, and every later data operation fails with
   `Shutdown`, so the node ends. The layer then fails with `ReplayDiverged`, also when the
-  `Shutdown` leaves the node's code. When the node ends with recorded events left, that is a
-  divergence at the first one left.
-- A `wait` on an entity the node has closed fails with `Shutdown`, as in `Rcl` and TestRos.
+  `Shutdown` leaves the node's code. A node that turns that `Shutdown` into an error of its own
+  hides the typed `ReplayDiverged`, and only the stderr line shows the divergence (the same Emela
+  limit as below). When the node ends with recorded events left, that is a divergence at the first
+  one left.
+- A `wait` on an entity the node has closed, or whose node it has closed, fails with `Shutdown`, also
+  when the close comes during the wait, as in `Rcl` and TestRos.
 
 Outputs are matched per entity, not in one global order. Two tasks that publish on different
 topics between two deliveries may do so in either order, and that is not a difference a user of
@@ -117,7 +123,7 @@ constructor or `_`, and `_` takes no guard), so the layer can only catch `Shutdo
 | `TimerEvent` times | As recorded | They are replayed as rcl gave them, not shifted to virtual time. |
 | Randomness | No | A random generator outside `Port` is not recorded. Seed it from the config or pass it as an effect to make it replayable. |
 | `Ros.is_shutdown()`, `Ros.shutdown()`, `wait_for_shutdown` | No | `Ros` is not a `Port` operation, so these go to TestRos. |
-| Errors from rcl (`RclError`) in the middle of a run | No | Only successful deliveries are recorded. The end of the record replays as `Shutdown`. |
+| Errors from rcl (`RclError`) in the middle of a run | For sends only | A send that failed is recorded with its error and fails the same way on replay. A take or a wait that failed is not recorded. |
 | `cancel_timer`, `reset_timer` | Not compared | Timer calls come from the record, so these have no effect on replay. |
 
 ## Limits

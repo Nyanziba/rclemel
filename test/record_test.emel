@@ -42,6 +42,8 @@ fn a_line_survives_its_json() {
     Line(n: 9, t_ms: 19, entry: Sent(entity: 2, output: Record.Requested(cdr: Int32(data: 6).encode(), seq: 9))),
     Line(n: 10, t_ms: 20, entry: Record.Answered(entity: 4, answer: Matched(count: 2))),
     Line(n: 11, t_ms: 21, entry: Record.Answered(entity: 2, answer: Record.ServerReady(ready: True))),
+    Line(n: 12, t_ms: 22, entry: Record.Refused(entity: 4, output: Published(cdr: Int32(data: 8).encode()), reason: None)),
+    Line(n: 13, t_ms: 23, entry: Record.Refused(entity: 1, output: Record.Requested(cdr: Int32(data: 9).encode(), seq: 0), reason: Some("rcl said no"))),
   ]
   text = String.concat(List.map(lines, |l| "#{Json.to_string(Record.encode(l))}\n"))
   assert Record.parse_record("t.rec", "{\"rclemel_record\":1,\"start_ms\":0}\n#{text}") == lines
@@ -247,6 +249,36 @@ fn a_client_that_asks_something_else_fails_with_the_divergence() {
   assert String.contains(outcome, "request on client add_two_ints of asker")
 }
 
+@test
+fn a_send_that_failed_at_shutdown_replays_as_the_shutdown() {
+  (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
+    quiet(|| {
+      Rcl.simulate(|| {
+        with tasks = Task.Group {
+          tasks.start(drive_stamps)
+          { Layers.stack([Record(path: "stop.rec")], stopper) } escape {
+            Shutdown -> ()
+          }
+        }
+      })
+    })
+  })
+  assert String.contains(file_at(files, "stop.rec"), "\"refused\"")
+  ((outcome, err), _) = State.run(files, || with TestFileSystem {
+    State.run(StderrText(text: ""), || with TestStderr {
+      {
+        Layers.simulate([Replay(path: "stop.rec")], stopper)
+        "returned"
+      } escape {
+        Shutdown -> "shutdown"
+        ReplayDiverged(expected:, ..) -> expected
+      }
+    })
+  })
+  assert outcome == "shutdown"
+  assert String.contains(err.text, "[replay] 7 events matched stop.rec")
+}
+
 # ---- the recorded run ----
 
 fn record_fusion() -> TestFiles fails Shutdown | RclError | CdrError | RecordFileError | ReplayDiverged {
@@ -374,6 +406,17 @@ fn stamper(times: Int) {
         now = Int64.to_int(clock.now().to_unix_milliseconds())
         List.each(List.range(0, times), |_| out.publish(Int32(data: now)))
       })
+    }
+  }
+}
+
+## Relays each message, then publishes -1 when the input ends, which fails once the context is shut
+## down.
+fn stopper() -> () fails Shutdown | RclError | CdrError {
+  with Node(name: "stopper") {
+    with input = Subscription[Int32](topic: "stamps/in", qos: Qos.keep_last(10)), out = Publisher[Int32](topic: "stamps/out", qos: Qos.keep_last(10)) {
+      Rcl.each(input, |m| out.publish(m))
+      out.publish(Int32(data: -1))
     }
   }
 }
