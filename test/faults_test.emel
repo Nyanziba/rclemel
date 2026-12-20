@@ -130,7 +130,7 @@ fn a_lost_response_never_arrives() {
 }
 
 @test
-fn held_messages_keep_only_the_depth_of_the_subscription() {
+fn a_reader_that_keeps_up_gets_every_delayed_message_whatever_its_depth() {
   heard = simulated([delays(3, 1000, 1000)], || {
     clock <- Clock
     with Node(name: "seq") {
@@ -147,7 +147,43 @@ fn held_messages_keep_only_the_depth_of_the_subscription() {
       }
     }
   })
+  assert numbers(heard) == List.range(1, 11)
+}
+
+@test
+fn released_messages_not_taken_keep_only_the_depth_of_the_subscription() {
+  heard = simulated([delays(3, 100, 100)], || {
+    clock <- Clock
+    with Node(name: "seq") {
+      with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(2)) {
+        with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(2)) {
+          List.each(List.range(1, 11), |k| {
+            out.publish(StringMsg(data: Int.to_string(k)))
+            assert sub.try_take() == None
+          })
+        }
+        clock.sleep(500)
+        loop next(got: []) {
+          sub.try_take() match {
+            Some(msg) -> next(List.append(got, [(msg.data, 0)]))
+            None -> got
+          }
+        }
+      }
+    }
+  })
   assert numbers(heard) == [9, 10]
+}
+
+@test
+fn rules_whose_names_differ_only_by_a_slash_are_rejected() {
+  outcome = {
+    Layers.parse("{\"executor\": \"test\", \"layers\": [{\"faults\": {\"topics\": {\"seq\": {}, \"/seq\": {}}}}]}")
+    "parsed"
+  } escape {
+    DecodeError(..) -> "rejected"
+  }
+  assert outcome == "rejected"
 }
 
 @test

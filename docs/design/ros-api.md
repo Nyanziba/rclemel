@@ -208,7 +208,7 @@ the shim's rule of one waiting task per entity.
 The arrival time is the middleware's, not the time of the drain: a new port operation,
 `taken_at(slot)`, returns rmw's `received_timestamp` of the last message taken (`rclem_slot_taken_at`
 in C; TestRos returns the virtual time of the publication). So `last_received` stays exact however
-rarely someone asks.
+rarely someone asks. Under the faults layer it returns the release time instead (layers.md).
 
 A first version drained the reader from a task of its own (a pump). It did not type-check once
 `latest` was called from inside a callback: a task that starts a task of the same group through a

@@ -100,7 +100,7 @@ effects as a type parameter (E4009). So every layer forwards each `Port` operati
 | Operation | What the layer does on a watched entity |
 | --- | --- |
 | `open` | A subscription or client whose name has a rule gets a line: its rule, its generator, the last release time and the held messages. |
-| `take`, `take_response` | Drains the outer `Port`, gives each arrival its fate, then returns the first held message whose release time has come. A subscription holds at most its QoS depth, dropping the oldest, as its history would. After 32 messages in a row a capped take returns None once, as the shim does, so the task yields. |
+| `take`, `take_response` | Drains the outer `Port`, gives each arrival its fate, then returns the first held message whose release time has come. Of the released messages not yet taken, a subscription keeps at most its QoS depth, dropping the oldest, as its history would. After 32 messages in a row a capped take returns None once, as the shim does, so the task yields. |
 | `wait` | While a message is held, sleeps toward its release, at most 50 ms at a time, instead of waiting outside. It fails with `Shutdown` once the entity is closed. |
 | `taken_at` | Returns when the layer released the message the last take returned. |
 | `close` | Drops the line. |

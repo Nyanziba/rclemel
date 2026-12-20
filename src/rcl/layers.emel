@@ -411,7 +411,7 @@ enum Rule {
   OnService(fault: ServiceFault)
 }
 
-## `depth` bounds `held` as the entity's history does (0: no bound). `taken` is the release time of
+## `depth` bounds the released messages in `held` as the entity's history does (0: no bound). `taken` is the release time of
 ## the message the last take returned. `burst` counts the takes in a row that returned a message.
 type Line(rule: Rule, depth: Int, rng: Int64, last: Int64, held: List[Held], taken: Option[Int64], burst: Int)
 
@@ -490,7 +490,7 @@ handler FaultInjector(seed: Int, topics: List[(String, TopicFault)], services: L
         update_line(slot, |l| Line(burst: 0, ..l))
         None
       } else {
-        take_due(slot, NO_KEY, now)
+        take_due(slot, NO_KEY, now, capped)
       }
     }
   }
@@ -521,7 +521,7 @@ handler FaultInjector(seed: Int, topics: List[(String, TopicFault)], services: L
         Some(cdr) -> arrive(slot, seq, cdr, now)
         None -> ()
       }
-      take_due(slot, seq, now)
+      take_due(slot, seq, now, False)
     }
   }
 
@@ -620,16 +620,16 @@ fn arrive(slot: Slot, key: Int64, cdr: Bytes, now: Int64) -> () uses { State[Boo
       Line(rng:, ..line)
     } else {
       at = Int64.max(line.last, now + Int64.from_int(delay_ms))
-      held = List.append(line.held, List.map(List.range(0, copies), |_| Held(key:, release: at, cdr:)))
-      over = List.length(held) - line.depth
-      Line(rng:, last: at, held: if line.depth > 0 && over > 0 { List.drop(held, over) } else { held }, ..line)
+      held = List.map(List.range(0, copies), |_| Held(key:, release: at, cdr:))
+      Line(rng:, last: at, held: List.append(line.held, held), ..line)
     }
   })
 }
 
 ## The first message held under `key`, if its release time has come. Release times never decrease
 ## along `held`, so the first one due is the first one under `key` or none is.
-fn take_due(slot: Slot, key: Int64, now: Int64) -> Option[Bytes] uses { State[Book] } {
+fn take_due(slot: Slot, key: Int64, now: Int64, capped: Bool) -> Option[Bytes] uses { State[Book] } {
+  update_line(slot, |l| Line(held: keep_depth(l, now), ..l))
   held = line_of(slot) |> Option.map(|l| l.held) |> Option.or([])
   List.find_index(held, |h| h.key == key && h.release <= now) match {
     None -> {
@@ -642,13 +642,20 @@ fn take_due(slot: Slot, key: Int64, now: Int64) -> Option[Bytes] uses { State[Bo
         Line(
           held: List.append(List.take(l.held, i), List.drop(l.held, i + 1)),
           taken: Option.map(h, |x| x.release),
-          burst: l.burst + 1,
+          burst: if capped { l.burst + 1 } else { 0 },
           ..l,
         )
       })
       Option.map(h, |x| x.cdr)
     }
   }
+}
+
+## Of the messages whose release time has come, at most `depth` (0: all), dropping the oldest, as
+## a history keeps the messages delivered and not yet taken. They are the front of `held`.
+fn keep_depth(line: Line, now: Int64) -> List[Held] {
+  due = List.length(List.filter(line.held, |h| h.release <= now))
+  if line.depth > 0 && due > line.depth { List.drop(line.held, due - line.depth) } else { line.held }
 }
 
 fn next_release(slot: Slot, key: Int64) -> Option[Int64] uses { State[Book] } {
