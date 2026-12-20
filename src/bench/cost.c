@@ -71,7 +71,7 @@ int64_t rclemel_cost_r_open(const uint8_t *data, size_t len) {
   if (len < 8 || data[0] != 0 || data[1] != 1) return (int64_t)(intptr_t)r;
   uint32_t n = (uint32_t)data[4] | (uint32_t)data[5] << 8 | (uint32_t)data[6] << 16 |
                (uint32_t)data[7] << 24;
-  if (n > (len - F64S_HEAD) / 8 || len < F64S_HEAD) return (int64_t)(intptr_t)r;
+  if (len < F64S_HEAD || n > (len - F64S_HEAD) / 8) return (int64_t)(intptr_t)r;
   r->xs = malloc((size_t)n * 8 + 1);
   need(r->xs);
   memcpy(r->xs, data + F64S_HEAD, (size_t)n * 8);
@@ -95,6 +95,7 @@ int32_t rclemel_cost_r_close(int64_t r) {
 static volatile double cost_sink;
 
 int64_t rclemel_cost_floor_f64(int32_t n, int32_t iters) {
+  if (n < 1 || iters < 1) return -1;
   double *xs = malloc((size_t)n * 8 + 1), *back = malloc((size_t)n * 8 + 1);
   need(xs);
   need(back);
@@ -108,7 +109,7 @@ int64_t rclemel_cost_floor_f64(int32_t n, int32_t iters) {
     memcpy(back, ((cost_reader *)(intptr_t)r)->xs, (size_t)n * 8);
     rclemel_cost_r_close(r);
     free(cdr.data);
-    cost_sink += back[n > 0 ? n - 1 : 0];
+    cost_sink += back[n - 1];
   }
   int64_t per = (now_ns() - t0) / (iters > 0 ? iters : 1);
   free(xs);
@@ -118,6 +119,7 @@ int64_t rclemel_cost_floor_f64(int32_t n, int32_t iters) {
 
 /* What rclem_slot_take hands over: a malloc'd buffer the runtime copies and frees. */
 em_bytes rclemel_cost_host_bytes(int32_t n) {
+  if (n < 1) return (em_bytes){NULL, 0};
   uint8_t *p = malloc(n > 0 ? (size_t)n : 1);
   need(p);
   memset(p, 1, (size_t)n);
@@ -125,10 +127,11 @@ em_bytes rclemel_cost_host_bytes(int32_t n) {
 }
 
 int64_t rclemel_cost_floor_take(int32_t n, int32_t iters) {
+  if (n < 1 || iters < 1) return -1;
   int64_t t0 = now_ns();
   for (int32_t k = 0; k < iters; k++) {
     em_bytes b = rclemel_cost_host_bytes(n);
-    cost_sink += b.data[n > 0 ? n - 1 : 0];
+    cost_sink += b.data[n - 1];
     free(b.data);
   }
   return (now_ns() - t0) / (iters > 0 ? iters : 1);

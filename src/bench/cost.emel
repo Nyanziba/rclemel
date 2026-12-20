@@ -12,7 +12,7 @@
 #   f64_floor               encode and decode of a C double[n] in C alone (the floor)
 #   take_copy               an external returning n bytes: the runtime copies them (rclem_slot_take)
 #   take_floor              malloc, fill and free of n bytes in C alone
-#   slice                   Bytes.slice(b, 4, n): what Cdr.reader does to every message
+#   slice                   Bytes.slice(b, 4, n): what the old Cdr.reader did to every message
 #   park_after | park_now   one suspend and wake through the event loop, or completed in place
 #   reply                   Driven.reply of one n-byte message: what a C-driven handler returns
 
@@ -25,7 +25,11 @@ import Rcl.Interface.{CdrError, Message}
 import Std.Bytes.{Bytes}
 
 pub fn run(name: Option[String], n: Int, iters: Int) -> String {
-  with Native { cases(name, n, iters) }
+  if iters < 1 {
+    "{\"error\":\"iters must be at least 1\"}"
+  } else {
+    with Native { cases(name, n, iters) }
+  }
 }
 
 fn cases(name: Option[String], n: Int, iters: Int) -> String {
@@ -140,7 +144,10 @@ pub fn encode_f64s_c(xs: List[Float]) -> Bytes {
 pub fn decode_f64s_c(cdr: Bytes) -> List[Float] fails CdrError {
   r = cr_open(cdr)
   n = cr_len(r)
-  if n < 0 { fail CdrError(reason: "not a float64[] encoding") }
+  if n < 0 {
+    cr_close(r)
+    fail CdrError(reason: "not a float64[] encoding")
+  }
   xs = loop next(i: n - 1, acc: []) {
     if i < 0 { acc } else { next(i: i - 1, acc: [cr_f64(r, i), ..acc]) }
   }

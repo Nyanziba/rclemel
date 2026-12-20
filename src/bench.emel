@@ -61,7 +61,7 @@ pub fn main() {
       (Some("publish_cost"), _) -> publish_cost(int_arg(2), int_arg(3))
       (Some("cost"), _) -> console.print_line(Cost.run(args.get(2), int_arg(3), int_arg(4)))
       _ -> console.print_error_line(
-        "usage: main bench echo|pub|sub events|ws ... | codec <size> <iters> | publish_cost <size> <iters>",
+        "usage: main bench echo|pub|sub events|ws ... | codec <size> <iters> | publish_cost <size> <iters> | cost <case> <n> <iters>",
       )
     }
   }
