@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tomllib
 from pathlib import Path
 
 from colcon_core.environment import create_environment_hooks, create_environment_scripts
@@ -35,8 +36,8 @@ class _EmelaTask(TaskExtensionPoint):
         the environment for emela, or None after logging the error."""
         try:
             env = await self.native_env(task)
-        except pome.PomeError as e:
-            logger.error(str(e))
+        except (pome.PomeError, OSError, KeyError, tomllib.TOMLDecodeError) as e:
+            logger.error(f"{self.context.pkg.name}: {type(e).__name__}: {e}")
             return None
         return None if await self.emela(env, "pome", "install") else env
 
@@ -47,7 +48,7 @@ class _EmelaTask(TaskExtensionPoint):
         deps = {str(d) for category in pkg.dependencies.values() for d in category}
         out = Path(args.build_base) / "interfaces"
         plan = pome.plan(deps, prefixes, out, env)
-        pome.stage(Path(args.path), self.stage_dir(), plan)
+        pome.stage(Path(args.path), self.stage_dir(), plan, fresh_lock=task == "build")
         if plan.rclemel:
             env["EMELA_CC_ARGS"] = pome.cc_args(plan.rclemel, prefixes)
         return env

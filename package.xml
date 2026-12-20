@@ -9,13 +9,13 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
-  <exec_depend>rcl</exec_depend>
-  <exec_depend>rcutils</exec_depend>
-  <exec_depend>rmw</exec_depend>
-  <exec_depend>rmw_implementation</exec_depend>
-  <exec_depend>rosidl_runtime_c</exec_depend>
-  <exec_depend>rosidl_parser</exec_depend>
-  <exec_depend>rosidl_pycommon</exec_depend>
+  <depend>rcl</depend>
+  <depend>rcutils</depend>
+  <depend>rmw</depend>
+  <depend>rmw_implementation</depend>
+  <depend>rosidl_runtime_c</depend>
+  <depend>rosidl_parser</depend>
+  <depend>rosidl_pycommon</depend>
 
   <export>
     <build_type>ament_cmake</build_type>

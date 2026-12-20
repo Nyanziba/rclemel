@@ -63,6 +63,8 @@ def plan(deps: set[str], prefixes: list[Path], out: Path, env: dict[str, str]) -
             emela[name] = PomeRef.read(found[0] / found[1])
     interfaces = sorted(d for d in deps if d not in emela and resource(prefixes, INTERFACES, d))
     rclemel = emela.get(RCLEMEL)
+    if RCLEMEL in deps and rclemel is None:
+        raise PomeError(f"{RCLEMEL} is a dependency but no prefix registers it in {EMELA_PACKAGES}")
     generated = []
     if interfaces:
         if rclemel is None:
@@ -92,9 +94,10 @@ def generate(rclemel: PomeRef, packages: list[str], out: Path, env: dict[str, st
         raise PomeError(f"{' '.join(cmd)} failed:\n{done.stderr}")
 
 
-def stage(source: Path, stage_dir: Path, plan: Plan) -> None:
+def stage(source: Path, stage_dir: Path, plan: Plan, fresh_lock: bool) -> None:
     """Writes `stage_dir`: the merged Pome.toml with absolute paths, the source Pome.lock, and links
-    to src and test."""
+    to src and test. Without a source Pome.lock, `fresh_lock` drops the staged one, so the build
+    resolves again and the tests keep what the build resolved."""
     manifest = tomllib.loads((source / "Pome.toml").read_text())
     for section in ("dependencies", "dev-dependencies", "replace"):
         for entry in manifest.get(section, {}).values():
@@ -116,7 +119,7 @@ def stage(source: Path, stage_dir: Path, plan: Plan) -> None:
     lock = stage_dir / "Pome.lock"
     if (source / "Pome.lock").is_file():
         lock.write_text((source / "Pome.lock").read_text())
-    else:
+    elif fresh_lock:
         lock.unlink(missing_ok=True)
     for name in ("src", "test"):
         link = stage_dir / name
