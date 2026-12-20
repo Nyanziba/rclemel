@@ -108,8 +108,9 @@ pub fn run[E, R](
   }
 }
 
-## Whether the node is active. False during every step, activating and deactivating included (rclcpp
-## turns its publishers on and off inside those steps).
+## Whether the node is active. False during every step, activating and deactivating included, where
+## rclcpp's LifecycleNode turns its publishers on and off inside its own on_activate and
+## on_deactivate.
 pub fn is_active() -> Bool uses { State[Machine] } { current() == ACTIVE }
 
 ## A publisher that sends only while the node is active (`is_active`), and drops what is published

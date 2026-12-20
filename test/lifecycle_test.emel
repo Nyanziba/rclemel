@@ -292,22 +292,31 @@ fn an_error_while_shutting_down_from_active_is_processed_from_active() {
 }
 
 @test
-fn shutdown_interrupts_a_step_that_is_still_running() {
+fn shutdown_ends_the_run_and_interrupts_a_step_and_a_body_that_still_wait() {
   stuck = |_| {
     clock <- Clock
     note("step started")
-    clock.sleep(100000)
+    clock.sleep(5000)
     note("step finished")
     Success
   }
-  (notes, _) = with_node(stuck, || {
-    ros <- Ros
-    clock <- Clock
-    with tasks = Task.Group {
-      tasks.start(|| set("configure") escape { Shutdown -> () })
-      clock.sleep(100)
-      ros.shutdown()
-    }
+  ((ended_at, _), notes) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with Node(name: "lc") {
+        Lifecycle.run(stuck, || {
+          with tasks = Task.Group {
+            tasks.start(|| set("configure") escape { Shutdown -> () })
+            clock.sleep(100)
+            ros.shutdown()
+            clock.sleep(20000)
+          }
+        })
+      }
+      now_ms()
+    })
   })
+  assert ended_at < 1000
   assert notes == ["step started"]
 }
