@@ -46,16 +46,20 @@ is the replay position.
 - A take, or a `wait`, gets its entity's next recorded delivery only when that delivery is at the
   replay position (everything recorded before it has happened again) and its recorded time has
   come on virtual time. Otherwise a take returns nothing and a `wait` sleeps on virtual time. This
-  one gate reproduces the wake order of the tasks. `try_take` skips the time check, so a poll a few
-  milliseconds early on virtual time still gets its message.
+  one gate reproduces the wake order of the tasks. `try_take` skips the time check: a poll gets
+  its message as soon as the message is at the replay position, however early on virtual time.
 - An output must equal the next recorded output of its entity. A different one, or one more than
   the record holds, is a divergence at once. A missing one holds the position, so the deliveries
   after it never come. After `STUCK_MS` (1000) virtual milliseconds past the recorded time of the
   position, replay reports a divergence at the missing output.
-- Deliveries come at their recorded time, relative to the start of the record, so `Clock.now()` in
-  the node reads the recorded time when a message arrives (`test/record_test.emel` checks this).
+- Deliveries come at their recorded time. The node's `Clock` on replay is the virtual time plus the
+  recording's start (`start_ms` in the header), so `Clock.now()` and `taken_at` read what they read
+  when the node was recorded (`test/record_test.emel` checks this with a record that starts at
+  5000 ms).
 - Past the end of the record, a take returns nothing and a `wait` fails with `Shutdown`, as when the
-  recorded run was stopped. `each`, `every` and `serve` end normally on it. A send that failed with
+  recorded run was stopped. A node that only polls with `try_take` and `Clock.sleep` never waits,
+  so it runs on after the record ends; stop it with a timeout. A take also reports the stuck
+  position, so such a node that drops an output still diverges. `each`, `every` and `serve` end normally on it. A send that failed with
   `Shutdown` in the recorded run marks where the run was shutting down, so a `wait` fails with
   `Shutdown` once it is the earliest event left and its recorded time has come. An output past
   the end is a divergence. When two tasks race to their final sends at shutdown, the one that
@@ -69,12 +73,12 @@ is the replay position.
 - A `wait` on an entity the node has closed, or whose node it has closed, fails with `Shutdown`, also
   when the close comes during the wait, as in `Rcl` and TestRos.
 
-Outputs are matched per entity, by content and order. Where an output falls between deliveries
-is not compared. Replay runs node code in no virtual time, and a real recording carries latency
-that replay does not reproduce (a channel handoff, a late `Clock.sleep`), so that position is
-timing, not behavior. A node that sends the same bytes the same number of times on each entity,
-but after another delivery, matches. Two tasks that publish on different topics between two
-deliveries may do so in either order.
+Outputs are matched per entity, by content and order. An output may come earlier than recorded:
+replay runs node code in no virtual time, and a real recording carries latency that replay does
+not reproduce (a channel handoff, a late `Clock.sleep`). Two tasks that publish on different topics
+between two deliveries may do so in either order. An output cannot come later than a delivery the
+record places after it, because a pending output holds the replay position; a node that waits for
+that delivery before sending is reported at the output after `STUCK_MS`.
 
 ## The file
 
@@ -140,6 +144,9 @@ constructor or `_`, and `_` takes no guard), so the layer can only catch `Shutdo
   `Tracer` does, and the take line can carry the source time.
 - `Json.parse` reads by code point into a list, so a record of many thousands of lines loads
   slowly. That is fine for a debugging run of seconds to minutes.
+- A send refused with `Shutdown` is taken as the run shutting down. rcl also answers `Shutdown` for
+  a send on an entity that another task closed, which only the Ros layer does (`Ros.close`); such
+  a record ends the replayed waits at that send.
 - The Ros layer (`src/ros.emel`) is not covered by the tests here. Its `Ros.run` waits for
   `Ros.wait_for_shutdown()` after the body, and replay never shuts TestRos down, so a replayed Ros
   layer node does not exit by itself.

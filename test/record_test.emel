@@ -189,7 +189,7 @@ fn a_last_line_cut_short_is_dropped() {
 
 @test
 fn a_message_reaches_the_node_at_its_recorded_time() {
-  files = record_stamper()
+  files = record_stamper(0)
   lines = Record.parse_record("stamp.rec", file_at(files, "stamp.rec"))
   assert published(lines) == [30, 80, 150]
   ((_, err), _) = State.run(files, || with TestFileSystem {
@@ -200,18 +200,38 @@ fn a_message_reaches_the_node_at_its_recorded_time() {
 
 @test
 fn a_node_that_publishes_once_more_diverges() {
-  files = record_stamper()
+  files = record_stamper(0)
+  lines = Record.parse_record("stamp.rec", file_at(files, "stamp.rec"))
+  second_publish = List.filter(lines, is_publish) |> List.get(1) |> Option.map(|l| l.n) |> Option.or(-1)
   (outcome, _) = State.run(files, || with TestFileSystem {
     quiet(|| {
       {
         Layers.simulate([Replay(path: "stamp.rec")], || stamper(2))
         "matched"
       } escape {
-        ReplayDiverged(expected:, ..) -> expected
+        ReplayDiverged(n:, expected:, ..) -> "#{n}|#{expected}"
       }
     })
   })
-  assert String.contains(outcome, "publish on publisher stamps/out of stamper")
+  assert outcome == "#{second_publish}|publish on publisher stamps/out of stamper of 8 bytes 0001000050000000"
+}
+
+@test
+fn a_node_reads_the_times_it_read_when_it_was_recorded() {
+  files = record_stamper(5000)
+  lines = Record.parse_record("stamp.rec", file_at(files, "stamp.rec"))
+  assert published(lines) == [5030, 5080, 5150]
+  ((_, err), _) = State.run(files, || with TestFileSystem {
+    State.run(StderrText(text: ""), || with TestStderr { Layers.simulate([Replay(path: "stamp.rec")], || stamper(1)) })
+  })
+  assert String.contains(err.text, "[replay] 6 events matched stamp.rec")
+}
+
+@test
+fn the_recorded_order_decides_which_task_goes_first() {
+  lines = Record.parse_record(PATH, file(record_fusion()))
+  assert replay_fusion(reorder(lines, False)) == "matched"
+  assert String.contains(replay_fusion(reorder(lines, True)), "publish on publisher range/nearest of fusion")
 }
 
 @test
@@ -255,7 +275,7 @@ fn a_send_that_failed_at_shutdown_replays_as_the_shutdown() {
     quiet(|| {
       Rcl.simulate(|| {
         with tasks = Task.Group {
-          tasks.start(drive_stamps)
+          tasks.start(|| drive_stamps(0))
           { Layers.stack([Record(path: "stop.rec")], stopper) } escape {
             Shutdown -> ()
           }
@@ -365,12 +385,14 @@ fn farthest(l: Latest) -> Option[Int] {
   }
 }
 
-fn record_stamper() -> TestFiles fails Shutdown | RclError | CdrError | RecordFileError | ReplayDiverged {
+fn record_stamper(delay: Int) -> TestFiles fails Shutdown | RclError | CdrError | RecordFileError | ReplayDiverged {
   (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
     quiet(|| {
       Rcl.simulate(|| {
         with tasks = Task.Group {
-          tasks.start(drive_stamps)
+          tasks.start(|| drive_stamps(delay))
+          clock <- Clock
+          clock.sleep(delay)
           Layers.stack([Record(path: "stamp.rec")], || stamper(1))
         }
       })
@@ -379,10 +401,11 @@ fn record_stamper() -> TestFiles fails Shutdown | RclError | CdrError | RecordFi
   files
 }
 
-## Three messages, at 30, 80 and 150 ms, then shutdown at 200.
-fn drive_stamps() {
+## Three messages, at 30, 80 and 150 ms after `delay`, then shutdown 50 ms later.
+fn drive_stamps(delay: Int) {
   clock <- Clock
   ros <- Ros
+  clock.sleep(delay)
   with Node(name: "driver") {
     with out = Publisher[Int32](topic: "stamps/in", qos: Qos.keep_last(10)) {
       clock.sleep(30)
@@ -443,6 +466,54 @@ fn quiet[A, E, R](body: fn() -> A fails E uses { Stderr, R }) -> A fails E uses 
 }
 
 # ---- reading the record ----
+
+## The fusion record with the take of left 200 given the time of the timer call after it, so the two
+## share one millisecond. With `swap`, the take also moves after the timer call: only the order of
+## the lines then differs.
+fn reorder(lines: List[Line], swap: Bool) -> String {
+  take = List.find(lines, |l| {
+    l.entry match {
+      Delivered(delivery: Record.Message(cdr:, ..), ..) -> cdr == Int32(data: 200).encode()
+      _ -> False
+    }
+  }) |> Option.map(|l| l.n) |> Option.or(-1)
+  fire = List.find(lines, |l| {
+    l.n > take && is_fire(l)
+  }) |> Option.map(|l| l.n) |> Option.or(-1)
+  fire_t = List.get(lines, fire) |> Option.map(|l| l.t_ms) |> Option.or(0)
+  retimed = List.map(lines, |l| if l.n == take { Line(t_ms: fire_t, ..l) } else { l })
+  moved = if swap {
+    taken = List.filter(retimed, |l| l.n == take)
+    rest = List.filter(retimed, |l| l.n != take)
+    List.append(List.take(rest, fire), List.append(taken, List.drop(rest, fire)))
+  } else {
+    retimed
+  }
+  renumbered = List.fold(moved, from: [], f: |acc, l| List.append(acc, [Line(n: List.length(acc), ..l)]))
+  body = String.concat(List.map(renumbered, |l| "#{Json.to_string(Record.encode(l))}\n"))
+  "{\"rclemel_record\":1,\"start_ms\":0}\n#{body}"
+}
+
+fn replay_fusion(text: String) -> String fails Shutdown | RclError | CdrError | RecordFileError {
+  (outcome, _) = State.run(TestFiles(files: [(PATH, text)], directories: []), || with TestFileSystem {
+    quiet(|| {
+      {
+        Layers.simulate([Replay(path: PATH)], || fusion_node(Fusion.nearest))
+        "matched"
+      } escape {
+        ReplayDiverged(expected:, ..) -> expected
+      }
+    })
+  })
+  outcome
+}
+
+fn is_fire(l: Line) -> Bool {
+  l.entry match {
+    Delivered(delivery: Record.Fired(..), ..) -> True
+    _ -> False
+  }
+}
 
 fn file(files: TestFiles) -> String { file_at(files, PATH) }
 

@@ -106,6 +106,7 @@ pub type Line(n: Int, t_ms: Int64, entry: Entry) derive Eq, Show
 type Recording(
   path: String,
   start_ms: Int64,
+  last_t_ms: Int64,
   next_n: Int,
   nodes: List[(NodeId, String)],
   slots: List[(Slot, Int)],
@@ -124,7 +125,7 @@ pub fn recording[A, E, R](path: String, body: fn() -> A fails E | Shutdown uses 
   header = Json.to_string(object([("rclemel_record", int(VERSION)), ("start_ms", int64(start_ms))]))
   write_file(path, "#{header}\n", False)
   (outcome, rec) = State.run(
-    Recording(path:, start_ms:, next_n: 0, nodes: [], slots: [], opened: [], buffer: [], flushing: False),
+    Recording(path:, start_ms:, last_t_ms: 0, next_n: 0, nodes: [], slots: [], opened: [], buffer: [], flushing: False),
     || {
       { Some(with Recorder { body() }) } escape {
         Shutdown -> None
@@ -357,8 +358,10 @@ fn note(now: Instant, entry: Entry) -> () uses { State[Recording] } {
   st <- State[Recording]
   now_ms = now.to_unix_milliseconds()
   st.update(|r| {
-    line = Json.to_string(encode(Line(n: r.next_n, t_ms: now_ms - r.start_ms, entry:)))
-    Recording(next_n: r.next_n + 1, buffer: ["#{line}\n", ..r.buffer], ..r)
+    # Never backwards, so a step of the wall clock cannot reorder times in the record.
+    t_ms = Int64.max(now_ms - r.start_ms, r.last_t_ms)
+    line = Json.to_string(encode(Line(n: r.next_n, t_ms:, entry:)))
+    Recording(next_n: r.next_n + 1, last_t_ms: t_ms, buffer: ["#{line}\n", ..r.buffer], ..r)
   })
 }
 
@@ -417,6 +420,7 @@ type Divergence(n: Int, expected: String, actual: String)
 
 type Tape(
   path: String,
+  start_ms: Int64,
   lines: Map[Int, Line],
   pending: Map[Int, Line],
   queues: Map[String, List[Int]],
@@ -453,7 +457,7 @@ pub fn replaying[A, E, R](path: String, body: fn() -> A fails E | Shutdown uses 
   # A divergence fails the node's operations with Shutdown, which may leave `body`; it is caught
   # here so that the divergence, not the Shutdown, is what the caller sees.
   (outcome, end) = State.run(tape, || {
-    { Some(with Replayer { body() }) } escape {
+    { Some(with Replayer { with ShiftedClock(offset_ms: tape.start_ms) { body() } }) } escape {
       Shutdown -> None
     }
   })
@@ -501,6 +505,16 @@ pub fn parse_record(path: String, text: String) -> List[Line] fails RecordFileEr
   }
 }
 
+## The recording's start, from the header: what the node's clock read at time 0 of the record.
+fn start_of(text: String) -> Int64 {
+  {
+    first = String.split(text, "\n") |> List.head |> Option.or("{}")
+    Dynamic.lookup(Json.parse(first), "start_ms") |> Option.map(Dynamic.int64) |> Option.or(0)
+  } escape {
+    _ -> 0
+  }
+}
+
 fn numbered(path: String, lines: List[Line]) -> List[Line] fails RecordFileError {
   List.fold(lines, from: 0, f: |i, line| {
     if line.n != i { fail RecordFileError(path:, message: "line #{i} is missing or out of order") }
@@ -513,6 +527,7 @@ fn load(path: String, text: String) -> Tape fails RecordFileError {
   lines = parse_record(path, text)
   empty = Tape(
     path:,
+    start_ms: start_of(text),
     lines: Map.empty(),
     pending: Map.empty(),
     queues: Map.empty(),
@@ -609,6 +624,23 @@ fn head(t: Tape, k: String) -> Option[Int] {
   Map.get(t.queues, k) |> Option.and_then(List.head)
 }
 
+## The node's clock on replay: the virtual time plus the recording's start, so the node reads the
+## times it read when it was recorded. Replay itself gates on the virtual time underneath.
+handler ShiftedClock(offset_ms: Int64): Clock {
+  init(offset_ms: Int64) { Self(offset_ms:) }
+
+  suspend fn sleep(ms, resume) {
+    outer <- Clock
+    outer.sleep(ms)
+    resume(())
+  }
+
+  fn now() {
+    outer <- Clock
+    Instant.from_unix_milliseconds(outer.now().to_unix_milliseconds() + self.offset_ms)
+  }
+}
+
 handler Replayer: Port + Wait {
   fn open_node(name) {
     outer <- Port
@@ -653,8 +685,7 @@ handler Replayer: Port + Wait {
 
   fn take(slot, capped) {
     clock <- Clock
-    now_ms = if capped { Some(clock.now().to_unix_milliseconds()) } else { None }
-    deliver(slot, "take", now_ms) match {
+    deliver(slot, "take", clock.now().to_unix_milliseconds(), capped) match {
       Some(Message(cdr:, at_ms:)) -> {
         st <- State[Tape]
         e = replayed_entity(slot)
@@ -667,7 +698,7 @@ handler Replayer: Port + Wait {
 
   fn take_request(slot) {
     clock <- Clock
-    deliver(slot, "request", Some(clock.now().to_unix_milliseconds())) match {
+    deliver(slot, "request", clock.now().to_unix_milliseconds(), True) match {
       Some(Request(header:, cdr:)) -> Some((header, cdr))
       _ -> None
     }
@@ -687,7 +718,7 @@ handler Replayer: Port + Wait {
 
   fn take_response(slot, seq) {
     clock <- Clock
-    deliver(slot, "response #{seq}", Some(clock.now().to_unix_milliseconds())) match {
+    deliver(slot, "response #{seq}", clock.now().to_unix_milliseconds(), True) match {
       Some(Response(cdr:, ..)) -> Some(cdr)
       _ -> None
     }
@@ -695,7 +726,7 @@ handler Replayer: Port + Wait {
 
   fn fire(slot) {
     clock <- Clock
-    deliver(slot, "fire", Some(clock.now().to_unix_milliseconds())) match {
+    deliver(slot, "fire", clock.now().to_unix_milliseconds(), True) match {
       Some(Fired(expected_ns:, actual_ns:)) -> Some(TimerEvent(expected_ns:, actual_ns:))
       _ -> None
     }
@@ -727,7 +758,10 @@ handler Replayer: Port + Wait {
 
   fn taken_at(slot) {
     st <- State[Tape]
-    Map.get(st.get().last_at, replayed_entity(slot)) |> Option.and_then(|at| at) |> Option.map(Instant.from_unix_milliseconds)
+    t = st.get()
+    Map.get(t.last_at, replayed_entity(slot))
+      |> Option.and_then(|at| at)
+      |> Option.map(|at| Instant.from_unix_milliseconds(t.start_ms + at))
   }
 
   suspend fn wait(slot, key, resume) {
@@ -763,14 +797,14 @@ fn live_tape() -> Tape fails Shutdown uses { State[Tape] } {
 ## that has not happened yet and, when `now_ms` is given, its recorded time has come. A take that
 ## waits when it gets nothing passes the time; `try_take` does not, so that a poll a few
 ## milliseconds early on virtual time still gets its message.
-fn deliver(slot: Slot, channel: String, now_ms: Option[Int64]) -> Option[Delivery] fails Shutdown uses { State[Tape] } {
+fn deliver(slot: Slot, channel: String, now_ms: Int64, timed: Bool) -> Option[Delivery]
+  fails Shutdown
+  uses { State[Tape], Stderr } {
   st <- State[Tape]
   t = live_tape()
+  check_stuck(t, now_ms)
   k = key_of(replayed_entity(slot), channel)
-  due = |n| now_ms match {
-    Some(now) -> Map.get(t.lines, n) |> Option.map(|l| l.t_ms <= now) |> Option.or(True)
-    None -> True
-  }
+  due = |n| !timed || (Map.get(t.lines, n) |> Option.map(|l| l.t_ms <= now_ms) |> Option.or(True))
   head(t, k) match {
     Some(n) where n == t.low && due(n) -> {
       st.set(consume(t, k, n))
@@ -808,7 +842,7 @@ fn expect(slot: Slot, actual: Output) -> Output fails Shutdown | RclError uses {
     }
     Some(line) -> diverge(Divergence(n: line.n, expected: describe(t, line), actual: show_output(t, e, actual)))
     None -> diverge(Divergence(
-      n: Int.max(0, t.end - 1),
+      n: Int.max(0, Int.min(t.low, t.end - 1)),
       expected: "no more #{output_channel(actual)} on #{entity_name(t, e)}",
       actual: show_output(t, e, actual),
     ))
@@ -858,15 +892,24 @@ fn await_turn(slot: Slot, k: String) -> () fails Shutdown uses { State[Tape], Cl
         if now_ms < low_ms {
           clock.sleep(sleep_ms(low_ms - now_ms))
         } else if now_ms - low_ms > Int64.from_int(STUCK_MS) {
-          line = Map.get(t.lines, t.low)
-          expected = line |> Option.map(|l| describe(t, l)) |> Option.or("line #{t.low}")
-          diverge(Divergence(n: t.low, expected:, actual: "nothing within #{STUCK_MS} ms of virtual time"))
+          check_stuck(t, now_ms)
         } else {
           clock.sleep(1)
         }
         again()
       }
     }
+  }
+}
+
+## Diverges when the earliest event not yet replayed is more than STUCK_MS overdue: the node will not
+## get there.
+fn check_stuck(t: Tape, now_ms: Int64) -> () fails Shutdown uses { State[Tape], Stderr } {
+  Map.get(t.pending, t.low) match {
+    Some(line) where now_ms - line.t_ms > Int64.from_int(STUCK_MS) -> {
+      diverge(Divergence(n: line.n, expected: describe(t, line), actual: "nothing within #{STUCK_MS} ms of virtual time"))
+    }
+    _ -> ()
   }
 }
 
