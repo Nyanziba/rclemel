@@ -21,23 +21,30 @@
 # or executor fails at startup with a typed error.
 
 import Std.Bytes
+import Std.Bytes.{Bytes}
 import Std.Clock.{Clock}
+import Std.Instant
 import Std.Dynamic
 import Std.Dynamic.{DecodeError, Dynamic, Fields, Items}
 import Std.Json
 import Std.Json.{SyntaxError}
 import Std.Map
 import Std.Process.{Args, Stderr}
+import Std.State.{State}
+import Rcl.Qos
 import Rcl.Sim.{World}
 import Rcl.{
   ClientSpec,
   Events,
   Executor,
+  NO_KEY,
   Port,
   PublisherSpec,
   Rcl,
   RclError,
   ServiceSpec,
+  Shutdown,
+  Slot,
   Spec,
   SubscriptionSpec,
   TimerSpec,
@@ -59,7 +66,23 @@ pub enum Layer {
   ## Forwards each operation, then writes it to stderr as `[tag] ...` once it returns. Config:
   ## `{"trace": {}}` or `{"trace": {"tag": "wire"}}`; the tag defaults to `trace`.
   Trace(tag: String)
+  ## Drops, duplicates and delays what this process receives, by topic and by service, with a
+  ## seeded generator: the same seed and the same arrivals give the same faults. A delay never
+  ## reorders messages. Config: `{"faults": {"seed": 7, "topics": {...}, "services": {...}}}`.
+  Faults(seed: Int, topics: List[(String, TopicFault)], services: List[(String, ServiceFault)])
 } derive Eq, Show
+
+## The faults of the messages a subscription of one topic receives. Config:
+## `{"drop": 0.1, "duplicate": 0.05, "delay_ms": [10, 200]}`; each key defaults to no fault.
+pub type TopicFault(drop: Float, duplicate: Float, delay_ms: Delay) derive Eq, Show
+
+## The faults of the responses a client of one service receives. Config:
+## `{"no_response": 0.2, "delay_ms": 500}`; each key defaults to no fault.
+pub type ServiceFault(no_response: Float, delay_ms: Delay) derive Eq, Show
+
+## A delay drawn uniformly from `min` to `max` milliseconds, both included. Config: `[min, max]`, or
+## one number for a fixed delay.
+pub type Delay(min: Int, max: Int) derive Eq, Show
 
 ## `layers` is in config order, from the outside in.
 pub type Config(base: Base, layers: List[Layer]) derive Eq, Show
@@ -102,8 +125,89 @@ fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer | UnknownFi
       only(v, "trace", ["tag"])
       Trace(tag: Option.or(Option.map(Dynamic.lookup(v, "tag"), Dynamic.string), "trace"))
     }
+    [("faults", v)] -> {
+      only(v, "faults", ["seed", "topics", "services"])
+      Faults(
+        seed: Option.or(Option.map(Dynamic.lookup(v, "seed"), Dynamic.int), 0),
+        topics: rules(v, "topics", topic_fault),
+        services: rules(v, "services", service_fault),
+      )
+    }
     [(name, _)] -> fail UnknownLayer(name:)
     _ -> fail DecodeError(expected: "an object with one key, the layer's name", actual: d, path: [])
+  }
+}
+
+fn rules[F](v: Dynamic, key: String, rule: fn(String, Dynamic) -> F fails DecodeError | UnknownField)
+  -> List[(String, F)]
+  fails DecodeError | UnknownField {
+  Dynamic.lookup(v, key) match {
+    None -> []
+    Some(Fields(m)) -> {
+      found = List.map(Map.to_list(m), |(name, d)| (bare(name), rule(name, d)))
+      names = List.map(found, |(n, _)| n)
+      if List.length(List.filter(List.enumerate(names), |(i, n)| List.any(List.take(names, i), |p| p == n))) > 0 {
+        fail DecodeError(expected: "names that differ beyond a leading /", actual: Fields(m), path: [Dynamic.Key(key)])
+      }
+      found
+    }
+    Some(other) -> fail DecodeError(expected: "an object of names", actual: other, path: [Dynamic.Key(key)])
+  }
+}
+
+fn topic_fault(name: String, d: Dynamic) -> TopicFault fails DecodeError | UnknownField {
+  only(d, name, ["drop", "duplicate", "delay_ms"])
+  TopicFault(drop: chance(d, "drop"), duplicate: chance(d, "duplicate"), delay_ms: delay(d))
+}
+
+fn service_fault(name: String, d: Dynamic) -> ServiceFault fails DecodeError | UnknownField {
+  only(d, name, ["no_response", "delay_ms"])
+  ServiceFault(no_response: chance(d, "no_response"), delay_ms: delay(d))
+}
+
+fn chance(d: Dynamic, key: String) -> Float fails DecodeError {
+  Dynamic.lookup(d, key) match {
+    None -> 0.0
+    Some(v) -> {
+      p = Dynamic.float(v)
+      if p < 0.0 || p > 1.0 {
+        fail DecodeError(expected: "a probability from 0 to 1", actual: v, path: [Dynamic.Key(key)])
+      }
+      p
+    }
+  }
+}
+
+fn delay(d: Dynamic) -> Delay fails DecodeError {
+  Dynamic.lookup(d, "delay_ms") match {
+    None -> Delay(min: 0, max: 0)
+    Some(Items(range)) -> {
+      bounds = Dynamic.items(Items(range), 2)
+      checked(Delay(min: Dynamic.int(at(bounds, 0)), max: Dynamic.int(at(bounds, 1))), Items(range))
+    }
+    Some(v) -> {
+      ms = Dynamic.int(v)
+      checked(Delay(min: ms, max: ms), v)
+    }
+  }
+}
+
+fn at(items: List[Dynamic], i: Int) -> Dynamic { Option.or(List.get(items, i), Dynamic.Null) }
+
+fn checked(range: Delay, v: Dynamic) -> Delay fails DecodeError {
+  if range.min < 0 || range.min > range.max {
+    fail DecodeError(expected: "a delay [min, max] with 0 <= min <= max", actual: v, path: [Dynamic.Key("delay_ms")])
+  }
+  range
+}
+
+## `name` without a leading `/`, so `chatter` and `/chatter` name one topic.
+fn bare(name: String) -> String {
+  if String.starts_with(name, "/") {
+    b = Bytes.encode_utf8(name)
+    Option.or(Bytes.decode_utf8(Bytes.slice(b, 1, Bytes.size(b))), name)
+  } else {
+    name
   }
 }
 
@@ -144,10 +248,16 @@ pub fn simulate[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Rcl
 ## Runs `body` inside `layers`, the first outermost.
 pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, R }) -> A
   fails E
-  uses { Port, Wait, Stderr, R } {
+  uses { Port, Wait, Clock, Stderr, R } {
   layers match {
     [] -> body()
     [Trace(tag:), ..rest] -> with Tracer(tag:) { stack(rest, body) }
+    [Faults(seed:, topics:, services:), ..rest] -> {
+      (value, _) = State.run(Book(lines: [], opened: []), || with FaultInjector(seed:, topics:, services:) {
+        stack(rest, body)
+      })
+      value
+    }
   }
 }
 
@@ -282,5 +392,331 @@ fn describe(spec: Spec) -> String {
     ServiceSpec(name:, ..) -> "service #{name}"
     ClientSpec(name:, ..) -> "client #{name}"
     TimerSpec(period_ms:) -> "timer #{period_ms} ms"
+  }
+}
+
+# ---- Faults ----
+#
+# Faults act where this process receives: on the messages a subscription takes and on the responses
+# a client takes. Each watched entity has a line: the messages that arrived and wait for their
+# release time, oldest first. An arrival is drained from the outer `Port` at the next take, given
+# its fate by the entity's generator, and released at `max(release of the one before, arrival +
+# delay)`, so a delay holds back the messages behind it and never reorders them. A message's arrival
+# is its `taken_at` when the outer `Port` knows it, otherwise the time of the take.
+
+type Held(key: Int64, release: Int64, cdr: Bytes)
+
+enum Rule {
+  OnTopic(fault: TopicFault)
+  OnService(fault: ServiceFault)
+}
+
+## `depth` bounds the released messages in `held` as the entity's history does (0: no bound). `taken` is the release time of
+## the message the last take returned. `burst` counts the takes in a row that returned a message.
+type Line(rule: Rule, depth: Int, rng: Int64, last: Int64, held: List[Held], taken: Option[Int64], burst: Int)
+
+## After this many messages in a row a capped take returns None once, as the shim does
+## (rcl_shim.h), so the wait that follows lets the other tasks run.
+const BURST: Int = 32
+
+## The longest a wait sleeps at once, so a closed entity or a shutdown ends it soon.
+const NAP_MS: Int64 = 50
+
+## `opened` lists the name of every entity a line was made for, to number entities of one name.
+type Book(lines: List[(Slot, Line)], opened: List[String])
+
+## The handler of `Layer.Faults`. Only `open`, `close`, `take`, `take_response` and `wait` do more than
+## forward.
+handler FaultInjector(seed: Int, topics: List[(String, TopicFault)], services: List[(String, ServiceFault)]): Port + Wait {
+  init(seed: Int, topics: List[(String, TopicFault)], services: List[(String, ServiceFault)]) {
+    Self(seed:, topics:, services:)
+  }
+
+  fn open_node(name) {
+    outer <- Port
+    outer.open_node(name)
+  }
+
+  fn close_node(node) {
+    outer <- Port
+    outer.close_node(node)
+  }
+
+  fn open(node, spec) {
+    outer <- Port
+    slot = outer.open(node, spec)
+    watched = spec match {
+      SubscriptionSpec(topic:, qos:, ..) -> rule_of(self.topics, topic) |> Option.map(|f| (bare(topic), OnTopic(f), Qos.depth(qos)))
+      ClientSpec(name:, ..) -> rule_of(self.services, name) |> Option.map(|f| (bare(name), OnService(f), 0))
+      _ -> None
+    }
+    watched match {
+      Some((name, rule, depth)) -> watch(self.seed, slot, name, rule, depth)
+      None -> ()
+    }
+    slot
+  }
+
+  fn close(slot) {
+    outer <- Port
+    st <- State[Book]
+    outer.close(slot)
+    st.update(|b| Book(lines: List.filter(b.lines, |(s, _)| s != slot), ..b))
+  }
+
+  fn publish(slot, cdr) {
+    outer <- Port
+    outer.publish(slot, cdr)
+  }
+
+  fn take(slot, capped) {
+    outer <- Port
+    clock <- Clock
+    if !is_watched(slot) {
+      outer.take(slot, capped)
+    } else {
+      now = Instant.to_unix_milliseconds(clock.now())
+      loop drain() {
+        outer.take(slot, capped) match {
+          Some(cdr) -> {
+            arrived = outer.taken_at(slot) |> Option.map(Instant.to_unix_milliseconds) |> Option.or(now)
+            arrive(slot, NO_KEY, cdr, Int64.min(arrived, now))
+            drain()
+          }
+          None -> ()
+        }
+      }
+      if capped && Option.or(line_of(slot) |> Option.map(|l| l.burst >= BURST), False) {
+        update_line(slot, |l| Line(burst: 0, ..l))
+        None
+      } else {
+        take_due(slot, NO_KEY, now, capped)
+      }
+    }
+  }
+
+  fn take_request(slot) {
+    outer <- Port
+    outer.take_request(slot)
+  }
+
+  fn send_response(slot, header, cdr) {
+    outer <- Port
+    outer.send_response(slot, header, cdr)
+  }
+
+  fn send_request(slot, cdr) {
+    outer <- Port
+    outer.send_request(slot, cdr)
+  }
+
+  fn take_response(slot, seq) {
+    outer <- Port
+    clock <- Clock
+    if !is_watched(slot) {
+      outer.take_response(slot, seq)
+    } else {
+      now = Instant.to_unix_milliseconds(clock.now())
+      outer.take_response(slot, seq) match {
+        Some(cdr) -> arrive(slot, seq, cdr, now)
+        None -> ()
+      }
+      take_due(slot, seq, now, False)
+    }
+  }
+
+  fn fire(slot) {
+    outer <- Port
+    outer.fire(slot)
+  }
+
+  fn cancel_timer(slot) {
+    outer <- Port
+    outer.cancel_timer(slot)
+  }
+
+  fn reset_timer(slot) {
+    outer <- Port
+    outer.reset_timer(slot)
+  }
+
+  fn server_ready(slot) {
+    outer <- Port
+    outer.server_ready(slot)
+  }
+
+  fn matched(slot) {
+    outer <- Port
+    outer.matched(slot)
+  }
+
+  ## On a watched subscription, when the layer released the message the last take returned.
+  fn taken_at(slot) {
+    outer <- Port
+    line_of(slot) match {
+      Some(line) -> Option.map(line.taken, Instant.from_unix_milliseconds)
+      None -> outer.taken_at(slot)
+    }
+  }
+
+  ## While a held message waits for its release, sleeps toward it, at most NAP_MS at a time (a wait
+  ## may return early), instead of waiting outside. A response that was never released waits
+  ## outside, forever.
+  suspend fn wait(slot, key, resume) {
+    outer <- Wait
+    clock <- Clock
+    next_release(slot, key) match {
+      Some(at) -> {
+        clock.sleep(Int64.to_int(Int64.min(at - Instant.to_unix_milliseconds(clock.now()), NAP_MS)))
+        if !is_watched(slot) { fail Shutdown }
+      }
+      None -> outer.wait(slot, key)
+    }
+    resume(())
+  }
+
+  suspend fn wait_server(slot, resume) {
+    outer <- Wait
+    outer.wait_server(slot)
+    resume(())
+  }
+}
+
+fn rule_of[F](rules: List[(String, F)], name: String) -> Option[F] {
+  key = bare(name)
+  List.find(rules, |(n, _)| bare(n) == key) |> Option.map(|(_, f)| f)
+}
+
+fn watch(seed: Int, slot: Slot, name: String, rule: Rule, depth: Int) -> () uses { State[Book] } {
+  st <- State[Book]
+  b = st.get()
+  ordinal = List.length(List.filter(b.opened, |n| n == name))
+  line = Line(rule:, depth:, rng: stream(seed, name, ordinal), last: 0, held: [], taken: None, burst: 0)
+  st.set(Book(lines: List.append(b.lines, [(slot, line)]), opened: List.append(b.opened, [name])))
+}
+
+fn is_watched(slot: Slot) -> Bool uses { State[Book] } {
+  st <- State[Book]
+  List.any(st.get().lines, |(s, _)| s == slot)
+}
+
+fn update_line(slot: Slot, f: fn(Line) -> Line) -> () uses { State[Book] } {
+  st <- State[Book]
+  b = st.get()
+  st.set(Book(lines: List.map(b.lines, |(s, l)| if s == slot { (s, f(l)) } else { (s, l) }), ..b))
+}
+
+fn line_of(slot: Slot) -> Option[Line] uses { State[Book] } {
+  st <- State[Book]
+  List.find(st.get().lines, |(s, _)| s == slot) |> Option.map(|(_, l)| l)
+}
+
+## Holds `cdr` as many times as its fate says, released after its delay but not before the message
+## held before it.
+fn arrive(slot: Slot, key: Int64, cdr: Bytes, now: Int64) -> () uses { State[Book] } {
+  update_line(slot, |line| {
+    (copies, delay_ms, rng) = fate(line.rule, line.rng)
+    if copies == 0 {
+      Line(rng:, ..line)
+    } else {
+      at = Int64.max(line.last, now + Int64.from_int(delay_ms))
+      held = List.map(List.range(0, copies), |_| Held(key:, release: at, cdr:))
+      Line(rng:, last: at, held: List.append(line.held, held), ..line)
+    }
+  })
+}
+
+## The first message held under `key`, if its release time has come. Release times never decrease
+## along `held`, so the first one due is the first one under `key` or none is.
+fn take_due(slot: Slot, key: Int64, now: Int64, capped: Bool) -> Option[Bytes] uses { State[Book] } {
+  update_line(slot, |l| Line(held: keep_depth(l, now), ..l))
+  held = line_of(slot) |> Option.map(|l| l.held) |> Option.or([])
+  List.find_index(held, |h| h.key == key && h.release <= now) match {
+    None -> {
+      update_line(slot, |l| Line(burst: 0, ..l))
+      None
+    }
+    Some(i) -> {
+      h = List.get(held, i)
+      update_line(slot, |l| {
+        Line(
+          held: List.append(List.take(l.held, i), List.drop(l.held, i + 1)),
+          taken: Option.map(h, |x| x.release),
+          burst: if capped { l.burst + 1 } else { 0 },
+          ..l,
+        )
+      })
+      Option.map(h, |x| x.cdr)
+    }
+  }
+}
+
+## Of the messages whose release time has come, at most `depth` (0: all), dropping the oldest, as
+## a history keeps the messages delivered and not yet taken. They are the front of `held`.
+fn keep_depth(line: Line, now: Int64) -> List[Held] {
+  due = List.length(List.filter(line.held, |h| h.release <= now))
+  if line.depth > 0 && due > line.depth { List.drop(line.held, due - line.depth) } else { line.held }
+}
+
+fn next_release(slot: Slot, key: Int64) -> Option[Int64] uses { State[Book] } {
+  line_of(slot) |> Option.and_then(|line| List.find(line.held, |h| h.key == key)) |> Option.map(|h| h.release)
+}
+
+# ---- The seeded generator ----
+#
+# Park and Miller's minimal standard generator, x' = 48271 x mod (2^31 - 1), on Int64: the product
+# stays below 2^47, so every target computes the same numbers. Each entity has its own stream,
+# seeded from the config's seed, its name and how many entities of that name the layer opened
+# before, so its faults do not depend on how its arrivals interleave with other entities'.
+
+const MODULUS: Int64 = 2147483647
+
+fn stream(seed: Int, name: String, ordinal: Int) -> Int64 {
+  start = Int64.abs(Int64.from_int(seed)) % MODULUS
+  h = List.fold(Bytes.to_list(Bytes.encode_utf8(name)), start, |h, byte| mix(h, byte))
+  scramble(scramble(mix(h, ordinal)))
+}
+
+## A step, then its high bits folded into its low ones: seeds that differ by little (two entities of
+## one name) give unrelated first draws, which a step alone does not.
+fn scramble(x: Int64) -> Int64 {
+  y = step(if x == 0 { 1 } else { x })
+  z = Int64.bit_xor(y, Int64.shift_right(y, 16)) % MODULUS
+  if z == 0 { 1 } else { z }
+}
+
+fn mix(h: Int64, n: Int) -> Int64 { (h * 31 + Int64.from_int(n) + 1) % MODULUS }
+
+fn step(x: Int64) -> Int64 { x * 48271 % MODULUS }
+
+## A draw uniform in [0, 1).
+fn unit(x: Int64) -> Float { Float.from_int(Int64.to_int(x - 1)) / 2147483646.0 }
+
+fn happens(rng: Int64, p: Float) -> (Bool, Int64) {
+  x = step(rng)
+  (unit(x) < p, x)
+}
+
+fn draw_delay(rng: Int64, d: Delay) -> (Int, Int64) {
+  x = step(rng)
+  (d.min + Int64.to_int(x % Int64.from_int(d.max - d.min + 1)), x)
+}
+
+## How many copies of an arrival to hold, and its delay. A topic draws drop, duplicate and delay
+## for every message, a service draws no-response and delay for every response, so one seed gives
+## one sequence of fates whatever the probabilities are.
+fn fate(rule: Rule, rng: Int64) -> (Int, Int, Int64) {
+  rule match {
+    OnTopic(fault:) -> {
+      (dropped, r1) = happens(rng, fault.drop)
+      (twice, r2) = happens(r1, fault.duplicate)
+      (ms, r3) = draw_delay(r2, fault.delay_ms)
+      (if dropped { 0 } else if twice { 2 } else { 1 }, ms, r3)
+    }
+    OnService(fault:) -> {
+      (lost, r1) = happens(rng, fault.no_response)
+      (ms, r2) = draw_delay(r1, fault.delay_ms)
+      (if lost { 0 } else { 1 }, ms, r2)
+    }
   }
 }

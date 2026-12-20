@@ -53,6 +53,32 @@ published=$(grep -c '\] publish ' "$tmp/err")
 heard=$(grep -c 'I heard' "$tmp/out")
 [ "$published" -ge 4 ] && [ "$heard" -ge 4 ] && echo "ok   traced publishes $published, heard $heard" || { echo "FAIL traced publishes $published, heard $heard"; failed=1; }
 
+# Seed 14 gives the first arrivals on chatter the fates kept, dropped, duplicated, kept, kept,
+# duplicated, with delays up to 1.5 s against a 0.5 s period: the heard numbers step by 2 0 1 1 1 0
+# in both runs. The fourth arrival (delay 293 ms) waits behind the third (1056 ms).
+# A plain listener beside it times the ticker: message n left at the earliest of (heard - 500 n ms).
+# Each message's delay from then is from 0 to 1.5 s, never more.
+stamp() { while IFS= read -r line; do echo "$(date +%s%3N) $line"; done; }
+for run in 1 2; do
+  echo "=== events: listener under faults <- plain ticker (run $run)"
+  stdbuf -oL $T 9 $M layered config/faults.json listener 2> "$tmp/err" | stamp > "$tmp/out" & L=$!
+  stdbuf -oL $T 9 $M listener 2> /dev/null | stamp > "$tmp/plain" & P=$!
+  sleep 1
+  $T 7 $M ticker > /dev/null 2>&1
+  wait $L
+  expect "listener exit" "$?" 0
+  wait $P
+  heard() { grep -oE '^[0-9]+ I heard: \[Hello World: [0-9]+' "$1" | awk '{print $1, $6}'; }
+  steps=$(heard "$tmp/out" | awk 'NR > 1 {printf "%d ", $2 - prev} {prev = $2}')
+  echo "     steps: $steps"
+  expect "first steps between heard numbers" "$(echo "$steps" | cut -d' ' -f1-6)" "2 0 1 1 1 0"
+  echo "$steps" | grep -q -- '-' && { echo "FAIL a heard number went down: $steps"; failed=1; }
+  delays=$(awk 'NR == FNR {t = $1 - 500 * $2; if (NR == 1 || t < base) base = t; next} {printf "%d ", $1 - base - 500 * $2}' <(heard "$tmp/plain") <(heard "$tmp/out"))
+  echo "     delays (ms): $delays"
+  echo "$delays" | awk '{for (i = 1; i <= NF; i++) {if ($i > 1600 || $i < -50) bad = 1; if ($i > 500) long = 1}} END {exit !(long && !bad)}' \
+    && echo "ok   delays within 0 to 1.5 s, some over 0.5 s" || { echo "FAIL delays: $delays"; failed=1; }
+done
+
 echo "=== events: echo through a trace"
 $M layered config/trace.json echo > "$tmp/out" 2> "$tmp/err"
 expect "exit" "$?" 0

@@ -2,8 +2,8 @@
 
 Issue #22 asks whether the way a program runs (its executor, and layers such as record, faults and
 timing) can change through configuration alone, with no change to node code. `Rcl.Layers`
-(`src/rcl/layers.emel`) is the mechanism. It ships one layer, `trace`. The record and replay (#23),
-fault (#24) and timing (#33) layers come later, each as one more case.
+(`src/rcl/layers.emel`) is the mechanism. It ships two layers, `trace` and `faults` (#24). The
+record and replay (#23) and timing (#33) layers come later, each as one more case.
 
 ## Shape
 
@@ -11,6 +11,7 @@ fault (#24) and timing (#33) layers come later, each as one more case.
 Config(base: Base, layers: List[Layer])        parsed from JSON before anything opens
   Base   = Real(executor: Executor) | Simulated
   Layer  = Trace(tag:)                          closed enum, one case per layer
+         | Faults(seed:, topics:, services:)
 
 run(config, body)
   Real(executor:) -> with Rcl(executor:) { stack(layers, body) }
@@ -19,6 +20,7 @@ run(config, body)
 stack(layers, body)                             recursion over the list, first = outermost
   []                -> body()
   [Trace(tag:), ..] -> with Tracer(tag:) { stack(rest, body) }
+  [Faults(..), ..]  -> State.run(Book, || with FaultInjector(..) { stack(rest, body) })
 ```
 
 A layer is a handler of `Port`. Each operation asks for `Port` again (`outer <- Port`), which
@@ -88,6 +90,47 @@ effects as a type parameter (E4009). So every layer forwards each `Port` operati
   `stack` takes and provides both.
 - A delay layer must never reorder messages (decided 2026-12-20). A delay holds back the messages
   of a topic as a queue, so a later message waits at least as long as an earlier one.
+- A layer with state keeps it in a `State` of a private type, run inside its arm of `stack`, so the
+  `uses` of `run` does not grow and two such layers do not share it.
+
+## The faults layer
+
+`FaultInjector` handles `Port + Wait` and acts on the receive side only:
+
+| Operation | What the layer does on a watched entity |
+| --- | --- |
+| `open` | A subscription or client whose name has a rule gets a line: its rule, its generator, the last release time and the held messages. |
+| `take`, `take_response` | Drains the outer `Port`, gives each arrival its fate, then returns the first held message whose release time has come. Of the released messages not yet taken, a subscription keeps at most its QoS depth, dropping the oldest, as its history would. After 32 messages in a row a capped take returns None once, as the shim does, so the task yields. |
+| `wait` | While a message is held, sleeps toward its release, at most 50 ms at a time, instead of waiting outside. It fails with `Shutdown` once the entity is closed. |
+| `taken_at` | Returns when the layer released the message the last take returned. |
+| `close` | Drops the line. |
+
+An arrival is released at `max(release of the message before it, arrival + delay)`. The held list is
+then sorted by release time, so taking the head when it is due cannot reorder, whatever the delays.
+A duplicate is held twice at the same time. A dropped message holds nothing back.
+
+Each line has its own generator, Park and Miller's minimal standard on `Int64`, seeded from the
+config's seed, the entity's name and how many entities of that name the layer opened before, then
+scrambled so that two entities of one name draw unrelated faults. Every
+arrival draws the same number of values whatever its probabilities are. So the n-th message a
+subscription receives gets the same fate in every run with that seed, on every target and over rcl,
+even when other topics interleave differently. `test/faults_test.emel` pins the first delays of one
+seed, and `layers.sh` checks the same fates over rcl.
+
+Why only the receive side:
+
+| Shape | Kept or not |
+| --- | --- |
+| Receive side: hold arrivals in the layer, release them from `take` and sleep in `wait` (this design) | Kept. It needs no task and no change to `Port`. |
+| Send side: a forwarding task per publisher that sleeps until each release time (#48) | Not yet. `publish` cannot suspend (E4303), so it needs `Spawn` in `stack`, failures that reach `on_failure` instead of the caller, and a rule for messages still queued at `close`. It is the way to fault a node that only publishes. |
+| One task per delayed message | Not kept. Order then depends on the runtime waking equal deadlines in FIFO order, and a random delay reorders. |
+
+A message's delay counts from its arrival, read from the outer `taken_at` (rmw's received timestamp
+on `Rcl`, the publish time on TestRos), so messages that arrive while another is held are not
+delayed further. When the middleware gives no timestamp, the take time counts, and a message that
+arrives during a hold gets the rest of the hold on top of its own delay. A response has no such
+timestamp, and its delay counts from the `take_response` that finds it, which runs as soon as the
+client's wait wakes.
 - In a layer handler with a type parameter, do not use a value of that type inside `loop`
   (emela-lang/emela#1150). The build fails on js and native.
 - `run` links rcl because of the `Real` arm, even for a `test` config. Tests under `emela test`
