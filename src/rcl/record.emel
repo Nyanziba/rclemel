@@ -55,6 +55,11 @@ pub error ReplayDiverged(n: Int, expected: String, actual: String) derive Show
 ## event before it reports that the node will not get there.
 pub const STUCK_MS: Int = 1000
 
+# Replay runs TestClock in ticks of 1/1000 of a recorded millisecond, and the node's clock divides
+# them back to milliseconds. A task that polls for its turn sleeps one tick, so the others can go
+# first without moving the millisecond the node reads.
+const TICKS_PER_MS: Int64 = 1000
+
 const VERSION: Int = 1
 
 # ---- The record ----
@@ -624,22 +629,34 @@ fn head(t: Tape, k: String) -> Option[Int] {
   Map.get(t.queues, k) |> Option.and_then(List.head)
 }
 
-## The node's clock on replay: the virtual time plus the recording's start, so the node reads the
-## times it read when it was recorded. Replay itself gates on the virtual time underneath.
+## The node's clock on replay: the virtual time in milliseconds plus the recording's start, so the
+## node reads the times it read when it was recorded. Replay itself gates on the ticks underneath.
 handler ShiftedClock(offset_ms: Int64): Clock {
   init(offset_ms: Int64) { Self(offset_ms:) }
 
   suspend fn sleep(ms, resume) {
     outer <- Clock
-    outer.sleep(ms)
+    loop next(left: ms) {
+      if left > 0 {
+        step = Int.min(left, 1000000)
+        outer.sleep(step * Int64.to_int(TICKS_PER_MS))
+        next(left - step)
+      } else {
+        ()
+      }
+    }
     resume(())
   }
 
   fn now() {
     outer <- Clock
-    Instant.from_unix_milliseconds(outer.now().to_unix_milliseconds() + self.offset_ms)
+    Instant.from_unix_milliseconds(outer.now().to_unix_milliseconds() / TICKS_PER_MS + self.offset_ms)
   }
 }
+
+fn ticks(line: Line) -> Int64 { line.t_ms * TICKS_PER_MS }
+
+fn stuck_ticks() -> Int64 { Int64.from_int(STUCK_MS) * TICKS_PER_MS }
 
 handler Replayer: Port + Wait {
   fn open_node(name) {
@@ -794,17 +811,17 @@ fn live_tape() -> Tape fails Shutdown uses { State[Tape] } {
 }
 
 ## The next recorded delivery on `channel` of the entity, if it is the earliest event of the record
-## that has not happened yet and, when `now_ms` is given, its recorded time has come. A take that
-## waits when it gets nothing passes the time; `try_take` does not, so that a poll a few
-## milliseconds early on virtual time still gets its message.
-fn deliver(slot: Slot, channel: String, now_ms: Int64, timed: Bool) -> Option[Delivery]
+## that has not happened yet and, when `timed`, its recorded time has come. A take that
+## waits when it gets nothing passes the time; `try_take` does not, so a poll gets its message as
+## soon as it is at the replay position.
+fn deliver(slot: Slot, channel: String, now_ticks: Int64, timed: Bool) -> Option[Delivery]
   fails Shutdown
   uses { State[Tape], Stderr } {
   st <- State[Tape]
   t = live_tape()
-  check_stuck(t, now_ms)
+  check_stuck(t, now_ticks)
   k = key_of(replayed_entity(slot), channel)
-  due = |n| !timed || (Map.get(t.lines, n) |> Option.map(|l| l.t_ms <= now_ms) |> Option.or(True))
+  due = |n| !timed || (Map.get(t.lines, n) |> Option.map(|l| ticks(l) <= now_ticks) |> Option.or(True))
   head(t, k) match {
     Some(n) where n == t.low && due(n) -> {
       st.set(consume(t, k, n))
@@ -879,20 +896,20 @@ fn await_turn(slot: Slot, k: String) -> () fails Shutdown uses { State[Tape], Cl
   loop again() {
     t = live_tape()
     if Map.is_empty(t.pending) || List.any(t.closed, |c| c == slot) { fail Shutdown }
-    now_ms = clock.now().to_unix_milliseconds()
-    low_ms = Map.get(t.lines, t.low) |> Option.map(|l| l.t_ms) |> Option.or(now_ms)
-    if shutting_down(t) && low_ms <= now_ms { fail Shutdown }
+    now_ticks = clock.now().to_unix_milliseconds()
+    low_ticks = Map.get(t.lines, t.low) |> Option.map(ticks) |> Option.or(now_ticks)
+    if shutting_down(t) && low_ticks <= now_ticks { fail Shutdown }
     head(t, k) match {
-      Some(n) where n == t.low && low_ms <= now_ms -> ()
+      Some(n) where n == t.low && low_ticks <= now_ticks -> ()
       Some(n) where n == t.low -> {
-        clock.sleep(sleep_ms(low_ms - now_ms))
+        clock.sleep(sleep_ms(low_ticks - now_ticks))
         again()
       }
       _ -> {
-        if now_ms < low_ms {
-          clock.sleep(sleep_ms(low_ms - now_ms))
-        } else if now_ms - low_ms > Int64.from_int(STUCK_MS) {
-          check_stuck(t, now_ms)
+        if now_ticks < low_ticks {
+          clock.sleep(sleep_ms(low_ticks - now_ticks))
+        } else if now_ticks - low_ticks > stuck_ticks() {
+          check_stuck(t, now_ticks)
         } else {
           clock.sleep(1)
         }
@@ -904,9 +921,9 @@ fn await_turn(slot: Slot, k: String) -> () fails Shutdown uses { State[Tape], Cl
 
 ## Diverges when the earliest event not yet replayed is more than STUCK_MS overdue: the node will not
 ## get there.
-fn check_stuck(t: Tape, now_ms: Int64) -> () fails Shutdown uses { State[Tape], Stderr } {
+fn check_stuck(t: Tape, now_ticks: Int64) -> () fails Shutdown uses { State[Tape], Stderr } {
   Map.get(t.pending, t.low) match {
-    Some(line) where now_ms - line.t_ms > Int64.from_int(STUCK_MS) -> {
+    Some(line) where now_ticks - ticks(line) > stuck_ticks() -> {
       diverge(Divergence(n: line.n, expected: describe(t, line), actual: "nothing within #{STUCK_MS} ms of virtual time"))
     }
     _ -> ()
@@ -920,7 +937,7 @@ fn shutting_down(t: Tape) -> Bool {
   }
 }
 
-fn sleep_ms(ms: Int64) -> Int { Int64.to_int(Int64.min(ms, 3600000)) }
+fn sleep_ms(ticks: Int64) -> Int { Int64.to_int(Int64.min(ticks, 1000000000)) }
 
 fn diverge(d: Divergence) -> Never fails Shutdown uses { State[Tape], Stderr } {
   st <- State[Tape]

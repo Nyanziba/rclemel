@@ -228,6 +228,26 @@ fn a_node_reads_the_times_it_read_when_it_was_recorded() {
 }
 
 @test
+fn two_deliveries_in_one_millisecond_both_read_that_millisecond() {
+  (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
+    quiet(|| {
+      Rcl.simulate(|| {
+        with tasks = Task.Group {
+          tasks.start(drive_pairs)
+          Layers.stack([Record(path: "two.rec")], two_stampers)
+        }
+      })
+    })
+  })
+  lines = Record.parse_record("two.rec", file_at(files, "two.rec"))
+  assert List.sort(published(lines)) == [1100, 2100, 3150, 4150]
+  ((_, err), _) = State.run(files, || with TestFileSystem {
+    State.run(StderrText(text: ""), || with TestStderr { Layers.simulate([Replay(path: "two.rec")], two_stampers) })
+  })
+  assert String.contains(err.text, "[replay] 8 events matched two.rec")
+}
+
+@test
 fn the_recorded_order_decides_which_task_goes_first() {
   lines = Record.parse_record(PATH, file(record_fusion()))
   assert replay_fusion(reorder(lines, False)) == "matched"
@@ -442,6 +462,39 @@ fn stopper() -> () fails Shutdown | RclError | CdrError {
       out.publish(Int32(data: -1))
     }
   }
+}
+
+## a=1 and b=2 at 100 ms, b=3 and a=4 at 150 ms, then shutdown at 200.
+fn drive_pairs() {
+  clock <- Clock
+  ros <- Ros
+  with Node(name: "pairs") {
+    with a = Publisher[Int32](topic: "a", qos: Qos.keep_last(10)), b = Publisher[Int32](topic: "b", qos: Qos.keep_last(10)) {
+      clock.sleep(100)
+      a.publish(Int32(data: 1))
+      b.publish(Int32(data: 2))
+      clock.sleep(50)
+      b.publish(Int32(data: 3))
+      a.publish(Int32(data: 4))
+      clock.sleep(50)
+    }
+  }
+  ros.shutdown()
+}
+
+## Two tasks, one per topic, that publish each message's data times 1000 plus the time it arrived.
+fn two_stampers() {
+  with Node(name: "two") {
+    with a = Subscription[Int32](topic: "a", qos: Qos.keep_last(10)), b = Subscription[Int32](topic: "b", qos: Qos.keep_last(10)), out = Publisher[Int32](topic: "out", qos: Qos.keep_last(10)) {
+      Task.all([|| stamp_each(a, out), || stamp_each(b, out)])
+      ()
+    }
+  }
+}
+
+fn stamp_each(sub: use Subscribe[Int32], out: use Publish[Int32]) {
+  clock <- Clock
+  Rcl.each(sub, |m| out.publish(Int32(data: m.data * 1000 + Int64.to_int(clock.now().to_unix_milliseconds()))))
 }
 
 fn add_server() {

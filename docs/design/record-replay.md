@@ -54,8 +54,10 @@ is the replay position.
   position, replay reports a divergence at the missing output.
 - Deliveries come at their recorded time. The node's `Clock` on replay is the virtual time plus the
   recording's start (`start_ms` in the header), so `Clock.now()` and `taken_at` read what they read
-  when the node was recorded (`test/record_test.emel` checks this with a record that starts at
-  5000 ms).
+  when the node was recorded. Replay runs TestClock in ticks of 1/1000 ms and the node's clock
+  divides them back, so a task that polls for its turn while another goes first in the same
+  millisecond does not move the millisecond the node reads. `test/record_test.emel` checks
+  `Clock.now()` with a record that starts at 5000 ms and with two deliveries in one millisecond.
 - Past the end of the record, a take returns nothing and a `wait` fails with `Shutdown`, as when the
   recorded run was stopped. A node that only polls with `try_take` and `Clock.sleep` never waits,
   so it runs on after the record ends; stop it with a timeout. A take also reports the stuck
