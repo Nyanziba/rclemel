@@ -63,17 +63,14 @@ pub fn send[M: Message](to: Topic[M], message: M) -> Out {
   Out(topic: to.name, cdr: message.encode())
 }
 
-## The bytes of a handler's reply: one publish record per message, in order. One concat over every
-## piece copies each CDR once.
+## The bytes of a handler's reply: one publish record per message, in order. The pieces go to one
+## concat, so each CDR is copied once.
 pub fn reply(outs: List[Out]) -> Bytes {
-  Bytes.concat(
-    List.flatten(
-      List.map(
-        outs,
-        |o| List.flatten([[tag("p")], field(Bytes.encode_utf8(o.topic)), field(o.cdr)]),
-      ),
-    ),
-  )
+  parts = List.fold(outs, from: [], f: |acc, o| {
+    topic = Bytes.encode_utf8(o.topic)
+    [o.cdr, le32(Bytes.size(o.cdr)), topic, le32(Bytes.size(topic)), tag("p"), ..acc]
+  })
+  Bytes.concat(List.reverse(parts))
 }
 
 # ---- Entry adapters: what C calls, one launch per call ----
@@ -123,7 +120,8 @@ pub fn handle[M: Message, E](app: fn(M) -> List[Out] fails E uses {}, cdr: Bytes
 }
 
 fn record(t: String, text: String) -> Bytes {
-  Bytes.concat([tag(t), ..field(Bytes.encode_utf8(text))])
+  body = Bytes.encode_utf8(text)
+  Bytes.concat([tag(t), le32(Bytes.size(body)), body])
 }
 
 fn qos_fields(qos: Qos) -> String {
@@ -134,11 +132,10 @@ fn tag(t: String) -> Bytes {
   Bytes.encode_utf8(t)
 }
 
-## A little-endian uint32 length, then the bytes, as two pieces for a concat.
-fn field(b: Bytes) -> List[Bytes] {
-  n = Bytes.size(b)
+## A length as a little-endian uint32.
+fn le32(n: Int) -> Bytes {
   Bytes.from_list(List.map([0, 8, 16, 24], |s| Int.bit_and(Int.shift_right(n, s), 255))) match {
-    Some(len) -> [len, b]
-    None      -> panic("a byte out of range")
+    Some(b) -> b
+    None    -> panic("a byte out of range")
   }
 }
