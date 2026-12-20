@@ -50,6 +50,27 @@ pub fn main() {
 Callbacks run as tasks until Ctrl-C, and `Ros.simulate` runs the same body on TestRos. The design is
 in [docs/design/ros-api.md](docs/design/ros-api.md); `./run.sh run -- turtle_ros` runs the example.
 
+## Lifecycle nodes
+
+`Lifecycle.run(on_transition, body)` (`src/lifecycle.emel`) makes the current node a managed node.
+It serves the services that `ros2 lifecycle` calls and publishes `~/transition_event`, on ordinary
+`Service` and `Publisher` entities, so it runs on both executors and on TestRos. Each transition runs
+`on_transition` with its step (`Configuring`, `Activating`, ...), and the returned `Success`,
+`Failure` or `Error` picks the next state, as in rcl_lifecycle's default state machine. A
+`LifecyclePublisher` drops what is published unless the node is active.
+
+```emela
+with Process, Rcl(executor: Events), Node(name: "lc_talker") {
+  Lifecycle.run(|_step| Success, || {
+    with chatter = LifecyclePublisher[StringMsg](topic: "lifecycle_chatter", qos: Qos.keep_last(10)) {
+      ...
+    }
+  })
+}
+```
+
+`./run.sh run -- lifecycle_talker`, then `ros2 lifecycle set /lc_talker configure` and `activate`.
+
 ## C-driven mode
 
 `main driven <node>` runs a C `main` and `rcl_wait` loop instead. The loop calls typed Emela fns
@@ -79,5 +100,7 @@ target/emela/native/main driven turtle    # the turtle again, driven from C
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
+- `./lifecycle_smoke.sh` checks lifecycle nodes with `ros2 lifecycle`, and compares the state
+  machine with rcl_lifecycle's through rclpy (`ROS_DOMAIN_ID=76`).
 - `./driven_smoke.sh` checks C-driven mode: the driver's structure, its command line, echo against
   demo_nodes_cpp and the turtle against turtlesim (`ROS_DOMAIN_ID=59`).
