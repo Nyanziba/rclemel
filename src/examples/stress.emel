@@ -199,8 +199,7 @@ pub fn reopen(executor: Executor) {
   }
 }
 
-## One tick, one answered call, and one call abandoned before its answer (freed when the client
-## closes).
+## One tick, one answered call, and one call cut at once by its timeout.
 fn reopen_round(
   add: use Serve[AddTwoIntsRequest, AddTwoIntsResponse],
   ask: use Call[AddTwoIntsRequest, AddTwoIntsResponse],

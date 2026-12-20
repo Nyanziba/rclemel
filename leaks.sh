@@ -10,16 +10,17 @@
 # no response ever comes for them). Each runs on Events, WaitSet and Events with the setters
 # refused (FAULT=unsupported: the wait-thread fallback), then gets SIGINT.
 # 1. EMELA_LEAK_CHECK: each run exits 0, not 99 (Emela objects still live at exit).
-# 2. Growth: the lowest VmRSS of the last third of the run exceeds that of the middle third by less
-#    than GROW_KB (slots and calls that never return to the free lists stay reachable, so the
-#    exit-time checks cannot see them; the lowest sample rides out heap churn).
+# 2. Growth: from the lowest VmRSS of the middle third of the run to that of the last third, less
+#    than GROW_KB_PER_MIN (slots and calls that never return to the free lists stay reachable, so
+#    the exit-time checks cannot see them; the lowest sample rides out heap churn).
 # 3. LeakSanitizer and memcheck: no leak at exit.
 cd "$(dirname "$0")" || exit 1
 source /opt/ros/lyrical/setup.bash
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM EMELA_LEAK_CHECK=1
 M=${M:-target/emela/native/main}
 SECS=${SECS:-40}
-GROW_KB=${GROW_KB:-1536}
+GROW_KB_PER_MIN=${GROW_KB_PER_MIN:-4096}
+[ "$SECS" -ge 15 ] || { echo "SECS must be at least 15"; exit 1; }
 LOG=$(mktemp -d)
 SO=$LOG/fault_inject.so
 INC=""
@@ -44,7 +45,7 @@ interrupt() {
   if [ "$sample" = 1 ]; then
     for _ in $(seq $((secs / 5))); do
       sleep 5
-      rss+=("$(awk '/VmRSS/ { print $2 }' /proc/$p/status)")
+      rss+=("$(awk '/VmRSS/ { print $2 }' /proc/$p/status 2>/dev/null || echo 0)")
     done
   else
     sleep "$secs"
@@ -107,13 +108,17 @@ growth() {
   shift 2
   [ -n "$fault" ] && pre="LD_PRELOAD=$SO"
   interrupt "$SECS" 1 env $fault $pre "$M" "$@"
-  local n=${#rss[@]} warm last
+  local n=${#rss[@]} warm last rate
   warm=$(printf '%s\n' "${rss[@]:$((n / 3)):$((2 * n / 3 - n / 3))}" | sort -n | head -1)
   last=$(printf '%s\n' "${rss[@]:$((2 * n / 3))}" | sort -n | head -1)
+  rate=$(((last - warm) * 60 / ((2 * n / 3 - n / 3) * 5)))
   echo "  $label: exit $code, VmRSS kB every 5 s: ${rss[*]} [$(tail -1 <<< "$out")]"
   fallback_check "$label" "$fault"
+  check "$label cycled until SIGINT ($n of $((SECS / 5)) samples)" \
+    "[ $n = $((SECS / 5)) ] && ! printf '%s\n' \"\${rss[@]}\" | grep -qx 0"
   check "$label exits 0 (not 99: no Emela object live at exit)" "[ $code = 0 ]"
-  check "$label grows $((last - warm)) kB from the middle to the last third (< $GROW_KB)" "[ $((last - warm)) -lt $GROW_KB ]"
+  check "$label grows $rate kB/min from the middle to the last third (< $GROW_KB_PER_MIN)" \
+    "[ $rate -lt $GROW_KB_PER_MIN ]"
 }
 
 # lsan LABEL FAULTENV ARGS...: the ASan build, cycling for 10 s.
