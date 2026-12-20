@@ -27,7 +27,8 @@ throwaway and live under `bench/zero-copy/` so the numbers can be rerun.
   `RMW_FASTRTPS_USE_QOS_FROM_XML=1` は data sharing 以外の既定（同期 publish など）も変えるため、
   対照を 2 つ取った。data sharing だけを切ると既定と同じ数字に戻り、同期 publish のまま
   data sharing を入れると改善が残った。効いているのは data sharing である。
-  `RMW_FASTRTPS_USE_QOS_FROM_XML=1` の下でも `verify.sh` は全部通った。
+  `RMW_FASTRTPS_USE_QOS_FROM_XML=1` の下でも `verify.sh` の各段（試験・ビルド・smoke）は全部通った
+  （終了コードではなく各段の出力で確認）。
 - **Emela 側の符号化が支配的になりうる。** `uint8` を 1 要素ずつ `Bytes` にして組み立てると、1 MiB あたり
   50〜115 ms かかる。transport の全コピーより桁違いに大きい。バイト列のフィールドは `Bytes` のまま 1 回で
   書く・読む API（`write_bytes`/`read_bytes`）が先に要る。
@@ -287,9 +288,11 @@ only one that makes loans worth their API cost.
 - In one process, `rcl_take_loaned_message` returned the very pointer the publisher borrowed
   (intra-participant delivery), so a single-process probe does not show inter-process behaviour.
 - `RMW_FASTRTPS_USE_QOS_FROM_XML=1` also drops rmw's other defaults (synchronous publish mode,
-  `PREALLOCATED_WITH_REALLOC` history). With the variable set, `./verify.sh` (ROS_DOMAIN_ID=72) passed on
-  this branch's base: the tests, the native build and the smoke runs with `std_msgs/String`
-  (unbounded) and `add_two_ints` services under both executors.
+  `PREALLOCATED_WITH_REALLOC` history). With the variable set, every step of `./verify.sh` (ROS_DOMAIN_ID=72)
+  succeeded on this branch's base, judged from each step's output and not from the script's
+  exit code: `emela check`, 29 tests on each target, the native build, the shim warnings, and the
+  smoke runs with `std_msgs/String` (unbounded) and `add_two_ints` services under both executors
+  (`results/verify-xml-qos.txt`).
 - Lyrical's rmw_fastrtps also has "buffer fields" (`rosidl_buffer_backend_registry`,
   `has_buffer_fields` in `publisher.cpp`), a newer mechanism for large buffers with pluggable
   backends. Not investigated here; it may be a better fit than loans for unbounded data.
