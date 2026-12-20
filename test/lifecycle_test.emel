@@ -2,7 +2,7 @@
 # `ros2 lifecycle set` does. Times are virtual milliseconds.
 
 import Lifecycle
-import Lifecycle.{Activating, Configuring, Error, ErrorProcessing, Failure, LifecyclePublisher, Outcome, Step, Success}
+import Lifecycle.{Activating, Configuring, Error, ErrorProcessing, Failure, LifecyclePublisher, Outcome, ShuttingDown, Step, Success}
 import LifecycleMsgs
 import LifecycleMsgs.{
   ChangeStateRequest,
@@ -36,12 +36,14 @@ fn note(line: String) -> () uses { State[List[String]] } {
   st.update(|l| List.append(l, [line]))
 }
 
-## Asks the node for the transition `label` (id 0: the node picks it by label, among the
-## transitions valid from its state), and notes the answer.
-fn set(label: String) {
+## Asks the node for the transition `label`, among those valid from its state.
+fn set(label: String) { request(0, label) }
+
+## Asks for the transition with `id` and `label`, and notes the answer.
+fn request(id: Int, label: String) {
   with change = Client[ChangeStateRequest, ChangeStateResponse](name: "~/change_state", qos: Qos.services()) {
     change.wait_for_service()
-    ok = change.call(ChangeStateRequest(transition: LifecycleMsgs.Transition(id: 0, label:))).success
+    ok = change.call(ChangeStateRequest(transition: LifecycleMsgs.Transition(id:, label:))).success
     note("#{label} #{ok}")
   }
 }
@@ -58,7 +60,7 @@ fn get() {
 ## through a LifecyclePublisher, and runs `drive` beside it in the same node.
 fn with_node(
   on_transition: fn(Step) -> Outcome uses { State[List[String]], Clock },
-  drive: fn() -> () fails CdrError | Shutdown | RclError uses { State[List[String]], Clock, Async, Port, Wait, NodeScope },
+  drive: fn() -> () fails CdrError | Shutdown | RclError uses { State[List[String]], Clock, Async, Port, Wait, NodeScope, Ros },
 ) -> (List[String], Sim.World) fails CdrError | Shutdown | RclError uses { Async } {
   ((_, world), notes) = State.run([], || {
     Rcl.simulate(|| {
@@ -254,4 +256,58 @@ fn available_transitions_are_those_from_the_current_state() {
     }
   })
   assert labels == ["configure [1]", "shutdown [5]"]
+}
+
+@test
+fn a_request_names_its_transition_by_label_and_by_id_only_when_the_label_is_empty() {
+  (notes, _) = with_node(|_| Success, || {
+    request(1, "activate")
+    get()
+    request(1, "")
+    get()
+  })
+  assert notes == ["activate False", "unconfigured [1]", " True", "inactive [2]"]
+}
+
+@test
+fn an_error_while_shutting_down_from_active_is_processed_from_active() {
+  (notes, _) = with_node(|step| {
+    note("step #{step}")
+    step match {
+      ShuttingDown(_) -> Error
+      _ -> Success
+    }
+  }, || {
+    set("configure")
+    set("activate")
+    set("shutdown")
+    get()
+  })
+  assert List.drop(notes, 4) == [
+    "step ShuttingDown(from: Active)",
+    "step ErrorProcessing(from: Active)",
+    "shutdown False",
+    "unconfigured [1]",
+  ]
+}
+
+@test
+fn shutdown_interrupts_a_step_that_is_still_running() {
+  stuck = |_| {
+    clock <- Clock
+    note("step started")
+    clock.sleep(100000)
+    note("step finished")
+    Success
+  }
+  (notes, _) = with_node(stuck, || {
+    ros <- Ros
+    clock <- Clock
+    with tasks = Task.Group {
+      tasks.start(|| set("configure") escape { Shutdown -> () })
+      clock.sleep(100)
+      ros.shutdown()
+    }
+  })
+  assert notes == ["step started"]
 }

@@ -33,7 +33,7 @@ import LifecycleMsgs.{
   TransitionDescription,
   TransitionEvent,
 }
-import Rcl.{NodeScope, Port, Publish, Publisher, PublisherSpec, RclError, Service, Shutdown, Slot}
+import Rcl.{NodeScope, Port, Publish, Publisher, PublisherSpec, RclError, Ros, Service, Shutdown, Slot}
 import Rcl.Interface.{Message, TypeName}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
@@ -79,8 +79,10 @@ pub opaque type Machine(current: Int)
 ## Serves the lifecycle of the current node until shutdown, and runs `body` beside it. Each
 ## transition that `~/change_state` asks for runs `on_transition` with its step, one transition at a
 ## time; a transition that is not valid from the current state is refused and changes nothing.
-## `body` sees the lifecycle (`LifecyclePublisher`, `is_active`). Returns when `body` has returned
-## and the services have stopped at shutdown.
+## `body` sees the lifecycle (`LifecyclePublisher`, `is_active`). Returns at shutdown, after
+## interrupting `body` and any step still running; a failure of `body` or of a service ends the run
+## with that failure. Shutdown runs no step: a node stopped by SIGINT is not shut down through
+## `ShuttingDown`.
 pub fn run[E, R](
   on_transition: fn(Step) -> Outcome uses { R },
   body: fn() -> () fails E uses { State[Machine], R },
@@ -89,14 +91,16 @@ pub fn run[E, R](
     with get = Service[GetStateRequest, GetStateResponse](name: "~/get_state", qos: Qos.services()), states = Service[GetAvailableStatesRequest, GetAvailableStatesResponse](name: "~/get_available_states", qos: Qos.services()) {
       with available = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_available_transitions", qos: Qos.services()), graph = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_transition_graph", qos: Qos.services()) {
         State.run(Machine(current: UNCONFIGURED), || {
-          Task.all([
-            || Rcl.serve(change, |req| ChangeStateResponse(success: change_state(events, req.transition, on_transition))),
-            || Rcl.serve(get, |_| GetStateResponse(current_state: state_msg(current()))),
-            || Rcl.serve(states, |_| GetAvailableStatesResponse(available_states: List.map(STATES, |(id, _)| state_msg(id)))),
-            || Rcl.serve(available, |_| GetAvailableTransitionsResponse(available_transitions: edges_from(current()))),
-            || Rcl.serve(graph, |_| GetAvailableTransitionsResponse(available_transitions: List.map(GRAPH, describe))),
-            body,
-          ])
+          ros <- Ros
+          with tasks = Task.Group {
+            tasks.start(|| Rcl.serve(change, |req| ChangeStateResponse(success: change_state(events, req.transition, on_transition))))
+            tasks.start(|| Rcl.serve(get, |_| GetStateResponse(current_state: state_msg(current()))))
+            tasks.start(|| Rcl.serve(states, |_| GetAvailableStatesResponse(available_states: List.map(STATES, |(id, _)| state_msg(id)))))
+            tasks.start(|| Rcl.serve(available, |_| GetAvailableTransitionsResponse(available_transitions: edges_from(current()))))
+            tasks.start(|| Rcl.serve(graph, |_| GetAvailableTransitionsResponse(available_transitions: List.map(GRAPH, describe))))
+            tasks.start(body)
+            ros.wait_for_shutdown()
+          }
         })
         ()
       }
@@ -104,7 +108,8 @@ pub fn run[E, R](
   }
 }
 
-## Whether the node is active. False during every step, deactivating included.
+## Whether the node is active. False during every step, activating and deactivating included (rclcpp
+## turns its publishers on and off inside those steps).
 pub fn is_active() -> Bool uses { State[Machine] } { current() == ACTIVE }
 
 ## A publisher that sends only while the node is active (`is_active`), and drops what is published
@@ -204,12 +209,12 @@ fn edges_from(state: Int) -> List[TransitionDescription] {
   GRAPH |> List.filter(|e| e.start == state) |> List.map(describe)
 }
 
-## The transition a change_state request names, if it is valid from `state`: by id, or by label when
-## the id is 0 (as rclcpp_lifecycle reads the request).
+## The transition a change_state request names, if it is valid from `state`: by label, or by id when
+## the label is empty (as rclpy and rclcpp_lifecycle read the request).
 fn requested(state: Int, wanted: LifecycleMsgs.Transition) -> Option[Edge] {
   GRAPH
   |> List.find(|e| {
-    e.start == state && e.id < 10 && (if wanted.id == 0 { e.label == wanted.label } else { e.id == wanted.id })
+    e.start == state && e.id < 10 && (if wanted.label == "" { e.id == wanted.id } else { e.label == wanted.label })
   })
 }
 

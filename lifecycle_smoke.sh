@@ -64,15 +64,21 @@ if want table; then
   reference > "$LOG/ref" 2>&1 & R=$!
   $M lifecycle_talker > "$LOG/talker_table" 2>&1 & T=$!
   sleep 2
-  for step in start configure activate deactivate cleanup shutdown; do
+  for node in rcl_lifecycle_ref lc_talker; do
+    timeout 15 ros2 service call /$node/change_state lifecycle_msgs/srv/ChangeState '{transition: {id: 1, label: activate}}' 2>&1 | grep -o 'success=[A-Za-z]*' > "$LOG/mixed_$node"
+  done
+  check "id 1 with label activate: answered as rcl_lifecycle does ($(cat "$LOG/mixed_rcl_lifecycle_ref"))" \
+    "[ -s $LOG/mixed_rcl_lifecycle_ref ] && diff $LOG/mixed_rcl_lifecycle_ref $LOG/mixed_lc_talker > /dev/null"
+  for pair in "start 1 unconfigured" "configure 2 inactive" "activate 3 active" "deactivate 2 inactive" "cleanup 1 unconfigured" "shutdown 4 finalized"; do
+    set -- $pair; step=$1; expect="state $2 $3"
     if [ $step != start ]; then
       lc set /rcl_lifecycle_ref $step > /dev/null
       lc set /lc_talker $step > /dev/null
     fi
     machine /rcl_lifecycle_ref > "$LOG/ref_$step" 2>&1
     machine /lc_talker > "$LOG/ours_$step" 2>&1
-    check "after $step: the same states and transitions as rcl_lifecycle ($(head -1 "$LOG/ours_$step"), $(wc -l < "$LOG/ours_$step") lines)" \
-      "grep -q '^get_transition_graph' $LOG/ref_$step && diff $LOG/ref_$step $LOG/ours_$step > $LOG/diff_$step"
+    check "after $step: $expect, the same states and transitions as rcl_lifecycle ($(wc -l < "$LOG/ours_$step") lines)" \
+      "[ \"\$(head -1 $LOG/ref_$step)\" = '$expect' ] && grep -q '^get_transition_graph' $LOG/ref_$step && diff $LOG/ref_$step $LOG/ours_$step > $LOG/diff_$step"
   done
   kill -INT $T $R; wait $T; t=$?
   check "the talker ends with exit 0 on SIGINT (got $t)" "[ $t = 0 ]"
@@ -97,7 +103,7 @@ if want cli; then
     "grep -q 'label: configure' $LOG/event && grep -A2 'start_state' $LOG/event | grep -q unconfigured && grep -A2 'goal_state' $LOG/event | grep -q configuring"
   check "get: inactive [2]" "[ \"\$(lc get /lc_talker)\" = 'inactive [2]' ]"
   timeout 4 ros2 topic echo /lifecycle_chatter std_msgs/msg/String --no-daemon > "$LOG/inactive" 2>&1
-  check "inactive: nothing on lifecycle_chatter in 4 s" "! grep -q 'Lifecycle HelloWorld' $LOG/inactive"
+  check "inactive: nothing on lifecycle_chatter in 4 s" "! grep -qiE 'Lifecycle HelloWorld|error|exception' $LOG/inactive"
   check "set activate: Transitioning successful" "lc set /lc_talker activate | grep -q 'Transitioning successful'"
   check "get: active [3]" "[ \"\$(lc get /lc_talker)\" = 'active [3]' ]"
   timeout 5 ros2 topic echo /lifecycle_chatter std_msgs/msg/String --no-daemon > "$LOG/active" 2>&1
@@ -105,7 +111,7 @@ if want cli; then
     "grep -q 'Lifecycle HelloWorld' $LOG/active"
   check "set deactivate: Transitioning successful" "lc set /lc_talker deactivate | grep -q 'Transitioning successful'"
   timeout 4 ros2 topic echo /lifecycle_chatter std_msgs/msg/String --no-daemon > "$LOG/deactivated" 2>&1
-  check "deactivated: nothing on lifecycle_chatter in 4 s" "! grep -q 'Lifecycle HelloWorld' $LOG/deactivated"
+  check "deactivated: nothing on lifecycle_chatter in 4 s" "! grep -qiE 'Lifecycle HelloWorld|error|exception' $LOG/deactivated"
   check "set shutdown: Transitioning successful" "lc set /lc_talker shutdown | grep -q 'Transitioning successful'"
   check "get: finalized [4]" "[ \"\$(lc get /lc_talker)\" = 'finalized [4]' ]"
   kill -INT $T; wait $T; t=$?
