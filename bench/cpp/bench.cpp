@@ -300,7 +300,7 @@ static int subscribe(int argc, char **argv) {
   seqs.reserve(count);
   lat.reserve(count);
   long bad = 0;
-  int64_t first_ns = 0, last_ns = 0, cpu_first = 0;
+  int64_t first_ns = 0, last_ns = 0, cpu_first = 0, cpu_last = 0;
   auto sub = node->create_subscription<Msg>("bench/oneway", qos(), [&](const Msg &m) {
     int64_t t = now_ns();
     if (m.data.size() < STAMP) {
@@ -318,13 +318,14 @@ static int subscribe(int argc, char **argv) {
       cpu_first = cpu_ns();
     }
     last_ns = t;
+    cpu_last = cpu_ns();
     seqs.push_back(seq);
     lat.push_back(t - read_i64(m, 8));
   });
   rclcpp::executors::SingleThreadedExecutor exec;
   exec.add_node(node);
   while (rclcpp::ok() && long(lat.size()) < count) exec.spin_once(std::chrono::milliseconds(100));
-  int64_t cpu = lat.empty() ? 0 : cpu_ns() - cpu_first;
+  int64_t cpu = cpu_last - cpu_first;
   std::ostringstream o;
   o << R"({"role":"sub","got":)" << lat.size() << R"(,"bad":)" << bad << R"(,"first_ns":)" << first_ns
     << R"(,"last_ns":)" << last_ns << R"(,"cpu_ns":)" << cpu << R"(,"rss_kb":)" << rss_kb()
@@ -406,6 +407,10 @@ static int stages(int argc, char **argv) {
   auto node = std::make_shared<rclcpp::Node>("bench_stages");
   auto pub = node->create_publisher<Msg>("bench/oneway", qos());
   std::this_thread::sleep_for(std::chrono::milliseconds(SETTLE_MS));
+  if (pub->get_subscription_count() == 0) {
+    line(R"({"role":"stages","error":"no subscriber matched"})");
+    return 3;
+  }
   Msg m = payload(size, false);
   rclcpp::Serialization<Msg> ser;
   rclcpp::SerializedMessage cdr;

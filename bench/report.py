@@ -123,12 +123,16 @@ def cell_errors(c, settings):
         _, _, dup = one_way_samples(r, settings["warmup"], count)
         if dup:
             errs.append(f"duplicates {dup}")
+    if c["scenario"] in ("pubcall_shm", "pubcall_udp") and r.get("failed"):
+        errs.append(f"rcl refused {r['failed']} calls")
     if c["scenario"] == "stages":
         for side in ("rclcpp", "emela"):
             if not r.get(side):
                 errs.append(f"{side} printed nothing")
             elif r[side].get("failed"):
                 errs.append(f"{side} failed {r[side]['failed']}")
+            if not (r.get(f"{side}_sink") or {}).get("taken"):
+                errs.append(f"{side}: the sink took nothing, so publish may not have reached DDS")
     if c["scenario"] == "micro" and r and r.get("port_calls") != len(r.get("batch_ns", [])) * r.get("batch", 0):
         errs.append(f"port saw {r.get('port_calls')} of {len(r.get('batch_ns', [])) * r.get('batch', 0)} publishes")
     return errs
@@ -139,6 +143,8 @@ def main():
     cells = [json.loads(l) for l in (run / "cells.jsonl").read_text().splitlines() if l.strip()]
     cond = json.loads((run / "conditions.json").read_text())
     settings = cond["settings"]
+    if not cells:
+        sys.exit(f"{run}: no cells")
     loads = [c["loadavg_before"][0] for c in cells]
     noisy = cond["profile"] != "full" or max(loads) > NOISY_LOAD
 
@@ -372,17 +378,25 @@ def suspend_section(cells, by, settings):
                     f"{summary([pct(x, .99) / 1000 for x in calls])[1]} | {summary([max(x) / 1000 for x in calls])[1]} | "
                     f"{summary([len(x) for x in calls])[1]} | {summary([r.get('failed') for r in runs])[1]} | "
                     f"{'; '.join(errs)[:120] or '-'} |")
-        out += ["", "A stall cell with no call near 100 ms and no failure means the profile did not take "
-                "effect or the reader acknowledged anyway: it then measured nothing about stalls.", ""]
+        out.append("")
+        for c in by.get(("stall", "rcl", 100), []):
+            calls = (c.get("result") or {}).get("call_ns") or []
+            slow = sum(1 for x in calls if x >= 90_000_000)
+            failed = (c.get("result") or {}).get("failed", 0)
+            verdict = ("reproduced" if slow or failed else
+                       "not reproduced: no call took 90 ms or more and none failed, so the profile did not "
+                       "take effect or the reader acknowledged anyway")
+            out.append(f"Stall, repeat {c['repeat']}: {verdict} ({slow} calls of 90 ms or more, {failed} refused).")
+        out.append("")
     micro = [c for c in cells if c["scenario"] == "micro"]
     if micro:
         out += ["### 3a: micro, ns per publish through null ports, one pinned core", "",
                 "V0 `fn` all the way down, V1 both operations `suspend fn` resumed on the spot, V2 V0 plus a "
                 "pass-through port layer, V3 V0 plus one background task per message, timed until the port "
                 "has seen every publish of the batch. Batches of 10,000 publishes of 16 B. Median and p99 are "
-                "over a run's batches, then the median over runs (range over runs). Mallocs per publish need "
-                "bench/build/libmalloc_count.so; an allocator that does not call malloc is not counted.", "",
-                "| variant | median ns | p99 ns | mallocs per publish | max RSS MiB | median vs V0 |",
+                "over a run's batches, then the median over runs (range over runs). Objects per publish come from "
+                "the -DEMELA_ALLOC_STATS build: all batches minus one batch, over the publishes between.", "",
+                "| variant | median ns | p99 ns | objects allocated per publish | max RSS MiB | median vs V0 |",
                 "|---|---|---|---|---|---|"]
         med = {}
         for v in ("v0", "v1", "v2", "v3"):
@@ -390,8 +404,7 @@ def suspend_section(cells, by, settings):
             per = [[t / r["batch"] for t in r["batch_ns"]] for r in runs]
             m, mt = summary([statistics.median(x) for x in per])
             _, pt = summary([pct(x, 0.99) for x in per])
-            n = [r["mallocs"] / max(1, r["port_calls"]) if r.get("mallocs", -1) >= 0 else None for r in runs]
-            _, nt = summary(n)
+            _, nt = summary([c.get("allocs_per_publish") for c in micro if c["impl"] == v])
             _, rt = summary([c["maxrss_kb"] / 1024 for c in micro if c["impl"] == v and c.get("maxrss_kb")])
             med[v] = m
             ratio = f"{100 * (m / med['v0'] - 1):+.0f} %" if m is not None and med.get("v0") else "n/a"

@@ -1,4 +1,3 @@
-#include <dlfcn.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,12 +28,6 @@ int64_t rclemel_bench_rss_kb(void) {
     if (sscanf(line, "VmRSS: %ld", &kb) == 1) break;
   fclose(f);
   return kb;
-}
-
-/* malloc, calloc and realloc calls so far, when bench/build/libmalloc_count.so is preloaded, or -1. */
-int64_t rclemel_bench_mallocs(void) {
-  int64_t (*count)(void) = (int64_t (*)(void))dlsym(RTLD_DEFAULT, "bench_malloc_count");
-  return count ? count() : -1;
 }
 
 /* The port of the micro benchmark of `publish` (src/bench/suspend.emel). It adds up what it is

@@ -24,9 +24,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CPP = ROOT / "bench/build/bench"
-MALLOC_COUNT = ROOT / "bench/build/libmalloc_count.so"
 PY = ROOT / "bench/py/bench_py.py"
 MAIN = ROOT / "target/emela/native/main"
+# The same program built with -DEMELA_ALLOC_STATS: its runtime prints allocation counts at exit.
+MAIN_ALLOC = ROOT / "target/emela/native-alloc/main"
 DOMAIN = os.environ.get("ROS_DOMAIN_ID", "69")
 
 PROFILES = {
@@ -260,6 +261,7 @@ def run_rtt(impl, size, prof, pin, logdir):
             elif line.startswith("{"):
                 result = json.loads(line)
                 break
+        ping.stop(grace=5)
     return {"result": result, "dut": usage(begin, end), **cell.outcome()}
 
 
@@ -309,14 +311,26 @@ def run_pubcall(size, prof, extra_env, logdir, depth=10, topic="bench/oneway", r
 
 
 def run_micro(variant, prof, logdir):
-    cmd = ["/usr/bin/time", "-f", "maxrss_kb %M", MAIN, "bench", "micro", variant, prof["micro_batches"], 10000]
+    """Times the variant on the normal build, then counts objects allocated per publish on the
+    -DEMELA_ALLOC_STATS build: the total of a run of all batches minus that of a run of one batch."""
+    batches = prof["micro_batches"]
     with Cell(logdir) as cell:
-        p = cell.start("micro", cmd, MICRO_CPU, {"LD_PRELOAD": str(MALLOC_COUNT)})
+        p = cell.start("micro", ["/usr/bin/time", "-f", "maxrss_kb %M", MAIN, "bench", "micro", variant, batches, 10000],
+                       MICRO_CPU)
         result = p.json(time.monotonic() + 600)
         p.stop(wait_s=30, grace=10)
+        totals = []
+        for n in (1, batches):
+            a = cell.start(f"alloc_{n}", [MAIN_ALLOC, "bench", "micro", variant, n, 10000], MICRO_CPU)
+            a.json(time.monotonic() + 600)
+            a.stop(wait_s=30, grace=10)
+            lines = (logdir / f"alloc_{n}.stderr").read_text().splitlines()
+            totals.append(next((int(l.split()[1]) for l in lines if l.startswith("emela-alloc-total")), None))
     stderr = (logdir / "micro.stderr").read_text().splitlines()
     rss = [int(l.split()[1]) for l in stderr if l.startswith("maxrss_kb")]
-    return {"result": result, "maxrss_kb": rss[0] if rss else None, **cell.outcome()}
+    per = (totals[1] - totals[0]) / ((batches - 1) * 10000) if None not in totals and batches > 1 else None
+    return {"result": result, "maxrss_kb": rss[0] if rss else None, "alloc_totals": totals,
+            "allocs_per_publish": per, **cell.outcome()}
 
 
 def run_fifo(logdir):
@@ -397,7 +411,7 @@ def rotated(xs, k):
 def settle(limit, max_s=120):
     """Waits until the 1-minute load average is below `limit`, at most `max_s`. Returns seconds waited."""
     t0 = time.monotonic()
-    while limit is not None and loadavg()[0] >= limit and time.monotonic() - t0 < max_s:
+    while limit is not None and loadavg()[0] > limit and time.monotonic() - t0 < max_s:
         time.sleep(5)
     return round(time.monotonic() - t0, 1)
 
@@ -423,7 +437,14 @@ def plan_cells(prof, scenarios, echo_impls, way_impls):
     return plan
 
 
+def exit_on_signal(signum, _frame):
+    raise SystemExit(f"run.py: signal {signum}")
+
+
 def main():
+    # Turn SIGTERM and SIGHUP into SystemExit, so the open cell stops its programs on the way out.
+    signal.signal(signal.SIGTERM, exit_on_signal)
+    signal.signal(signal.SIGHUP, exit_on_signal)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--profile", choices=PROFILES, default="smoke")
     ap.add_argument("--repeats", type=int)
@@ -442,7 +463,7 @@ def main():
     if args.sizes:
         prof["sizes"] = [int(s) for s in args.sizes.split(",")]
         prof["throughput_sizes"] = [s for s in prof["throughput_sizes"] if s in prof["sizes"]] or prof["sizes"][:1]
-    for exe in (CPP, MAIN, MALLOC_COUNT):
+    for exe in (CPP, MAIN, MAIN_ALLOC):
         if not exe.exists():
             sys.exit(f"missing {exe}: run bench/run.sh, which builds it")
     scenarios = args.scenarios.split(",")

@@ -135,14 +135,12 @@ fn int_arg(i: Int) -> Int {
 }
 
 ## What the benchmark reads from the process and from C: CLOCK_MONOTONIC (the clock the rclcpp and
-## rclpy programs stamp with), the process's CPU time and RSS, the micro port's call count, and the
-## malloc count of bench/build/libmalloc_count.so when it is preloaded.
+## rclpy programs stamp with), the process's CPU time and RSS, and the micro port's call count.
 effect Probe {
   fn now_ns() -> Int64
   fn cpu_ns() -> Int64
   fn rss_kb() -> Int64
   fn sunk_calls() -> Int64
-  fn mallocs() -> Int64
 }
 
 handler Probes: Probe {
@@ -153,8 +151,6 @@ handler Probes: Probe {
   fn rss_kb() { c_rss_kb() }
 
   fn sunk_calls() { c_sunk_calls() }
-
-  fn mallocs() { c_mallocs() }
 }
 
 @external(c, "./bench/clock.c", "rclemel_bench_now_ns")
@@ -168,9 +164,6 @@ fn c_rss_kb() -> Int64
 
 @external(c, "./bench/clock.c", "rclemel_bench_sunk_calls")
 fn c_sunk_calls() -> Int64
-
-@external(c, "./bench/clock.c", "rclemel_bench_mallocs")
-fn c_mallocs() -> Int64
 
 fn now_ns() -> Int64 {
   probe <- Probe
@@ -271,6 +264,7 @@ type Tally(
   first_ns: Int64,
   last_ns: Int64,
   cpu_first: Int64,
+  cpu_last: Int64,
   seq: List[Int64],
   lat_ns: List[Int64],
 )
@@ -293,6 +287,7 @@ fn receive(executor: Executor, size: Int, count: Int, warmup: Int) {
         first_ns: zero,
         last_ns: zero,
         cpu_first: zero,
+        cpu_last: zero,
         seq: [],
         lat_ns: [],
       )
@@ -315,6 +310,7 @@ fn receive(executor: Executor, size: Int, count: Int, warmup: Int) {
                   first_ns: if t.got == 0 { at_ns } else { t.first_ns },
                   cpu_first: if t.got == 0 { probe.cpu_ns() } else { t.cpu_first },
                   last_ns: at_ns,
+                  cpu_last: probe.cpu_ns(),
                   seq: [m.seq, ..t.seq],
                   lat_ns: [at_ns - m.sent_ns, ..t.lat_ns],
                   ..t,
@@ -324,7 +320,7 @@ fn receive(executor: Executor, size: Int, count: Int, warmup: Int) {
           }
         }
       }
-      cpu = probe.cpu_ns() - t.cpu_first
+      cpu = t.cpu_last - t.cpu_first
       seqs = List.join(List.map(List.reverse(t.seq), Int64.to_string), ",")
       lats = List.join(List.map(List.reverse(t.lat_ns), Int64.to_string), ",")
       console.print_line(
@@ -442,12 +438,12 @@ fn median(xs: List[Int64]) -> Int64 {
 ## #48's micro case (src/bench/suspend.emel): `batches` batches of `batch` publishes of 16 bytes,
 ## each batch timed in total nanoseconds. V3's batch runs until the port has seen all of its
 ## publishes, so it includes running the tasks, not only starting them. The JSON also carries the
-## port's call count and the malloc count over all batches (-1 without the preloaded counter).
+## port's call count. Objects allocated per publish come from a build with -DEMELA_ALLOC_STATS
+## (bench/run.py), whose runtime prints its allocation counts at exit.
 fn micro(variant: Option[String], batches: Int, batch: Int) -> String {
   probe <- Probe
   cdr = Stamped.zeros(16)
   calls0 = probe.sunk_calls()
-  mallocs0 = probe.mallocs()
   ns = variant match {
     Some("v0") -> with NullPort, FnPublisher { fn_batches(batches, batch, cdr, False) }
     Some("v1") -> with NullSuspendPort, SuspendPublisher { suspend_batches(batches, batch, cdr) }
@@ -459,14 +455,13 @@ fn micro(variant: Option[String], batches: Int, batch: Int) -> String {
     }
     _          -> []
   }
-  mallocs = probe.mallocs() - mallocs0
   calls = probe.sunk_calls() - calls0
   name = variant match {
     Some(v) -> v
     None    -> ""
   }
   totals = List.join(List.map(ns, Int64.to_string), ",")
-  "{\"role\":\"micro\",\"variant\":\"#{name}\",\"batch\":#{batch},\"batch_ns\":[#{totals}],\"port_calls\":#{Int64.to_string(calls)},\"mallocs\":#{Int64.to_string(if mallocs0 < Int64.from_int(0) { mallocs0 } else { mallocs })}}"
+  "{\"role\":\"micro\",\"variant\":\"#{name}\",\"batch\":#{batch},\"batch_ns\":[#{totals}],\"port_calls\":#{Int64.to_string(calls)}}"
 }
 
 fn fn_batches(batches: Int, batch: Int, cdr: Bytes, drain: Bool) -> List[Int64] {

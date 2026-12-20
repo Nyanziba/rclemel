@@ -73,7 +73,7 @@ def subscribe(size, count, warmup):
     """Takes until `count` messages after the warmup have arrived, or until SIGINT."""
     node = rclpy.create_node("bench_sub")
     seqs, lat = [], []
-    tally = {"bad": 0, "first_ns": 0, "last_ns": 0, "cpu_first": 0}
+    tally = {"bad": 0, "first_ns": 0, "last_ns": 0, "cpu_first": 0, "cpu_last": 0}
 
     def on_message(m):
         t = time.monotonic_ns()
@@ -88,7 +88,7 @@ def subscribe(size, count, warmup):
             return
         if not lat:
             tally["first_ns"], tally["cpu_first"] = t, time.process_time_ns()
-        tally["last_ns"] = t
+        tally["last_ns"], tally["cpu_last"] = t, time.process_time_ns()
         seqs.append(seq)
         lat.append(t - sent)
 
@@ -101,7 +101,7 @@ def subscribe(size, count, warmup):
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     out = {"role": "sub", "got": len(lat), "bad": tally["bad"], "first_ns": tally["first_ns"],
-           "last_ns": tally["last_ns"], "cpu_ns": time.process_time_ns() - tally["cpu_first"] if lat else 0,
+           "last_ns": tally["last_ns"], "cpu_ns": tally["cpu_last"] - tally["cpu_first"],
            "rss_kb": rss_kb(), "seq": seqs, "lat_ns": lat}
     print(json.dumps(out), flush=True)
 

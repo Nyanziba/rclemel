@@ -30,7 +30,7 @@ CLOCK_MONOTONIC. The size of a cell is the length of `data`, from 16 B to 4 MiB.
 | `stages` | rclcpp `bench stages` and `main bench publish_cost`, each with a matched sink | ns per publish at each layer (below) |
 | `pubcall_shm`, `pubcall_udp`, `stall` | rclcpp `bench pubcall`: the time of each `rcl_publish_serialized_message` | median, p99, max, refused calls (#48, below) |
 | `suspend_1khz`, `suspend_flood` | Events publisher and subscriber; `publish` direct (V0) or behind a `suspend fn` (V1), 100 B and 64 KiB | one-way latency, sent rate, publisher CPU per message (#48) |
-| `micro` | `main bench micro v0..v3`, null ports, pinned to CPU 2, batches of 10,000 | ns per publish, mallocs per publish, max RSS (#48) |
+| `micro` | `main bench micro v0..v3`, null ports, pinned to CPU 2, batches of 10,000 | ns per publish, objects allocated per publish, max RSS (#48) |
 | `fifo` | `main bench fifo`: rounds of 100 tasks sleeping 5 ms from the same turn | rounds that woke out of start order (#48) |
 
 The round trip uses one measuring program for every implementation, as Apex.AI's
@@ -80,10 +80,11 @@ the user decided those measurements settle it. The suite runs all four:
    (V0) or through `Send`, one `suspend fn` resumed on the spot over the real publisher (V1).
 4. `fifo` checks whether the real runtime wakes tasks whose sleeps end together in start order.
 
-Gaps against the document: live objects are not countable in Emela 0.29, so the micro case reports
-malloc calls per publish (through `bench/build/libmalloc_count.so`, preloaded) and max RSS; and the
-end-to-end V1 has one suspending layer, because making the port's `publish` suspend would change
-`Port` in the library.
+The micro case counts objects allocated per publish on a second build,
+`target/emela/native-alloc/main`, compiled with `-DEMELA_ALLOC_STATS`: its runtime prints its
+allocation counts at exit, and the count of a run of one batch is subtracted from that of all
+batches. Timing uses the normal build. The gap against the document: the end-to-end V1 has one
+suspending layer, because making the port's `publish` suspend would change `Port` in the library.
 
 ## How to read a result
 
@@ -96,7 +97,8 @@ end-to-end V1 has one suspending layer, because making the port's `publish` susp
   NOISY unless the profile is `full` and the load before every cell was below 1.0.
 - Errors, at the top of the report, list per cell: a missing result, a non-zero exit, a process
   killed after SIGINT, wrong-size, undecodable or duplicated messages, publishes or rcl calls that
-  failed, and a micro run whose port did not see every publish. Subscribers record every sequence
+  failed (except in `stall`, where they are the measurement), a `stages` side whose sink took
+  nothing, and a micro run whose port did not see every publish. Subscribers record every sequence
   number, and the report counts each once, so a duplicate cannot hide a loss. A latency is only
   meaningful when its losses are 0.
 - A subscriber stops after its count or at SIGINT, which `run.py` sends a few seconds after the
@@ -113,7 +115,8 @@ end-to-end V1 has one suspending layer, because making the port's `publish` susp
 the domain (`ROS_DOMAIN_ID`, 69 by default), CPU pinning, CPU model, kernel, load, git commit, the
 emela version and the compiler flags. Emela's native build compiles with `cc -O2`; the rclcpp
 program is a CMake Release build (`-O3`). `--pin` puts the program under test on CPUs 2,3 and the
-measuring program on 4,5 with `taskset`; the #48 cells always pin, one CPU per process.
+measuring program on 4,5 with `taskset`. The `suspend_*` cells always pin, one CPU per process
+(publisher 2, subscriber 4), and `micro` always runs on CPU 2.
 
 ## Not included
 

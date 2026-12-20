@@ -17,6 +17,9 @@ export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-69} FASTDDS_BUILTIN_TRANSPORTS=${FASTDDS_B
 source /opt/ros/lyrical/setup.bash
 
 ./run.sh build > bench/build.log 2>&1 || { tail -20 bench/build.log; exit 1; }
+# The micro case counts allocations on a second build whose runtime prints them at exit.
+EMELA_CC_EXTRA="${EMELA_CC_EXTRA:-} -DEMELA_ALLOC_STATS" ./run.sh build --out-dir target/emela/native-alloc \
+  >> bench/build.log 2>&1 || { tail -20 bench/build.log; exit 1; }
 cmake -S bench/cpp -B bench/build -DCMAKE_BUILD_TYPE=Release > bench/cmake.log 2>&1
 cmake --build bench/build -j4 >> bench/cmake.log 2>&1 || { tail -20 bench/cmake.log; exit 1; }
 # A venv for matplotlib only; it sees the system packages (rclpy). --without-pip because Debian's
