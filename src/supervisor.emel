@@ -93,7 +93,11 @@ pub fn main(config_path: String) {
   ()
 }
 
+## Stops every node and waits for them. A second SIGINT or SIGTERM is ignored from here on, so the
+## stop finishes instead of the base handler ending the supervisor and orphaning the children.
 fn stop_all(log_dir: String, names: List[String]) {
+  os <- Processes
+  os.ignore_stop_signals()
   List.each(names, |name| dispatch(log_dir, name, Cmd(command: Stop)))
   drain(log_dir, names)
 }

@@ -118,11 +118,13 @@ failure only, else null). A child that `waitpid` reports as already reaped (ECHI
 exit code -1.
 
 On shutdown (SIGINT, SIGTERM) the services end, every node gets `Stop`, and the supervisor keeps
-ticking until no node is Running or Stopping. The same stop runs when the supervisor ends on an
+ticking until no node is Running or Stopping. During that drain it ignores further SIGINT and
+SIGTERM, so a second Ctrl-C does not end it halfway and orphan the children; it finishes stopping.
+SIGKILL is the way out. The same stop runs when the supervisor ends on an
 RclError (a service that cannot open, for one), which then ends `main` with that error. A request
 that cannot be decoded, or whose client left before the response, costs one stderr line and the
 supervisor goes on. A SIGKILL of the supervisor skips that: direct
-children get SIGTERM from the kernel, grandchildren do not.
+children get SIGTERM from the kernel, grandchildren get nothing.
 
 ## Decisions and alternatives
 

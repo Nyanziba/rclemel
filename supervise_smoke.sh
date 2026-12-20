@@ -114,11 +114,13 @@ check "the event says killed by signal 9" 'events ticker | grep -q "\"signal\":9
 
 START=$SECONDS
 kill -INT $S
+sleep 0.2
+kill -INT $S
 LIMIT=$((STOP_TIMEOUT_S * 2 + 1))
 for _ in $(seq $((LIMIT * 10))); do alive $S || break; sleep 0.1; done
 if alive $S; then kill -KILL $S; fi
 wait $S; CODE=$?
-check "SIGINT: the supervisor exits 0 within ${LIMIT}s (exit $CODE after $((SECONDS - START))s)" '[ "$CODE" = 0 ] && [ $((SECONDS - START)) -le $LIMIT ]'
+check "SIGINT twice: the supervisor still drains and exits 0 within ${LIMIT}s (exit $CODE after $((SECONDS - START))s)" '[ "$CODE" = 0 ] && [ $((SECONDS - START)) -le $LIMIT ]'
 none_alive() {
   for p in "${PIDS[@]}"; do alive "$p" && return 1; done
   ! pgrep -f "$CRASHER" > /dev/null && ! pgrep -f "$LEFTOVER" > /dev/null

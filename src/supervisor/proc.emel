@@ -22,6 +22,8 @@ pub effect Processes {
   ## non-ASCII bytes and control characters other than newline and tab replaced by `?`. "" when the
   ## file cannot be read.
   fn tail(path: String, max_bytes: Int) -> String
+  ## Sets SIGINT and SIGTERM to ignored in the supervisor. Children reset every signal on spawn.
+  fn ignore_stop_signals() -> ()
 }
 
 ## The host's processes, through proc.c.
@@ -53,6 +55,11 @@ pub handler Posix: Processes {
   }
 
   fn tail(path, max_bytes) { sv_tail(path, max_bytes) }
+
+  fn ignore_stop_signals() {
+    _ = sv_ignore_stop_signals()
+    ()
+  }
 }
 
 @external(c, "./proc.c", "sv_spawn")
@@ -66,6 +73,9 @@ fn sv_reap(pid: Int64) -> Int
 
 @external(c, "./proc.c", "sv_tail")
 fn sv_tail(path: String, max_bytes: Int) -> String
+
+@external(c, "./proc.c", "sv_ignore_stop_signals")
+fn sv_ignore_stop_signals() -> Int
 
 @external(c, "./proc.c", "sv_strerror")
 fn sv_strerror(errnum: Int) -> String

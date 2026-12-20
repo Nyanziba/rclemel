@@ -22,6 +22,7 @@ int32_t sv_signal(int64_t pid, int32_t sig);
 int32_t sv_reap(int64_t pid);
 char *sv_tail(const char *path, int32_t max_bytes);
 char *sv_strerror(int32_t errnum);
+int32_t sv_ignore_stop_signals(void);
 
 static int write_all(int fd, const char *p, size_t n) {
   while (n > 0) {
@@ -189,3 +190,12 @@ char *sv_tail(const char *path, int32_t max_bytes) {
 }
 
 char *sv_strerror(int32_t errnum) { return strdup(strerror(errnum)); }
+
+int32_t sv_ignore_stop_signals(void) {
+  struct sigaction ign;
+  memset(&ign, 0, sizeof ign);
+  ign.sa_handler = SIG_IGN;
+  sigemptyset(&ign.sa_mask);
+  int r = sigaction(SIGINT, &ign, NULL);
+  return sigaction(SIGTERM, &ign, NULL) == 0 && r == 0 ? 0 : -errno;
+}
