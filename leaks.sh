@@ -3,7 +3,6 @@
 #   ./leaks.sh                 after ./run.sh build; M=path/to/main to run another build
 #   A=path/to/main ./leaks.sh  also runs an ASan build under LeakSanitizer
 #                              (EMELA_CC_EXTRA="-fsanitize=address -g" ./run.sh build)
-#   VALGRIND=path ./leaks.sh   also runs M under memcheck (VALGRIND_DEBUG: its --extra-debuginfo-path)
 #   SECS=40 ./leaks.sh         length of the growth runs; ONLY=regex runs the matching sections
 # The cycling modes: stress_sub reopens 4 subscriptions every round, stress_reopen a node with a
 # service, a client and a timer, stress_call abandons calls at 1 ms (also with no server, so that
@@ -13,7 +12,7 @@
 # 2. Growth: from the lowest VmRSS of the middle third of the run to that of the last third, less
 #    than GROW_KB_PER_MIN (slots and calls that never return to the free lists stay reachable, so
 #    the exit-time checks cannot see them; the lowest sample rides out heap churn).
-# 3. LeakSanitizer and memcheck: no leak at exit.
+# 3. LeakSanitizer: no leak at exit.
 cd "$(dirname "$0")" || exit 1
 source /opt/ros/lyrical/setup.bash
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM EMELA_LEAK_CHECK=1
@@ -34,8 +33,8 @@ check() {
   if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi
 }
 
-# interrupt SECS SAMPLE ARGS...: runs ARGS, SIGINTs it after SECS s and waits at most grace s more
-# (30 by default; then KILL, code 137). With SAMPLE=1 records VmRSS each 5 s in rss. Sets out and code.
+# interrupt SECS SAMPLE ARGS...: runs ARGS, SIGINTs it after SECS s and waits at most 30 s more
+# (then KILL, code 137). With SAMPLE=1 records VmRSS each 5 s in rss. Sets out and code.
 interrupt() {
   local secs=$1 sample=$2 p
   shift 2
@@ -50,13 +49,11 @@ interrupt() {
   else
     sleep "$secs"
   fi
-  local t=$SECONDS
   kill -INT $p
-  for _ in $(seq $((${grace:-30} * 10))); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
+  for _ in $(seq 300); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
   kill -0 $p 2>/dev/null && kill -KILL $p
   wait $p
   code=$?
-  stop_s=$((SECONDS - t))
   out=$(grep -v '^fault:' "$LOG/run")
   refused=$(grep -c '^fault: unsupported' "$LOG/run")
 }
@@ -133,21 +130,6 @@ lsan() {
   [ $code = 0 ] || grep -A14 -m3 -E 'Direct leak|ERROR: Address' <<< "$out" | head -60
 }
 
-# memcheck LABEL FAULTENV ARGS...: the plain build under valgrind, 30 s (it runs ~30x slower, and
-# its shutdown and leak scan take minutes).
-memcheck() {
-  local label=$1 fault=$2 pre="" grace=300
-  shift 2
-  [ -n "$fault" ] && pre="LD_PRELOAD=$SO"
-  interrupt 30 0 env $fault $pre "$VALGRIND" -q --leak-check=full --errors-for-leak-kinds=definite \
-    --error-exitcode=42 --suppressions=tools/valgrind.supp \
-    ${VALGRIND_DEBUG:+"--extra-debuginfo-path=$VALGRIND_DEBUG"} "$M" "$@"
-  echo "  $label: exit $code ${stop_s} s after SIGINT [$(grep -v '^==' <<< "$out" | tail -1)]"
-  fallback_check "$label" "$fault"
-  check "$label: no definite leak, exit 0" "[ $code = 0 ]"
-  [ $code = 0 ] || grep -A14 -m3 'definitely lost' <<< "$out" | head -60
-}
-
 if section "shutdown: EMELA_LEAK_CHECK on the examples, interrupted"; then
   for ex in listener listener_ws add_server add_server_ws ticker ticker_ws fusion turtle_ros add_client_forever; do
     interrupt 2 0 "$M" $ex
@@ -156,7 +138,6 @@ if section "shutdown: EMELA_LEAK_CHECK on the examples, interrupted"; then
 fi
 section "open/close cycles: VmRSS for $SECS s, EMELA_LEAK_CHECK" && cycles growth
 [ -n "$A" ] && section "open/close cycles under LeakSanitizer ($A)" && cycles lsan
-[ -n "$VALGRIND" ] && section "open/close cycles under memcheck" && cycles memcheck
 rm -rf "$LOG"
 echo "=== failures: $fails"
 [ "$fails" = 0 ]

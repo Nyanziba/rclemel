@@ -72,4 +72,4 @@ in `~/.emela/bin/emela`.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
   It also refuses the on-new-data setters, so Events falls back to the wait thread.
 - `./leaks.sh` checks for leaks over open/close cycles and at shutdown: `EMELA_LEAK_CHECK` and
-  memory growth, plus LeakSanitizer with `A=` (an ASan build) and memcheck with `VALGRIND=`.
+  memory growth, plus LeakSanitizer with `A=` (an ASan build).
