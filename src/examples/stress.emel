@@ -1,13 +1,13 @@
 # stress: load for the wake protocol (stress.sh drives it). `flood` publishes as fast as it can;
 # `churn` runs subscribers that cut every wait short with a 1 ms Task.timeout (a cancel racing the
 # DDS thread's completion) and reopen their subscription every round (the callback is cleared while
-# samples arrive), next to a 10 ms timer; `drain` takes from a 1000-deep queue and spends about
-# 0.15 ms of arithmetic on each message, next to a 10 ms timer (a backlog it cannot clear must not
-# starve the timer); `hammer` calls add_two_ints with 1 ms timeouts; `reopen` opens and closes a
-# node with a service, a client and a timer every round (leaks.sh watches its memory). SIGINT may
-# land anywhere: each mode prints its counts and exits 0 when it ends on Shutdown. `late_us` is the mean of a tick's
-# actual minus expected call time. `lost_wakeup` calls `slow_adds` twice at once and interrupts the
-# call that the response wakes before it runs; the other call must still be answered.
+# samples arrive), next to a 10 ms timer; `drain` takes from a 1000-deep queue and spends about 0.15
+# ms of arithmetic on each message, next to a 10 ms timer (a backlog it cannot clear must not starve
+# the timer); `hammer` calls add_two_ints with 1 ms timeouts; `reopen` opens and closes a node with
+# a service, a client and a timer every round (leaks.sh watches its memory). SIGINT may land
+# anywhere: each mode prints its counts and exits 0 when it ends on Shutdown. `late_us` is the mean
+# of a tick's actual minus expected call time. `lost_wakeup` calls `slow_adds` twice at once and
+# interrupts the call that the response wakes before it runs; the other call must still be answered.
 
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import Rcl.{

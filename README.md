@@ -50,6 +50,14 @@ pub fn main() {
 Callbacks run as tasks until Ctrl-C, and `Ros.simulate` runs the same body on TestRos. The design is
 in [docs/design/ros-api.md](docs/design/ros-api.md); `./run.sh run -- turtle_ros` runs the example.
 
+## C-driven mode
+
+`main driven <node>` runs a C `main` and `rcl_wait` loop instead. The loop calls typed Emela fns
+through the entry adapters of `Rcl.Driven` (`@entry(Driven.on_tick)`), one launch per sample or
+tick, and publishes what they send. Node logic is then a pure function of one message or of the
+latest samples, with no state in Emela. See
+[docs/design/c-driven.md](docs/design/c-driven.md) and `src/examples/turtle_driven.emel`.
+
 ## Build, run, test
 
 Needs Linux, ROS 2 Lyrical in `/opt/ros/lyrical` (`setup/install_ros2_lyrical.sh`) and Emela 0.29.1
@@ -60,6 +68,7 @@ in `~/.emela/bin/emela`.
 ./run.sh run -- listener        # and in another shell: ./run.sh run -- talker
 ./run.sh run -- ticker_ws       # the same node on the WaitSet executor; see src/main.emel for all
 ./run.sh test                   # node logic on TestRos: no ROS graph needed
+target/emela/native/main driven turtle    # the turtle again, driven from C
 ```
 
 ## Checks
@@ -73,3 +82,5 @@ in `~/.emela/bin/emela`.
   It also refuses the on-new-data setters, so Events falls back to the wait thread.
 - `./leaks.sh` checks for leaks over open/close cycles and at shutdown: `EMELA_LEAK_CHECK` and
   memory growth, plus LeakSanitizer with `A=` (an ASan build).
+- `./driven_smoke.sh` checks C-driven mode: the driver's structure, its command line, echo against
+  demo_nodes_cpp and the turtle against turtlesim (`ROS_DOMAIN_ID=59`).

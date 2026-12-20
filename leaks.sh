@@ -34,7 +34,8 @@ check() {
 }
 
 # interrupt SECS SAMPLE ARGS...: runs ARGS, SIGINTs it after SECS s and waits at most 30 s more
-# (then KILL, code 137). With SAMPLE=1 records VmRSS each 5 s in rss. Sets out and code.
+# (then KILL, code 137). With SAMPLE=1 records VmRSS each 5 s in rss (0 once the process is
+# gone). Sets out, code, and lived (1 if it was still running at SIGINT).
 interrupt() {
   local secs=$1 sample=$2 p
   shift 2
@@ -49,6 +50,8 @@ interrupt() {
   else
     sleep "$secs"
   fi
+  lived=0
+  kill -0 $p 2>/dev/null && lived=1
   kill -INT $p
   for _ in $(seq 300); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
   kill -0 $p 2>/dev/null && kill -KILL $p
@@ -118,8 +121,8 @@ growth() {
   rate=$(((last - warm) * 60 / ((2 * n / 3 - n / 3) * 5)))
   echo "  $label: exit $code, VmRSS kB every 5 s: ${rss[*]} [$(tail -1 <<< "$out")]"
   fallback_check "$label" "$fault"
-  check "$label cycled until SIGINT ($n of $((SECS / 5)) samples)" \
-    "[ $n = $((SECS / 5)) ] && ! printf '%s\n' \"\${rss[@]}\" | grep -qx 0"
+  check "$label cycled until SIGINT" \
+    "[ $lived = 1 ] && ! printf '%s\n' \"\${rss[@]}\" | grep -qx 0"
   check "$label exits 0 (not 99: no Emela object live at exit)" "[ $code = 0 ]"
   check "$label grows $rate kB/min from the middle to the last third (< $GROW_KB_PER_MIN)" \
     "[ $rate -lt $GROW_KB_PER_MIN ]"

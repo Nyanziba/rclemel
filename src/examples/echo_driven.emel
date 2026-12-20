@@ -1,0 +1,23 @@
+# echo_driven: a C-driven node (docs/design/c-driven.md). The C driver hands each message on
+# /chatter to `upper` (through `@entry(Driven.on_message)` in main.emel) and publishes what it
+# sends: the text in capitals on /chatter_upper. `main driven echo`.
+
+import Rcl.Driven
+import Rcl.Driven.{Out, Table, Topic}
+import Rcl.Qos
+import StdMsgs.{StringMsg}
+
+pub const CHATTER: Topic[StringMsg] = Topic(name: "chatter")
+pub const UPPER: Topic[StringMsg] = Topic(name: "chatter_upper")
+
+pub fn table() -> Table {
+  Driven.table(
+    "emela_echo",
+    [Driven.each(CHATTER, Qos.keep_last(10)), Driven.publisher(UPPER, Qos.keep_last(10))],
+  )
+}
+
+## One message in, the same text in capitals out.
+pub fn upper(m: StringMsg) -> List[Out] {
+  [Driven.send(UPPER, StringMsg(data: String.to_ascii_uppercase(m.data)))]
+}
