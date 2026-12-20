@@ -9,6 +9,7 @@ M=$PWD/target/emela/native/main
 D=$(mktemp -d /tmp/supervise_smoke.XXXXXX)
 CRASHER=crasher_$$
 SLEEP=1000.$$
+LEFTOVER="sleep 100[0-3]\.$$"
 STOP_TIMEOUT_S=2
 FAILS=0
 PIDS=()
@@ -52,6 +53,13 @@ call() { timeout 20 ros2 service call "/supervisor/$1" std_srvs/srv/Trigger > "$
 
 events() { grep "\"node\":\"$1\"" "$D/logs/events.jsonl" 2>/dev/null; }
 
+# boom_tails <node>: how many of its events have a tail line that is exactly "boom".
+boom_tails() {
+  events "$1" | python3 -c '
+import json, sys
+print(sum("boom" in json.loads(l)["tail"].split("\n") for l in sys.stdin if json.loads(l)["tail"]))'
+}
+
 alive() { kill -0 "$1" 2>/dev/null; }
 
 cat > "$D/config.json" <<EOF
@@ -59,10 +67,12 @@ cat > "$D/config.json" <<EOF
   "log_dir": "$D/logs",
   "nodes": [
     { "name": "ticker", "cmd": ["$M", "ticker"], "respawn": "on_failure", "stop_timeout_ms": ${STOP_TIMEOUT_S}000 },
-    { "name": "crasher", "cmd": ["sh", "-c", "echo boom >&2; sleep 0.3; exit 3", "$CRASHER"],
+    { "name": "crasher", "cmd": ["sh", "-c", "printf 'b%sm\\\\n' oo >&2; sleep 0.3; exit 3", "$CRASHER"],
       "respawn": "on_failure", "respawn_delay_ms": 200, "respawn_max_retries": 2, "stop_timeout_ms": ${STOP_TIMEOUT_S}000 },
     { "name": "clean", "cmd": ["sh", "-c", "exit 0"], "respawn": "on_failure", "stop_timeout_ms": ${STOP_TIMEOUT_S}000 },
-    { "name": "sleeper", "cmd": ["sleep", "$SLEEP"], "autostart": false, "stop_timeout_ms": ${STOP_TIMEOUT_S}000 }
+    { "name": "sleeper", "cmd": ["sleep", "$SLEEP"], "autostart": false, "stop_timeout_ms": ${STOP_TIMEOUT_S}000 },
+    { "name": "tree", "cmd": ["sh", "-c", "sleep 1001.$$ & exec sleep 1002.$$"], "stop_timeout_ms": ${STOP_TIMEOUT_S}000 },
+    { "name": "stubborn", "cmd": ["sh", "-c", "trap '' INT; exec sleep 1003.$$"], "stop_timeout_ms": 500 }
   ]
 }
 EOF
@@ -73,8 +83,8 @@ S=$!
 check "status answers" 'wait_until 30 true'
 check "crasher ends failed after 3 starts and 2 retries" \
   'wait_until 15 "[ \"\$(field crasher state)\" = failed ]" && [ "$(field crasher starts)" = 3 ] && [ "$(field crasher retries)" = 2 ]'
-check "events.jsonl has 3 crasher exits with code 3 and boom in the tail" \
-  '[ "$(events crasher | grep -c "\"reason\":\"exit code 3\".*boom")" = 3 ]'
+check "events.jsonl has 3 crasher exits with code 3 and a boom line in the tail" \
+  '[ "$(events crasher | grep -c "\"reason\":\"exit code 3\"")" = 3 ] && [ "$(boom_tails crasher)" = 3 ]'
 check "clean ends stopped after 1 start" '[ "$(field clean state)" = stopped ] && [ "$(field clean starts)" = 1 ]'
 
 call sleeper/start
@@ -86,6 +96,11 @@ check "sleeper restart gives a new pid and the old one is gone" \
 NEW=$(field sleeper pid); PIDS+=("$NEW")
 call sleeper/stop
 check "sleeper stop stops it and its pid is gone" 'wait_until 10 "[ \"\$(field sleeper state)\" = stopped ]" && ! alive "$NEW"'
+call sleeper/start
+check "sleeper starts again and runs into the shutdown" 'wait_until 10 "[ \"\$(field sleeper state)\" = running ]"'
+PIDS+=("$(field sleeper pid)")
+check "tree and stubborn run" 'status && [ "$(field tree state)" = running ] && [ "$(field stubborn state)" = running ]'
+PIDS+=("$(field tree pid)" "$(field stubborn pid)")
 
 check "ticker runs" 'status && [ "$(field ticker state)" = running ]'
 TICKER=$(field ticker pid); PIDS+=("$TICKER")
@@ -106,9 +121,11 @@ wait $S; CODE=$?
 check "SIGINT: the supervisor exits 0 within ${LIMIT}s (exit $CODE after $((SECONDS - START))s)" '[ "$CODE" = 0 ] && [ $((SECONDS - START)) -le $LIMIT ]'
 none_alive() {
   for p in "${PIDS[@]}"; do alive "$p" && return 1; done
-  ! pgrep -f "$CRASHER" > /dev/null && ! pgrep -f "sleep $SLEEP" > /dev/null
+  ! pgrep -f "$CRASHER" > /dev/null && ! pgrep -f "$LEFTOVER" > /dev/null
 }
-check "no child is left (pids ${PIDS[*]})" none_alive
+check "no child is left, grandchildren included (pids ${PIDS[*]})" none_alive
+check "events.jsonl has stubborn's exit from the shutdown, by SIGTERM after the ignored SIGINT" \
+  'events stubborn | grep "\"failure\":false" | grep -q "\"signal\":15"'
 
 if [ $FAILS -gt 0 ]; then
   echo "--- supervisor output"; cat "$D/supervisor.out"
