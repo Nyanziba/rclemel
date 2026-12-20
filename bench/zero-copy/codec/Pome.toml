@@ -1,0 +1,7 @@
+[pome]
+name = "github.com/Nyanziba/zc15codec"
+version = "0.1.0"
+emela = "0.29.1"
+
+[build]
+target = "native"

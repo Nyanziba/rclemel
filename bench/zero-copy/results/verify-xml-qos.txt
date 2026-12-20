@@ -1,0 +1,30 @@
+# RMW_FASTRTPS_USE_QOS_FROM_XML=1 ROS_DOMAIN_ID=72 flock /tmp/rclemel-heavy.lock ./verify.sh (2026-12-20, base 4abbeb2)
+=== emela check
+exit 0
+=== emela test --target js (no ROS, no C)
+test TurtleTest.the_node_commands_from_the_latest_pose ... ok
+
+test result: ok. 29 passed; 0 failed; 0 filtered out
+=== emela test --target native (no ROS headers or libraries)
+test TurtleTest.the_node_commands_from_the_latest_pose ... ok
+
+test result: ok. 29 passed; 0 failed; 0 filtered out
+=== native build with rcl
+exit 0
+-rwxr-xr-x 1 oedo oedo 1230608 Dec 20 03:44 target/emela/native/main
+=== gcc -fsyntax-only -Wall -Wextra on the shim
+exit 0
+=== smoke on ROS_DOMAIN_ID=72: Events and WaitSet; SIGINT stops; exit codes are the program's
+listener <- ticker: publisher exit 0, listener exit 0, heard 5: I heard: [Hello World: 1]
+listener_ws <- ticker_ws: publisher exit 0, listener exit 0, heard 5: I heard: [Hello World: 1]
+listener_ws <- ticker: publisher exit 0, listener exit 0, heard 5: I heard: [Hello World: 1]
+listener <- ticker_ws: publisher exit 0, listener exit 0, heard 5: I heard: [Hello World: 1]
+add_server: client exit 0 (Result of add_two_ints: 5), server exit 0 
+add_server_ws: client exit 0 (Result of add_two_ints: 5), server exit 0 
+client with no server (expect the 1 s Task.timeout):
+add_two_ints did not answer in time
+exit 0
+SIGINT while a client waits for a server that never comes (wait_for_service resolves with Shutdown):
+shut down while waiting for the service
+exit 0
+DONE

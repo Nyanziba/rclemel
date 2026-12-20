@@ -1,0 +1,115 @@
+date 2026-12-20T05:22:14+09:00 host DESKTOP-2KSOD0H nproc 20
+######## rep 1 default load 4.59 4.46 2.95
+## Blob64K ser size=65544 got=200 pub_copies/msg=2.00 sub_copies/msg=4.00
+  pub_cost n=200 min=91.0 p50=144.8 p90=169.3 p99=367.1 max=393.8 us
+  latency ser 65544B bad=0 n=200 min=224.7 p50=333.6 p90=407.0 p99=539.5 max=596.9 us
+## Blob64K typed size=65544 got=200 pub_copies/msg=3.00 sub_copies/msg=3.00
+  pub_cost n=200 min=86.7 p50=142.6 p90=164.7 p99=332.6 max=391.8 us
+  latency typed 65544B bad=0 n=200 min=205.3 p50=314.2 p90=389.9 p99=589.7 max=652.3 us
+## Blob64K loan size=65544 got=200 pub_copies/msg=2.00 sub_copies/msg=2.00
+  pub_cost n=200 min=83.3 p50=111.3 p90=245.7 p99=284.7 max=298.8 us
+  latency loan 65544B bad=0 n=200 min=164.5 p50=256.2 p90=346.7 p99=457.8 max=461.2 us
+## Blob64K view size=65544 got=200 pub_copies/msg=2.00 sub_copies/msg=1.00
+  pub_cost n=200 min=76.2 p50=106.5 p90=181.2 p99=284.3 max=300.2 us
+  latency view 65544B bad=0 n=200 min=157.2 p50=233.5 p90=315.3 p99=394.2 max=454.2 us
+## Blob1M ser size=1048584 got=200 pub_copies/msg=2.28 sub_copies/msg=4.00
+  pub_cost n=200 min=263.4 p50=345.8 p90=408.3 p99=710.0 max=723.2 us
+  latency ser 1048584B bad=0 n=200 min=1663.5 p50=12187.7 p90=12832.6 p99=22986.7 max=23013.9 us
+## Blob1M typed size=1048584 got=200 pub_copies/msg=3.32 sub_copies/msg=3.00
+  pub_cost n=200 min=353.9 p50=440.4 p90=745.6 p99=1265.2 max=1295.3 us
+  latency typed 1048584B bad=0 n=200 min=599.9 p50=11529.6 p90=12006.6 p99=22685.9 max=22973.1 us
+## Blob1M loan size=1048584 got=200 pub_copies/msg=2.25 sub_copies/msg=2.00
+  pub_cost n=200 min=278.3 p50=344.5 p90=529.9 p99=1102.4 max=1259.2 us
+  latency loan 1048584B bad=0 n=200 min=671.2 p50=11175.2 p90=11439.1 p99=12497.7 max=22506.1 us
+## Blob1M view size=1048584 got=200 pub_copies/msg=2.28 sub_copies/msg=1.00
+  pub_cost n=200 min=267.1 p50=335.4 p90=559.8 p99=1133.7 max=1217.6 us
+  latency view 1048584B bad=0 n=200 min=432.6 p50=11063.4 p90=11369.5 p99=43502.9 max=44472.9 us
+## Blob4M ser size=4194312 got=200 pub_copies/msg=2.50 sub_copies/msg=4.00
+  pub_cost n=200 min=869.5 p50=1019.7 p90=1443.4 p99=2735.7 max=3322.7 us
+  latency ser 4194312B bad=0 n=200 min=5247.4 p50=16579.7 p90=29002.2 p99=76245.9 max=78514.3 us
+## Blob4M typed size=4194312 got=200 pub_copies/msg=3.39 sub_copies/msg=3.00
+  pub_cost n=200 min=1089.5 p50=1266.5 p90=1543.8 p99=3221.2 max=3798.9 us
+  latency typed 4194312B bad=0 n=200 min=7401.3 p50=17568.1 p90=31029.1 p99=107242.4 max=107624.1 us
+## Blob4M loan size=4194312 got=200 pub_copies/msg=2.21 sub_copies/msg=2.00
+  pub_cost n=200 min=885.3 p50=1060.2 p90=1526.8 p99=3253.4 max=4683.0 us
+  latency loan 4194312B bad=0 n=200 min=1328.1 p50=11019.2 p90=34268.4 p99=106544.4 max=107105.3 us
+## Blob4M view size=4194312 got=200 pub_copies/msg=2.20 sub_copies/msg=1.00
+  pub_cost n=200 min=796.8 p50=941.3 p90=1346.7 p99=2421.4 max=2430.8 us
+  latency view 4194312B bad=0 n=200 min=912.9 p50=10330.1 p90=21469.9 p99=108790.1 max=115625.5 us
+######## rep 1 xml load 3.93 4.32 2.98
+## Blob64K ser size=65544 got=200 pub_copies/msg=1.00 sub_copies/msg=3.00
+  pub_cost n=200 min=36.6 p50=64.9 p90=77.4 p99=125.2 max=132.0 us
+  latency ser 65544B bad=0 n=200 min=153.0 p50=211.0 p90=261.8 p99=406.1 max=552.2 us
+## Blob64K typed size=65544 got=200 pub_copies/msg=2.00 sub_copies/msg=2.00
+  pub_cost n=200 min=38.0 p50=60.3 p90=96.2 p99=164.9 max=234.6 us
+  latency typed 65544B bad=0 n=200 min=138.9 p50=220.4 p90=284.1 p99=421.2 max=494.0 us
+## Blob64K loan size=65544 got=200 pub_copies/msg=1.00 sub_copies/msg=1.00
+  pub_cost n=200 min=30.6 p50=59.9 p90=82.2 p99=139.0 max=274.8 us
+  latency loan 65544B bad=0 n=200 min=124.0 p50=191.2 p90=243.7 p99=385.7 max=420.8 us
+## Blob64K view size=65544 got=200 pub_copies/msg=1.00 sub_copies/msg=0.00
+  pub_cost n=200 min=23.7 p50=41.3 p90=63.2 p99=234.0 max=253.3 us
+  latency view 65544B bad=0 n=200 min=78.5 p50=144.9 p90=222.7 p99=320.2 max=341.8 us
+## Blob1M ser size=1048584 got=200 pub_copies/msg=1.00 sub_copies/msg=3.00
+  pub_cost n=200 min=98.4 p50=121.5 p90=174.2 p99=430.8 max=475.7 us
+  latency ser 1048584B bad=0 n=200 min=716.4 p50=932.6 p90=1156.5 p99=1595.2 max=1680.7 us
+## Blob1M typed size=1048584 got=200 pub_copies/msg=2.00 sub_copies/msg=2.00
+  pub_cost n=200 min=171.0 p50=233.2 p90=389.8 p99=977.6 max=1183.2 us
+  latency typed 1048584B bad=0 n=200 min=394.4 p50=544.8 p90=758.3 p99=1463.7 max=2381.0 us
+## Blob1M loan size=1048584 got=200 pub_copies/msg=1.00 sub_copies/msg=1.00
+  pub_cost n=200 min=119.7 p50=173.2 p90=208.5 p99=478.4 max=495.2 us
+  latency loan 1048584B bad=0 n=200 min=289.7 p50=420.5 p90=560.1 p99=926.9 max=1137.0 us
+## Blob1M view size=1048584 got=200 pub_copies/msg=1.00 sub_copies/msg=0.00
+  pub_cost n=200 min=124.6 p50=161.9 p90=196.0 p99=517.0 max=791.6 us
+  latency view 1048584B bad=0 n=200 min=226.6 p50=316.6 p90=453.2 p99=838.7 max=1024.0 us
+## Blob4M ser size=4194312 got=200 pub_copies/msg=1.00 sub_copies/msg=3.00
+  pub_cost n=200 min=458.6 p50=524.1 p90=629.4 p99=1948.6 max=2217.4 us
+  latency ser 4194312B bad=0 n=200 min=4503.1 p50=5113.3 p90=5795.8 p99=7836.6 max=8576.6 us
+## Blob4M typed size=4194312 got=200 pub_copies/msg=2.00 sub_copies/msg=2.00
+  pub_cost n=200 min=746.2 p50=826.1 p90=1019.4 p99=2285.6 max=3643.0 us
+  latency typed 4194312B bad=0 n=200 min=1452.3 p50=1612.8 p90=1901.3 p99=4703.7 max=7818.6 us
+## Blob4M loan size=4194312 got=200 pub_copies/msg=1.00 sub_copies/msg=1.00
+  pub_cost n=200 min=404.6 p50=458.8 p90=514.4 p99=1744.0 max=1759.7 us
+  latency loan 4194312B bad=0 n=200 min=827.3 p50=977.4 p90=1141.8 p99=3751.5 max=4507.3 us
+## Blob4M view size=4194312 got=200 pub_copies/msg=1.00 sub_copies/msg=0.00
+  pub_cost n=200 min=441.6 p50=504.4 p90=615.1 p99=2004.7 max=2004.7 us
+  latency view 4194312B bad=0 n=200 min=597.8 p50=698.9 p90=846.7 p99=2356.7 max=2397.6 us
+######## rep 1 xml-ds-off load 3.45 4.14 2.99
+## Blob64K ser size=65544 got=200 pub_copies/msg=2.00 sub_copies/msg=4.00
+  pub_cost n=200 min=86.7 p50=125.8 p90=150.0 p99=415.9 max=442.5 us
+  latency ser 65544B bad=0 n=200 min=179.5 p50=295.4 p90=365.7 p99=551.5 max=627.4 us
+## Blob64K typed size=65544 got=200 pub_copies/msg=3.00 sub_copies/msg=3.00
+  pub_cost n=200 min=74.5 p50=112.9 p90=142.0 p99=195.9 max=272.5 us
+  latency typed 65544B bad=0 n=200 min=171.9 p50=264.9 p90=335.5 p99=552.8 max=556.0 us
+## Blob64K loan size=65544 got=200 pub_copies/msg=2.00 sub_copies/msg=2.00
+  pub_cost n=200 min=59.4 p50=105.6 p90=133.5 p99=265.5 max=345.9 us
+  latency loan 65544B bad=0 n=200 min=135.2 p50=245.0 p90=320.9 p99=475.6 max=551.9 us
+## Blob64K view size=65544 got=200 pub_copies/msg=2.00 sub_copies/msg=1.00
+  pub_cost n=200 min=58.5 p50=103.9 p90=137.0 p99=185.6 max=209.7 us
+  latency view 65544B bad=0 n=200 min=121.6 p50=230.6 p90=313.3 p99=419.8 max=468.6 us
+## Blob1M ser size=1048584 got=200 pub_copies/msg=2.63 sub_copies/msg=4.00
+  pub_cost n=200 min=244.9 p50=310.2 p90=359.5 p99=782.0 max=934.5 us
+  latency ser 1048584B bad=0 n=200 min=3000.4 p50=13717.7 p90=44032.7 p99=75723.2 max=76755.2 us
+## Blob1M typed size=1048584 got=200 pub_copies/msg=3.62 sub_copies/msg=3.00
+  pub_cost n=200 min=294.7 p50=356.6 p90=403.6 p99=1027.1 max=1715.4 us
+  latency typed 1048584B bad=0 n=200 min=11104.8 p50=11518.9 p90=32582.7 p99=76641.1 max=77100.1 us
+## Blob1M loan size=1048584 got=200 pub_copies/msg=2.63 sub_copies/msg=2.00
+  pub_cost n=200 min=217.3 p50=280.4 p90=342.3 p99=739.9 max=1018.1 us
+  latency loan 1048584B bad=0 n=200 min=949.4 p50=11533.4 p90=32602.4 p99=65324.0 max=65612.4 us
+## Blob1M view size=1048584 got=200 pub_copies/msg=2.52 sub_copies/msg=1.00
+  pub_cost n=200 min=211.7 p50=290.4 p90=373.1 p99=689.8 max=777.9 us
+  latency view 1048584B bad=0 n=200 min=503.7 p50=11129.7 p90=31995.1 p99=64052.9 max=64627.9 us
+## Blob4M ser size=4194312 got=189 pub_copies/msg=2.66 sub_copies/msg=4.06
+  pub_cost n=200 min=763.8 p50=897.2 p90=1430.9 p99=2338.8 max=2472.7 us
+  latency ser 4194312B bad=0 n=189 min=15846.1 p50=42393.9 p90=76522.3 p99=107144.1 max=125353.8 us
+## Blob4M typed size=4194312 got=194 pub_copies/msg=3.81 sub_copies/msg=3.03
+  pub_cost n=200 min=1038.9 p50=1190.8 p90=1693.0 p99=3989.8 max=4431.8 us
+  latency typed 4194312B bad=0 n=194 min=8880.1 p50=44510.3 p90=94501.4 p99=116393.7 max=116651.3 us
+## Blob4M loan size=4194312 got=198 pub_copies/msg=2.52 sub_copies/msg=2.01
+  pub_cost n=200 min=804.9 p50=951.2 p90=1346.3 p99=2704.0 max=2730.2 us
+  latency loan 4194312B bad=0 n=198 min=1386.0 p50=30449.7 p90=64049.7 p99=114885.6 max=119261.7 us
+## Blob4M view size=4194312 got=200 pub_copies/msg=2.50 sub_copies/msg=1.00
+  pub_cost n=200 min=1089.3 p50=1277.6 p90=1997.8 p99=4592.3 max=5103.5 us
+  latency view 4194312B bad=0 n=200 min=1268.9 p50=23056.2 p90=64560.0 p99=111891.1 max=119496.5 us
+######## rep 1 xml-ds-sync load 3.40 3.46 2.95
+bench/zero-copy/run.sh: line 30: 520316 Aborted                    ZC15_MIN=1024 LD_PRELOAD=./memcount.so ./bench pub "zc15_msgs/msg/$1" "$2" "$3" 100 > pub.out 2> pub.err
+# subscriber stderr at the abort: terminate called after throwing an instance of 'eprosima::fastcdr::exception::NotEnoughMemoryException'
