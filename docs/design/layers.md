@@ -100,8 +100,9 @@ effects as a type parameter (E4009). So every layer forwards each `Port` operati
 | Operation | What the layer does on a watched entity |
 | --- | --- |
 | `open` | A subscription or client whose name has a rule gets a line: its rule, its generator, the last release time and the held messages. |
-| `take`, `take_response` | Drains the outer `Port`, gives each arrival its fate, then returns the first held message whose release time has come. |
-| `wait` | While a message is held, sleeps until its release instead of waiting outside. |
+| `take`, `take_response` | Drains the outer `Port`, gives each arrival its fate, then returns the first held message whose release time has come. A subscription holds at most its QoS depth, dropping the oldest, as its history would. After 32 messages in a row a capped take returns None once, as the shim does, so the task yields. |
+| `wait` | While a message is held, sleeps toward its release, at most 50 ms at a time, instead of waiting outside. It fails with `Shutdown` once the entity is closed. |
+| `taken_at` | Returns when the layer released the message the last take returned. |
 | `close` | Drops the line. |
 
 An arrival is released at `max(release of the message before it, arrival + delay)`. The held list is
@@ -109,7 +110,8 @@ then sorted by release time, so taking the head when it is due cannot reorder, w
 A duplicate is held twice at the same time. A dropped message holds nothing back.
 
 Each line has its own generator, Park and Miller's minimal standard on `Int64`, seeded from the
-config's seed, the entity's name and how many entities of that name the layer opened before. Every
+config's seed, the entity's name and how many entities of that name the layer opened before, then
+scrambled so that two entities of one name draw unrelated faults. Every
 arrival draws the same number of values whatever its probabilities are. So the n-th message a
 subscription receives gets the same fate in every run with that seed, on every target and over rcl,
 even when other topics interleave differently. `test/faults_test.emel` pins the first delays of one
@@ -125,9 +127,10 @@ Why only the receive side:
 
 A message's delay counts from its arrival, read from the outer `taken_at` (rmw's received timestamp
 on `Rcl`, the publish time on TestRos), so messages that arrive while another is held are not
-delayed further. A response has no such timestamp, and its delay counts from the `take_response`
-that finds it, which runs as soon as the client's wait wakes. The layer forwards `taken_at`, which
-then names the last message drained from outside, not the one the take returned.
+delayed further. When the middleware gives no timestamp, the take time counts, and a message that
+arrives during a hold gets the rest of the hold on top of its own delay. A response has no such
+timestamp, and its delay counts from the `take_response` that finds it, which runs as soon as the
+client's wait wakes.
 - In a layer handler with a type parameter, do not use a value of that type inside `loop`
   (emela-lang/emela#1150). The build fails on js and native.
 - `run` links rcl because of the `Real` arm, even for a `test` config. Tests under `emela test`

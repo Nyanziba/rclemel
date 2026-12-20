@@ -345,7 +345,7 @@ The `faults` layer runs a node under a broken network with no change to its code
 
 ```json
 {"faults": {
-  "seed": 4,
+  "seed": 14,
   "topics": {"chatter": {"drop": 0.2, "duplicate": 0.2, "delay_ms": [0, 1500]}},
   "services": {"add_two_ints": {"no_response": 0.1, "delay_ms": [50, 300]}}
 }}
@@ -358,10 +358,13 @@ The `faults` layer runs a node under a broken network with no change to its code
   call waits until the node's own timeout or shutdown. `delay_ms` delays the response.
 - A delay never reorders messages. A message is released at the later of its own time and the
   release of the message before it, so a long delay holds back the messages behind it.
+- A subscription holds at most its QoS depth of delayed messages and drops the oldest, as its
+  history would. A duplicate counts toward the depth.
 - The same seed gives the same faults: each subscription and client draws from its own stream, so the
   n-th message it receives gets the same fate whatever else the process does. Changing a
   probability does not shift the stream either.
-- Names match as the node wrote them, before namespaces and remapping. A leading `/` is ignored.
+- Names match as the node wrote them, before namespaces and remapping. A leading `/` is ignored, and
+  two rules whose names differ only by it fail with `DecodeError`.
 - Faults act where this process receives. Publishes, requests to a server, and timers pass
   through. To fault what a node sends, run the faults layer in the receiving process.
 

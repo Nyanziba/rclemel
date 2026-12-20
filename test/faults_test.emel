@@ -62,11 +62,11 @@ fn a_probability_above_one_or_a_backwards_delay_is_rejected() {
 # Taken in order, message k arrives at the running maximum of the delays up to k, not at its own.
 @test
 fn random_delays_hold_later_messages_back_instead_of_reordering() {
-  raw = [42, 89, 16, 49, 96, 77, 32, 63]
+  raw = [29, 98, 64, 28, 20, 90, 1, 86]
   assert List.any(List.range(1, 8), |k| at(raw, k) < at(raw, k - 1))
   heard = simulated([delays(7, 0, 100)], || burst_then_take(8))
   assert List.map(heard, |(m, _)| m) == ["1", "2", "3", "4", "5", "6", "7", "8"]
-  assert List.map(heard, |(_, ms)| ms) == [42, 89, 89, 89, 96, 96, 96, 96]
+  assert List.map(heard, |(_, ms)| ms) == [29, 98, 98, 98, 98, 98, 98, 98]
 }
 
 @test
@@ -129,6 +129,50 @@ fn a_lost_response_never_arrives() {
   assert ms >= 1000
 }
 
+@test
+fn held_messages_keep_only_the_depth_of_the_subscription() {
+  heard = simulated([delays(3, 1000, 1000)], || {
+    clock <- Clock
+    with Node(name: "seq") {
+      with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(2)) {
+        with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(2)) {
+          with tasks = Task.Group {
+            tasks.start(|| List.each(List.range(1, 11), |k| {
+              out.publish(StringMsg(data: Int.to_string(k)))
+              clock.sleep(60)
+            }))
+            take_until_quiet(sub)
+          }
+        }
+      }
+    }
+  })
+  assert numbers(heard) == [9, 10]
+}
+
+@test
+fn two_subscriptions_of_one_topic_draw_different_faults() {
+  (a, b) = simulated_pair(|| {
+    with Node(name: "seq") {
+      with one = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(200)), two = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(200)) {
+        with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(200)) {
+          List.each(List.range(1, 101), |k| out.publish(StringMsg(data: Int.to_string(k))))
+        }
+        (take_until_quiet(one), take_until_quiet(two))
+      }
+    }
+  })
+  assert List.length(a) >= 30 && List.length(b) >= 30
+  assert numbers(a) != numbers(b)
+}
+
+fn simulated_pair(
+  body: fn() -> (List[(String, Int)], List[(String, Int)]) fails Shutdown | RclError | CdrError uses { Rcl.Ros, Rcl.Port, Rcl.Wait, Clock, Async },
+) -> (List[(String, Int)], List[(String, Int)]) fails Shutdown | RclError | CdrError {
+  ((pair, _), _) = State.run(StderrText(text: ""), || with TestStderr { Layers.simulate([rates(2, 0.5, 0.0)], body) })
+  pair
+}
+
 fn delays(seed: Int, min: Int, max: Int) -> Layer {
   Faults(seed:, topics: [("/seq", TopicFault(drop: 0.0, duplicate: 0.0, delay_ms: Delay(min:, max:)))], services: [])
 }
@@ -176,7 +220,7 @@ fn trickle_then_take(n: Int) -> List[(String, Int)] fails Shutdown | RclError | 
   }
 }
 
-## As `trickle_then_take`, but takes until nothing arrives for 200 ms, when drops make the count
+## As `trickle_then_take`, but takes until nothing arrives for 2 s, when drops make the count
 ## unknown.
 fn trickle_then_take_all(n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
   clock <- Clock
@@ -228,7 +272,7 @@ fn take_n(sub: use Rcl.Subscribe[StringMsg], n: Int) -> List[(String, Int)] fail
 fn take_until_quiet(sub: use Rcl.Subscribe[StringMsg]) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
   clock <- Clock
   loop next(heard: []) {
-    Task.timeout(200, || sub.take()) match {
+    Task.timeout(2000, || sub.take()) match {
       Some(msg) -> next(List.append(heard, [(msg.data, now_ms(clock.now()))]))
       None -> heard
     }
