@@ -51,10 +51,12 @@ fn main() {
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
+      Some("stress_slow_adds") -> Stress.slow_adds(executor_named(args.get(1)))
+      Some("stress_lost_wakeup") -> Stress.lost_wakeup(executor_named(args.get(1)))
       Some("qos_watch") -> QosWatch.main(Events, List.drop(args.list(), 1))
       Some("qos_watch_ws") -> QosWatch.main(WaitSet, List.drop(args.list(), 1))
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]|qos_watch[_ws] ...",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup} [ws]|qos_watch[_ws] ...",
       )
     }
   }
