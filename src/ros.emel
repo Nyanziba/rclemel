@@ -13,11 +13,11 @@
 # A `Topic[M]` is a value (name and QoS); nothing is opened until a call uses it inside `Ros.run`.
 # `Ros.run` opens the context, one node and a task group, runs the body, and keeps going until
 # shutdown (Ctrl-C, `Ros.shutdown()`). The node's entities are opened lazily, on first use, and kept
-# in `State[Graph]`: per topic one reader (`latest`, `last_received` and `publishers` drain it) and
-# one writer (`publish`, `subscribers`); per callback its own subscription or timer and the task
-# that waits on it; per QoS event callback (`on_deadline_missed`, ...) a watcher on the topic's
-# reader or writer. `close` and `cancel` close them early; everything left is closed when `Ros.run`
-# ends. `Ros.simulate` runs the same body on TestRos, without ROS.
+# in `State[Graph]`: per topic one reader (`latest` and `last_received` drain it, `publishers`
+# counts its matches) and one writer (`publish`, `subscribers`); per callback its own subscription
+# or timer and the task that waits on it; per QoS event callback (`on_deadline_missed`, ...) a
+# watcher on the topic's reader or writer. `close` and `cancel` close them early; everything left
+# is closed when `Ros.run` ends. `Ros.simulate` runs the same body on TestRos, without ROS.
 
 import Std.Bytes.{Bytes}
 import Std.Clock.{Clock}
@@ -355,7 +355,8 @@ pub opaque type Graph(next_id: Int, topics: Map[String, Opened], callbacks: Map[
 ## The node's entities for one topic (by `key`).
 type Opened(reader: Option[Reader], writer: Option[Slot])
 
-## A subscription that `latest`, `last_received` and `publishers` drain, keeping the newest message.
+## A subscription that `latest` and `last_received` drain, keeping the newest message (`publishers`
+## counts its matches).
 type Reader(slot: Slot, newest: Option[Received])
 
 type Received(cdr: Bytes, at: Instant)
