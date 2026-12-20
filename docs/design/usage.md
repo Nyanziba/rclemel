@@ -325,10 +325,14 @@ descriptors and a check, and prints them each time `ros2 param set` changes them
   0.3)` on each tick sees a new speed at once.
 - `Rcl.declare(name, default:, descriptor:)` declares with an rcl_interfaces `ParameterDescriptor`:
   a description, `read_only`, an integer or floating point range, `dynamic_typing`. Write it as
-  `ParameterDescriptor(read_only: True, ..RclInterfaces.default_parameter_descriptor())`.
+  `ParameterDescriptor(read_only: True, ..RclInterfaces.default_parameter_descriptor())`. Declaring
+  a declared parameter with another descriptor fails with `ParamRejected`.
+- An Int (or List[Int]) parameter without an integer range gets Int's 32-bit range, so `ros2 param
+  set` cannot give it a value that the next Int read would refuse.
 - A set is checked as rclcpp checks it: the parameter is declared, it is not read-only, the value
   has the declared type (unless `dynamic_typing`), and it is in the range. Then each check added by
-  `Rcl.on_set_params` sees the values and may `Reject(reason:)` them. A refused set fails with
+  `Rcl.on_set_params` sees the values, with the current values of every parameter, and may
+  `Reject(reason:)` them. A check is pure, so a set never waits. A refused set fails with
   `ParamRejected(reason:)`, and `ros2 param set` prints the same reason as for an rclcpp node.
   `set_parameters_atomically` sets all of the values or none.
 - A parameter can be read as Bool, Int, Int64, Float, String, or a List of any of them. ROS

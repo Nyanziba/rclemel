@@ -113,10 +113,18 @@ pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback
 pub fn close[M: Message](topic: Topic[M]) -> ()
 pub fn every(period: Duration, f: fn() -> ()) -> Callback fails Shutdown | RclError
 pub fn cancel(callback: Callback) -> ()
+
+# Parameters (Rcl.Parameters, from Rcl.with_parameters, which serve opens).
+pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch | ParamRejected
+pub fn declare[T: ParamType](name: String, default: T, descriptor: ParameterDescriptor) -> T fails ...
+pub fn required_param[T: ParamType](name: String) -> T fails MissingParam | ParamTypeMismatch | ParamRejected
+pub fn set_param[T: ParamType](name: String, value: T) -> () fails ParamRejected
+pub fn on_set_params(check: fn(List[(String, ParamValue)], Map[String, ParamValue]) -> Verdict) -> ()
 ```
 
 `Body...` is what `Ros.run` provides to its body, written out so that its `with` can remove it:
-`Port`, `Wait`, `NodeScope` and `Rcl.Ros` (from `Rcl` and `Node`), `State[Graph]` (the node's
+`Port`, `Wait`, `NodeScope` and `Rcl.Ros` (from `Rcl` and `Node`), `Rcl.Parameters` (from
+`Rcl.with_parameters`), `State[Graph]` (the node's
 entities), `TaskGroup[E, {...}]` (the run's task group, by name) and `Clock` (from the caller). The callbacks'
 own effects, such as `Console`, are the `R` that the caller provides around `Ros.run`.
 
@@ -144,23 +152,26 @@ one reader and one writer. The same name with another QoS is another reader and 
 
 ```emela
 with Node(name:) {
-  State.run(empty(), || {
-    ros <- Rcl.Ros
-    with Task.Group {
-      {
-        body()
-        ros.wait_for_shutdown()
-      } escape {
-        Shutdown -> ()
+  Rcl.with_parameters(|| {
+    State.run(empty(), || {
+      ros <- Rcl.Ros
+      with Task.Group {
+        {
+          body()
+          ros.wait_for_shutdown()
+        } escape {
+          Shutdown -> ()
+        }
       }
-    }
+    })
+    ()
   })
-  ()
 }
 ```
 
 When the run ends, normally, by a callback's error or by an interruption from outside, the task
-group stops first, then the node's release closes every entity still open in it, then the node.
+group stops first, then the parameter services, then the node's release closes every entity still
+open in it, then the node.
 
 So the executor is still the context handler, and the test double is still TestRos. Nothing in
 `Ros` knows which one runs.
