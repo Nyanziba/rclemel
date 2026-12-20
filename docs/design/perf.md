@@ -118,7 +118,7 @@ A middle way keeps the codec in Emela and moves only bulk sequences: a `float64[
 
 ## 3. What this PR changes in rclemel
 
-- `Cdr.Reader` keeps the whole encoding and reads at a position. No `Bytes` is made per field; strings are sliced once. Twist decode 985 → 452 ns, float64[1000] decode 159 → 80 µs, mallocs to 0. Error messages and offsets are unchanged; `test/cdr_reader_test.emel` pins truncation, the header check and negative int32, and passes on the old Reader too. Its fifth test pins a string length near 2^31: the bound check is written `n > size - pos` so it cannot wrap (an independent review caught the wrapping form).
+- `Cdr.Reader` keeps the whole encoding and reads at a position. No `Bytes` is made per field; strings are sliced once. Twist decode 985 → 452 ns, float64[1000] decode 159 → 80 µs, mallocs to 0. Error messages and offsets are unchanged; The first four tests in `test/cdr_reader_test.emel` pin truncation, the header check and negative int32, and pass on the old Reader too. The fifth pins a string length near 2^31. The bound check is written `n > size - pos` so it cannot wrap. An independent review caught the wrapping form in an earlier commit of this PR. With it, the old Reader returned a wrong empty string and the first in-place Reader could panic on the next read.
 - `Driven.reply` collects every piece and makes one `Bytes.concat`, instead of an `append` and two `concat`s per payload. Bytes on the wire are the same (`driven_test` pins them). The gain is larger than the copies removed: at 64 KiB and above, each intermediate buffer is past glibc's mmap threshold and faults its pages in (cause 9).
 
 | Reply of one message | before | this PR |
