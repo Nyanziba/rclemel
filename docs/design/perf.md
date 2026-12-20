@@ -6,10 +6,10 @@
 - 時間の大半は割り当て。`Rcl.Cdr` の encode・decode では、perf の標本の約 6 割が `em_alloc`・`em_free`・`malloc`・`free`。フィールドごとに `Bytes` を作り（malloc とコピー）、4 バイトを読むのにもリストを作っていた。
 - この PR の直し（rclemel 側、試験つき）：
   - `Cdr.Reader` をその場で読む形にした。Twist の decode 985 → 452 ns、malloc 20 → 0。float64[1000] の decode 159 → 80 µs。
-  - C から回す形の返信（`Driven.reply`）でペイロードのコピーを 3 回から 1 回にした。64 B 419 → 332 ns、64 KiB 46.8 → 20.8 µs、1 MiB 1037 → 79 µs。
+  - C から回す形の返信（`Driven.reply`）で、ペイロードを通す `append`・`concat` を 3 回から 1 回にした（実際のコピーは `concat` 1 回につき 2 回なので、少なくとも 5 回が 2 回になる）。64 B 419 → 332 ns、64 KiB 46.8 → 20.8 µs、1 MiB 1037 → 79 µs。
   - 書き込み側は #69 がすでに直している（Twist の encode 1574 → 697 ns）。この PR と #69 は `cdr.emel` で衝突するが、解き方は単純（下に記載）。
 - C にすると何倍か：float64[1000] で、直したあとの Emela に比べ encode 32 倍・decode 16 倍速い（3.8 µs と 5.1 µs）。ただし Emela の値（`List[Float]`）は 1 要素ずつ C に渡すしかない（`Array` を外部関数に渡せない、E5204）。失うもの：js と `TestRos` での試験（JS 版を別に書かない限り）、型の保証（ハンドルは `Int64` のポインタ、`uses {}` は嘘になる）、codec を 2 言語で生成する手間。
-- 1 往復の時間（100 Hz、64 B と 64 KiB）は、rcl だけのエコーも rclemel のどの形も 500〜790 µs で、差は測れない。今の律速は DDS の配送と WSL でのスレッドの起床で、rclemel の層ではない。rclemel の差が効くのは大きいメッセージと要素の多い配列。
+- 1 往復の時間（100 Hz、64 B と 64 KiB）は、rcl だけのエコーも rclemel のどの形も中央値 500〜890 µs で、ばらつきの範囲が重なり差は測れない。今の律速は DDS の配送と WSL でのスレッドの起床で、rclemel の層ではない。rclemel の差が効くのは大きいメッセージと要素の多い配列。
 - 1 MiB の受信では、コピーそのものより page fault が重い（1 回 437 µs、うち fault 480 回）。glibc の malloc の設定を変えると 52 µs になる。プロセス全体のメモリの持ち方を変えるので、入れるかは相談事項。
 - Emela 側の原因は 9 件を下にまとめた（起票はしていない。どれを報告するか決めてほしい）。
 
@@ -25,7 +25,7 @@
 | Time | `main bench cost <case> <n> <iters>` (`src/bench/cost.emel`), ns per iteration from CLOCK_MONOTONIC around the loop. Each case is run 5 times, alternating the builds under `~/bin/rclemel-exclusive`. Median and range below. 1-minute load 1.5 to 1.7 (first run) and 0.9 (reply rerun). NOISY |
 | End to end | #63's `bench/run.py --scenarios rtt --sizes 64,65536 --repeats 5`, 100 Hz, 200 samples per cell, no pinning, load 0.02 to 0.83. Callgrind of the echo nodes during a 100 Hz, 600-sample ping |
 
-Every case prints a checksum of what its loop produced, and the codecs are checked against each other (`f64_dec` sums the decoded lengths, `twist_dec` checks a field). No case had a lost or bad sample.
+Every case prints a checksum of what its loop produced (`f64_dec` sums the decoded lengths, `twist_dec` checks a field), and the encoders' checksums agree across builds.
 
 Builds compared: **before** is `feat/bench` plus the cost cases; **reader+reply** is this PR; **+#69** is this PR merged with `feat/cdr-writer-alloc`.
 
@@ -44,7 +44,7 @@ Builds compared: **before** is `feat/bench` plus the cost cases; **reader+reply*
 | float64[1000] decode | before | 4.07M | 3003 | 23 per element | 159 µs (157-162) |
 | | reader | 1.96M | 0 | 7 per element | 80 µs (79-82) |
 
-The cost is linear in the element count (100 to 100000 checked: about 500 ns per element to encode and 300 ns to decode before the fixes).
+The cost is linear in the element count (100 to 100000 elements checked in one unalternated run): about 260 ns per element to encode and 160 ns to decode before the fixes.
 
 perf (before): `em_free` 31-37 %, `em_alloc` 22-24 %, libc `malloc` and `free` 6-8 %, then `em_bytes_from_list`, `List.map` and `List.reverse` (the `le32` lists), `em_ishr`/`em_ishl`. Every scalar write made a `Bytes` from a list and appended it (three mallocs per float64). Every read sliced its bytes (a malloc and a copy), turned them into a list, reversed it and folded it; `Cdr.reader` also copied the whole body once.
 
@@ -75,7 +75,7 @@ In the ROS echo at 64 B, `rclem_slot_park` costs 402 Ir per park. The real wake 
 
 ### One C-driven call
 
-From callgrind of `main driven bench_echo_raw` at 64 B, per message: the export call costs 9.9k Ir. Of that, the launch (`em_run`'s root and fiber, outside the generated thunk) is about 1.05k, copying the sample in and the reply out is 113 and 285, and building the reply is 7.1k. At 64 KiB the call took 536k Ir and five copies of the payload (in, three in `Driven.reply`, out). This PR removes two of them (section 3).
+From callgrind of `main driven bench_echo_raw` at 64 B, per message: the export call costs 9.9k Ir. Of that, the launch (`em_run`'s root and fiber, outside the generated thunk) is about 1.05k, copying the sample in and the reply out is 113 and 285, and building the reply is 7.1k. At 64 KiB the call took 536k Ir. The payload went through the copy in, one `append` and two `concat`s in `Driven.reply`, and the copy out. Each `concat` copies twice (into a growing buffer, then into the result), so that is at least seven copies. This PR leaves one `concat` (section 3).
 
 ### End to end
 
@@ -88,11 +88,13 @@ Round trip through each echo node, 100 Hz, median over 5 repeats of each repeat'
 | 64 KiB p50 µs | 648 (506-716) | 651 (511-795) | 834 (528-887) | 885 (617-981) | 788 (689-990) | 684 (533-819) | 588 (538-883) |
 | 64 KiB CPU % | 4.0 | 4.0 | 5.0 | 7.0 | 5.5 | 4.5 | 4.5 |
 
+Losses were 0 in all 70 cells.
+
 Every range overlaps the `rcl` floor's: no measurable difference. The floor itself, a C loop of `rcl_take_serialized_message` and `rcl_publish_serialized_message`, takes 600 µs, so the limiter is DDS delivery and thread wake-up on this WSL, not any layer above rcl. CPU is in 0.5 % steps over a 2 s window and mostly the processes' idle DDS threads.
 
 Per message at 64 B (callgrind, user space only), the Events echo spends 37.4k Ir in rcl take (three calls per message, two of them empty), 14.4k in rcl publish, 8.1k decoding and 21.8k encoding the benchmark's `Stamped` (a hand-written codec, not `Rcl.Cdr`), 0.1k in the boundary copy and 0.4k parking. The whole process, DDS threads included, spends 196k. So Emela's own work is about 15 % of the process's user instructions, and almost all of it is the codec.
 
-What follows for users: at small sizes and 100 Hz, rclemel costs the same as rclcpp on this machine. The codec matters for large arrays (float64[1000] took 260 µs to encode before #69, about the round trip) and for anything near 1 MiB (the page faults above).
+What follows for users: at small sizes and 100 Hz, rclemel costs the same as rclcpp on this machine. The codec matters for large arrays (float64[1000] took 260 µs to encode before #69, about half the round trip) and for anything near 1 MiB (the page faults above).
 
 ## 2. What C buys
 
@@ -116,8 +118,18 @@ A middle way keeps the codec in Emela and moves only bulk sequences: a `float64[
 
 ## 3. What this PR changes in rclemel
 
-- `Cdr.Reader` keeps the whole encoding and reads at a position. No `Bytes` is made per field; strings are sliced once. Twist decode 985 → 452 ns, float64[1000] decode 159 → 80 µs, mallocs to 0. Error messages and offsets are unchanged; `test/cdr_reader_test.emel` pins truncation, the header check and negative int32, and passes on the old Reader too.
-- `Driven.reply` collects every piece and makes one `Bytes.concat`, so each CDR is copied once instead of three times. Bytes on the wire are the same (`driven_test` pins them). 64 B 419 → 332 ns, 64 KiB 46.8 → 20.8 µs, 1 MiB 1037 → 79 µs.
+- `Cdr.Reader` keeps the whole encoding and reads at a position. No `Bytes` is made per field; strings are sliced once. Twist decode 985 → 452 ns, float64[1000] decode 159 → 80 µs, mallocs to 0. Error messages and offsets are unchanged; `test/cdr_reader_test.emel` pins truncation, the header check and negative int32, and passes on the old Reader too. Its fifth test pins a string length near 2^31: the bound check is written `n > size - pos` so it cannot wrap (an independent review caught the wrapping form).
+- `Driven.reply` collects every piece and makes one `Bytes.concat`, instead of an `append` and two `concat`s per payload. Bytes on the wire are the same (`driven_test` pins them). The gain is larger than the copies removed: at 64 KiB and above, each intermediate buffer is past glibc's mmap threshold and faults its pages in (cause 9).
+
+| Reply of one message | before | this PR |
+|---|---|---|
+| 64 B | 419 ns (410-428) | 332 ns (322-335) |
+| 64 KiB | 46.8 µs (46.6-48.6) | 20.8 µs (20.4-22.4) |
+| 1 MiB | 1037 µs (1031-1042) | 79 µs (78-80) |
+| Ir, 64 B / 64 KiB | 8.6k / 404k | 7.1k / 139k |
+| mallocs | 6 | 3 |
+
+  A first version with nested `List.flatten` cost 25 % more than before at 64 B (10.7k Ir, 462 ns); the fold replaced it.
 - `main bench cost` (this document's cases) next to #63's `main bench codec`.
 
 #69 changes the Writer the same way. The two branches conflict in `cdr.emel`'s helpers: keep #69's Writer, this PR's Reader, and drop both `le32` and `from_le32`. That merge passes the 48 tests and gives the "+#69" rows above.
@@ -131,7 +143,7 @@ Not filed upstream. Each one has a repro to paste into a test file and the numbe
 3. **Integer shifts are runtime calls.** `em_ishl`/`em_ishr` are functions in `emela_runtime.c`, with range checks, even for a constant count: 6-8 calls per float64, 3-4 % of the profile. Repro: `Int.shift_left(x, 8)` in a loop. Ask: inline them in `emela_runtime.h`, folding the check when the count is a constant.
 4. **No way to build `Bytes` without a `List[Int]`.** The only constructors are `from_list`, `append`, `concat` and `encode_utf8`. #69's Writer still makes one list cell per byte, 18 allocations per float64. Ask: a byte builder, or `Bytes` writes of little-endian scalars.
 5. **No float bit casts in Std.** Every float goes through a `uses {}` external (`cdr_float.c`, `.mjs`). Cheap per call, but it is why a pure codec needs host code on every target.
-6. **`Bytes.slice` copies.** Slicing 64 KiB costs 1 µs and a malloc. The old Reader paid this per field and once per message. Ask: slices that share the parent's bytes.
+6. **`Bytes.slice` copies, and `Bytes.concat` copies twice.** `concat` writes into a doubling buffer and then copies it into the result (`em_buf_finish`). Slicing 64 KiB costs 1 µs and a malloc. The old Reader paid this per field and once per message. Asks: slices that share the parent's bytes; a `concat` that sizes the result first and writes once.
 7. **A `Bytes` returned by a host function is copied, then freed.** `em_from_host_bytes` copies the malloc'd buffer instead of adopting it: about 1 µs per 64 KiB on every take. Ask: let the runtime take ownership of the buffer.
 8. **Externals cannot take `Array` or `List` (E5204).** A C codec gets an Emela sequence one element per call (section 2). Ask: pass an `Array[Float]` or `Array[Int]` as a pointer and a length, read-only, like `Bytes`.
 9. **Large strings are mmapped and unmapped on every allocation.** 480 page faults per 1 MiB take, 437 µs; 52 µs with glibc's mmap and trim thresholds raised. The runtime could keep large blocks, or set the thresholds at start. Repro: `main bench cost take_copy 1048576 1000` with and without `GLIBC_TUNABLES`.
