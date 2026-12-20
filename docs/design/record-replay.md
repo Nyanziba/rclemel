@@ -52,15 +52,17 @@ is the replay position.
   the record holds, is a divergence at once. A missing one holds the position, so the deliveries
   after it never come. After `STUCK_MS` (1000) virtual milliseconds past the recorded time of the
   position, replay reports a divergence at the missing output.
-- Replay starts at the recorded time of the first `open`, and deliveries come at their recorded
-  time. The node's `Clock` on replay is the virtual time plus the
+- Deliveries come at their recorded time. The node's `Clock` on replay is the virtual time plus the
   recording's start (`start_ms` in the header), so `Clock.now()` and `taken_at` read what they read
   when the node was recorded. Replay runs TestClock in ticks of 1/1000 ms and the node's clock
   divides them back, so a task that polls for its turn while another goes first in the same
   millisecond does not move the millisecond the node reads. `test/record_test.emel` checks
   `Clock.now()` with a record that starts at 5000 ms and with two deliveries in one millisecond.
 - Past the end of the record, a take returns nothing and a `wait` fails with `Shutdown`, as when the
-  recorded run was stopped. A node that only polls with `try_take` and `Clock.sleep` never waits,
+  recorded run was stopped. Replay starts the node at time 0, while on ROS it opened its entities a
+  few milliseconds into the record; a node that polls on its own clock with a period longer than
+  `STUCK_MS` can be reported stuck for that reason. A node that only polls with `try_take` and
+  `Clock.sleep` never waits,
   so it runs on after the record ends; stop it with a timeout. A take also reports the stuck
   position, so such a node that drops an output still diverges. `each`, `every` and `serve` end normally on it. A send that failed with
   `Shutdown` in the recorded run marks where the run was shutting down, so a `wait` fails with
@@ -106,9 +108,12 @@ JSON Lines: a header `{"rclemel_record":1,"start_ms":...}`, then one line per ev
 The record layer writes its buffer each time a task waits, the only point where a `Port` layer may
 suspend, and the rest when `body` returns or fails with `Shutdown`. One task writes at a time, so
 lines reach the file in order. A write that fails puts its lines back in the buffer, and lines a
-write was carrying when its task was interrupted are written again at the end (replay drops the
-repeat). Replay refuses a record whose line numbers have a gap. A node that never waits keeps its
-lines in memory until `body` returns.
+write was carrying when its task was interrupted are written again at the end; replay drops the
+repeat when the interrupted write ended at a line boundary, and refuses the record when it stopped
+inside a line. No test interrupts a write. A task interrupted in a write also stops later waits from
+writing, so the lines after it reach the file only when `body` returns. Replay refuses a record
+whose line numbers have a gap. A node that never waits keeps its lines in memory until `body`
+returns.
 
 A node that fails with another error (a `CdrError`, say) loses the lines since its last wait. Emela
 0.29.1 cannot catch an error of a type parameter and raise it again (an escape arm names a

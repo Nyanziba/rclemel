@@ -462,19 +462,6 @@ pub fn replaying[A, E, R](path: String, body: fn() -> A fails E | Shutdown uses 
   }
   tape = load(path, text)
   total = Map.size(tape.pending)
-  # The node opened its first entity this long after the record started; start there, so that a
-  # node that polls on its own clock polls when it did.
-  clock <- Clock
-  first_open = Map.values(tape.lines) |> List.find(|l| {
-    l.entry match {
-      Opened(..) -> True
-      _ -> False
-    }
-  })
-  first_open match {
-    Some(l) -> clock.sleep(sleep_ms(ticks(l)))
-    None -> ()
-  }
   # A divergence fails the node's operations with Shutdown, which may leave `body`; it is caught
   # here so that the divergence, not the Shutdown, is what the caller sees.
   (outcome, end) = State.run(tape, || {
@@ -539,14 +526,13 @@ fn start_of(text: String) -> Int64 {
 ## Checks that lines are numbered 0, 1, 2, ... and drops a line equal to one already read, which a
 ## flush interrupted after its write landed leaves behind (the final write repeats its lines).
 fn numbered(path: String, lines: List[Line]) -> List[Line] fails RecordFileError {
-  kept = List.fold(lines, from: [], f: |acc, line| {
-    count = List.length(acc)
+  (_, kept) = List.fold(lines, from: (0, []), f: |(count, acc), line| {
     if line.n < count && List.get(acc, count - 1 - line.n) == Some(line) {
-      acc
+      (count, acc)
     } else if line.n != count {
       fail RecordFileError(path:, message: "line #{count} is missing or out of order")
     } else {
-      [line, ..acc]
+      (count + 1, [line, ..acc])
     }
   })
   List.reverse(kept)
