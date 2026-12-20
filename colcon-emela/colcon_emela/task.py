@@ -30,8 +30,17 @@ class _EmelaTask(TaskExtensionPoint):
     def stage_dir(self) -> Path:
         return Path(self.context.args.build_base) / "pome"
 
+    async def prepare(self, task: str) -> dict[str, str] | None:
+        """Generates the interface Pomes, stages the Pome and installs its dependencies. Returns
+        the environment for emela, or None after logging the error."""
+        try:
+            env = await self.native_env(task)
+        except pome.PomeError as e:
+            logger.error(str(e))
+            return None
+        return None if await self.emela(env, "pome", "install") else env
+
     async def native_env(self, task: str) -> dict[str, str]:
-        """The environment of the dependencies, with the interface Pomes generated and staged."""
         args, pkg = self.context.args, self.context.pkg
         env = dict(await get_command_environment(task, args.build_base, self.context.dependencies))
         prefixes = [Path(p) for p in env.get("AMENT_PREFIX_PATH", "").split(os.pathsep) if p]
@@ -54,14 +63,9 @@ class EmelaBuildTask(_EmelaTask):
 
     async def build(self):
         args, pkg = self.context.args, self.context.pkg
-        try:
-            env = await self.native_env("build")
-        except pome.PomeError as e:
-            logger.error(str(e))
+        env = await self.prepare("build")
+        if env is None:
             return 1
-        rc = await self.emela(env, "pome", "install")
-        if rc:
-            return rc
         exe = Path(args.install_base) / "lib" / pkg.name / pkg.name
         exe.unlink(missing_ok=True)
         if (Path(args.path) / "src/main.emel").is_file():
@@ -85,10 +89,8 @@ class EmelaTestTask(_EmelaTask):
     `colcon test --return-code-on-test-failure` turns into exit 1."""
 
     async def test(self):
-        try:
-            env = await self.native_env("test")
-        except pome.PomeError as e:
-            logger.error(str(e))
+        env = await self.prepare("test")
+        if env is None:
             return 1
         if await self.emela(env, "test", "--target", "native"):
             self.context.put_event_into_queue(TestFailure(self.context.pkg.name))
