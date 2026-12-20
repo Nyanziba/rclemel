@@ -249,6 +249,18 @@ fn two_deliveries_in_one_millisecond_both_read_that_millisecond() {
 }
 
 @test
+fn a_task_that_yields_with_sleep_zero_goes_after_the_others_on_replay() {
+  (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
+    quiet(|| Rcl.simulate(|| Layers.stack([Record(path: "yield.rec")], yielder)))
+  })
+  assert published(Record.parse_record("yield.rec", file_at(files, "yield.rec"))) == [2, 1]
+  ((_, err), _) = State.run(files, || with TestFileSystem {
+    State.run(StderrText(text: ""), || with TestStderr { Layers.simulate([Replay(path: "yield.rec")], yielder) })
+  })
+  assert String.contains(err.text, "[replay] 2 events matched yield.rec")
+}
+
+@test
 fn the_recorded_order_decides_which_task_goes_first() {
   lines = Record.parse_record(PATH, file(record_fusion()))
   assert replay_fusion(reorder(lines, False)) == "matched"
@@ -496,6 +508,23 @@ fn two_stampers() {
 fn stamp_each(sub: use Subscribe[Int32], out: use Publish[Int32]) {
   clock <- Clock
   Rcl.each(sub, |m| out.publish(Int32(data: m.data * 1000 + Int64.to_int(clock.now().to_unix_milliseconds()))))
+}
+
+## Two tasks publish on one publisher; the first yields with `sleep(0)` before it publishes.
+fn yielder() {
+  clock <- Clock
+  with Node(name: "yielder") {
+    with out = Publisher[Int32](topic: "y", qos: Qos.keep_last(10)) {
+      Task.all([
+        || {
+          clock.sleep(0)
+          out.publish(Int32(data: 1))
+        },
+        || out.publish(Int32(data: 2)),
+      ])
+      ()
+    }
+  }
 }
 
 fn add_server() {

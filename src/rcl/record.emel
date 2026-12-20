@@ -118,6 +118,7 @@ type Recording(
   opened: List[Identity],
   buffer: List[String],
   flushing: Bool,
+  inflight: List[String],
 )
 
 ## Runs `body` with every `Port` operation it makes recorded to `path`, which is replaced. Lines are
@@ -130,14 +131,15 @@ pub fn recording[A, E, R](path: String, body: fn() -> A fails E | Shutdown uses 
   header = Json.to_string(object([("rclemel_record", int(VERSION)), ("start_ms", int64(start_ms))]))
   write_file(path, "#{header}\n", False)
   (outcome, rec) = State.run(
-    Recording(path:, start_ms:, last_t_ms: 0, next_n: 0, nodes: [], slots: [], opened: [], buffer: [], flushing: False),
+    Recording(path:, start_ms:, last_t_ms: 0, next_n: 0, nodes: [], slots: [], opened: [], buffer: [], flushing: False, inflight: []),
     || {
       { Some(with Recorder { body() }) } escape {
         Shutdown -> None
       }
     },
   )
-  write_file(path, String.concat(List.reverse(rec.buffer)), True)
+  # Lines a flush was writing when its task was interrupted go again; replay drops the copy.
+  write_file(path, String.concat(List.reverse(List.append(rec.buffer, rec.inflight))), True)
   outcome match {
     Some(value) -> value
     None -> fail Shutdown
@@ -381,13 +383,14 @@ fn flush() -> () fails RclError uses { State[Recording], FileSystem } {
       if List.is_empty(r.buffer) {
         st.set(Recording(flushing: False, ..r))
       } else {
-        st.set(Recording(buffer: [], ..r))
+        st.set(Recording(buffer: [], inflight: r.buffer, ..r))
         write_file(r.path, String.concat(List.reverse(r.buffer)), True) escape {
           RecordFileError(path:, message:) -> {
-            st.update(|r2| Recording(flushing: False, buffer: List.append(r2.buffer, r.buffer), ..r2))
+            st.update(|r2| Recording(flushing: False, inflight: [], buffer: List.append(r2.buffer, r.buffer), ..r2))
             fail RclError(message: "record #{path}: #{message}")
           }
         }
+        st.update(|r2| Recording(inflight: [], ..r2))
         again()
       }
     }
@@ -459,6 +462,19 @@ pub fn replaying[A, E, R](path: String, body: fn() -> A fails E | Shutdown uses 
   }
   tape = load(path, text)
   total = Map.size(tape.pending)
+  # The node opened its first entity this long after the record started; start there, so that a
+  # node that polls on its own clock polls when it did.
+  clock <- Clock
+  first_open = Map.values(tape.lines) |> List.find(|l| {
+    l.entry match {
+      Opened(..) -> True
+      _ -> False
+    }
+  })
+  first_open match {
+    Some(l) -> clock.sleep(sleep_ms(ticks(l)))
+    None -> ()
+  }
   # A divergence fails the node's operations with Shutdown, which may leave `body`; it is caught
   # here so that the divergence, not the Shutdown, is what the caller sees.
   (outcome, end) = State.run(tape, || {
@@ -520,12 +536,21 @@ fn start_of(text: String) -> Int64 {
   }
 }
 
+## Checks that lines are numbered 0, 1, 2, ... and drops a repeat of the line before, which a flush
+## interrupted after its write landed leaves behind.
 fn numbered(path: String, lines: List[Line]) -> List[Line] fails RecordFileError {
-  List.fold(lines, from: 0, f: |i, line| {
-    if line.n != i { fail RecordFileError(path:, message: "line #{i} is missing or out of order") }
-    i + 1
+  kept = List.fold(lines, from: [], f: |acc, line| {
+    acc match {
+      [last, ..] where last == line -> acc
+      _ -> {
+        if line.n != List.length(acc) {
+          fail RecordFileError(path:, message: "line #{List.length(acc)} is missing or out of order")
+        }
+        [line, ..acc]
+      }
+    }
   })
-  lines
+  List.reverse(kept)
 }
 
 fn load(path: String, text: String) -> Tape fails RecordFileError {

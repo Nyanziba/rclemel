@@ -52,7 +52,8 @@ is the replay position.
   the record holds, is a divergence at once. A missing one holds the position, so the deliveries
   after it never come. After `STUCK_MS` (1000) virtual milliseconds past the recorded time of the
   position, replay reports a divergence at the missing output.
-- Deliveries come at their recorded time. The node's `Clock` on replay is the virtual time plus the
+- Replay starts at the recorded time of the first `open`, and deliveries come at their recorded
+  time. The node's `Clock` on replay is the virtual time plus the
   recording's start (`start_ms` in the header), so `Clock.now()` and `taken_at` read what they read
   when the node was recorded. Replay runs TestClock in ticks of 1/1000 ms and the node's clock
   divides them back, so a task that polls for its turn while another goes first in the same
@@ -72,8 +73,9 @@ is the replay position.
   hides the typed `ReplayDiverged`, and only the stderr line shows the divergence (the same Emela
   limit as below). When the node ends with recorded events left, that is a divergence at the first
   one left.
-- A `wait` on an entity the node has closed, or whose node it has closed, fails with `Shutdown`, also
-  when the close comes during the wait, as in `Rcl` and TestRos.
+- A `wait` on an entity the node has closed, or whose node it has closed, fails with `Shutdown`, as
+  in `Rcl` and TestRos. A close during the wait is seen when the waiter next wakes, at the latest
+  at the recorded time of the next event.
 
 Outputs are matched per entity, by content and order. An output may come earlier than recorded:
 replay runs node code in no virtual time, and a real recording carries latency that replay does
@@ -103,8 +105,10 @@ JSON Lines: a header `{"rclemel_record":1,"start_ms":...}`, then one line per ev
 
 The record layer writes its buffer each time a task waits, the only point where a `Port` layer may
 suspend, and the rest when `body` returns or fails with `Shutdown`. One task writes at a time, so
-lines reach the file in order. A write that fails puts its lines back in the buffer. Replay refuses
-a record whose line numbers have a gap.
+lines reach the file in order. A write that fails puts its lines back in the buffer, and lines a
+write was carrying when its task was interrupted are written again at the end (replay drops the
+repeat). Replay refuses a record whose line numbers have a gap. A node that never waits keeps its
+lines in memory until `body` returns.
 
 A node that fails with another error (a `CdrError`, say) loses the lines since its last wait. Emela
 0.29.1 cannot catch an error of a type parameter and raise it again (an escape arm names a
@@ -128,7 +132,7 @@ constructor or `_`, and `_` takes no guard), so the layer can only catch `Shutdo
 | Task switching at other suspension points (`Clock.sleep`, `Channel`, `Semaphore`, `Task.Group` joins) | Partly | These are not recorded. Virtual time follows the recorded times, so a sleep in the node ends near where it did. Two tasks that race on a channel between two deliveries can run in another order. |
 | Message contents, request headers, sequence numbers, timer times | Yes | Replayed byte for byte from the record. |
 | `taken_at` | Yes, to the millisecond | The receive time is recorded with the take, relative to the record start. |
-| `Clock.now()` in the node | To the millisecond, when a delivery arrives | A delivery waits for its recorded time. Virtual time does not advance while a task runs, so a node that reads the time twice between deliveries reads the same value both times. |
+| `Clock.now()` in the node | To the millisecond when a delivery arrives on time; a waiter whose turn comes late can read up to 2 ms more, and `try_take` can get its message early | A delivery waits for its recorded time. Virtual time does not advance while a task runs, so a node that reads the time twice between deliveries reads the same value both times. |
 | `TimerEvent` times | As recorded | They are replayed as rcl gave them, not shifted to virtual time. |
 | Randomness | No | A random generator outside `Port` is not recorded. Seed it from the config or pass it as an effect to make it replayable. |
 | `Ros.is_shutdown()`, `Ros.shutdown()`, `wait_for_shutdown` | No | `Ros` is not a `Port` operation, so these go to TestRos. |
