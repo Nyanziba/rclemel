@@ -6,7 +6,7 @@
 #   ros2 param set /emela_tune speed 0.8      # Set parameter successful
 #   ros2 param set /emela_tune speed 0.0      # Setting parameter failed: speed must not be 0
 #
-# `robot` is read-only, `speed` and `count` have ranges, and a check refuses a speed of 0.
+# `robot` is read-only, `speed`, `count` and `gains` have ranges, and a check refuses a speed of 0.
 
 import Ros
 import Ros.{Topic}
@@ -24,6 +24,7 @@ import Rcl.Qos
 import RclInterfaces
 import RclInterfaces.{FloatingPointRange, IntegerRange, ParameterDescriptor, ParameterEvent}
 import Std.Console.{Console}
+import Std.Map.{Map}
 import Std.Process.{Process}
 
 pub type Tuning(robot: String, speed: Float, count: Int, enabled: Bool, gains: List[Float]) derive Eq, Show
@@ -52,12 +53,19 @@ pub fn tuning() -> Tuning fails ParamTypeMismatch | ParamRejected uses { Rcl.Par
       descriptor: ParameterDescriptor(integer_range: [IntegerRange(from_value: 0, to_value: 10, step: 2)], ..described("Laps")),
     ),
     enabled: Ros.param("enabled", default: True),
-    gains: Ros.param("gains", default: [1.0, 0.0, 0.1]),
+    gains: Ros.declare(
+      "gains",
+      default: [1.0, 0.0, 0.1],
+      descriptor: ParameterDescriptor(
+        floating_point_range: [FloatingPointRange(from_value: 0.0, to_value: 2.0, step: 0.0)],
+        ..described("Each gain, 0 to 2"),
+      ),
+    ),
   )
 }
 
 ## A speed of 0 never arrives.
-pub fn moving(values: List[(String, ParamValue)]) -> Verdict {
+pub fn moving(values: List[(String, ParamValue)], _current: Map[String, ParamValue]) -> Verdict {
   if List.any(values, |(name, v)| name == "speed" && v == DoubleParam(0.0)) {
     Reject(reason: "speed must not be 0")
   } else {

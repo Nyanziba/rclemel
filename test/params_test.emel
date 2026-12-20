@@ -166,7 +166,7 @@ fn note(line: String) -> () uses { State[List[String]] } {
   st.update(|l| List.append(l, [line]))
 }
 
-fn positive(values: List[(String, ParamValue)]) -> Verdict {
+fn positive(values: List[(String, ParamValue)], _current: Map[String, ParamValue]) -> Verdict {
   if List.any(values, |(_, v)| v == DoubleParam(0.0)) { Reject(reason: "speed must not be 0") } else { Accept }
 }
 
@@ -209,4 +209,24 @@ fn ros2_param_lists_and_sets_a_declared_parameter_and_the_node_reads_the_new_val
     ("/emela_params", [ParamStore.parameter_message("speed", DoubleParam(0.5))], []),
     ("/emela_params", [], [ParamStore.parameter_message("speed", DoubleParam(0.9))]),
   ]
+}
+
+@test
+fn an_int_parameter_refuses_a_set_beyond_32_bits() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_params", || {
+      count: Int = Ros.param("count", default: 4)
+      refused = {
+        Ros.set_param("count", Int64.from_int(2147483647) + 1)
+        "set"
+      } escape {
+        ParamRejected(reason:) -> reason
+      }
+      note(refused)
+      again: Int = Ros.param("count", default: 4)
+      note("#{count} #{again}")
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["Parameter {count} doesn't comply with integer range.", "4 4"]
 }

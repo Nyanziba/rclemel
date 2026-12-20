@@ -6,6 +6,7 @@ import Rcl.ParamStore.{Change, Store}
 import Rcl.Params.{
   Accept,
   BoolParam,
+  DoubleArrayParam,
   DoubleParam,
   IntegerArrayParam,
   IntegerParam,
@@ -22,9 +23,11 @@ import RclInterfaces.{
   ListParametersResult,
   Parameter,
   ParameterDescriptor,
+  ParameterValue,
   SetParametersResult,
 }
 import Std.Bytes.{Bytes}
+import Std.Map.{Map}
 
 fn plain() -> ParameterDescriptor { RclInterfaces.default_parameter_descriptor() }
 
@@ -73,7 +76,7 @@ fn a_declaration_fills_in_the_descriptor_and_reports_a_new_parameter() {
   assert List.map(ParamStore.describe(s, ["background_r"]), |d| (d.name, d.type_, d.integer_range)) == [
     ("background_r", 2, [IntegerRange(from_value: 0, to_value: 255, step: 1)]),
   ]
-  (s2, again) = ParamStore.declare(s, "background_r", IntegerParam(1), plain())
+  (s2, again) = ParamStore.declare(s, "background_r", IntegerParam(1), color_range())
   assert again == Change(new: [], changed: [])
   assert ParamStore.get(s2, "background_r") == Some(IntegerParam(69))
 }
@@ -115,6 +118,48 @@ fn ranges_pass_their_bounds_and_follow_the_step_from_the_lower_bound() {
 }
 
 @test
+fn a_huge_or_not_a_number_double_is_refused_by_the_range() {
+  fine = ParameterDescriptor(
+    floating_point_range: [FloatingPointRange(from_value: 0.0, to_value: 1000000000.0, step: 0.001)],
+    ..plain(),
+  )
+  quarters = ParameterDescriptor(
+    floating_point_range: [FloatingPointRange(from_value: 0.0, to_value: 1.0, step: 0.25)],
+    ..plain(),
+  )
+  s = declared([("fine", DoubleParam(0.0), fine), ("q", DoubleParam(0.0), quarters)])
+  assert refusal(s, [("fine", DoubleParam(3000000.0))]) == None
+  assert refusal(s, [("fine", DoubleParam(3000000.0005))]) == Some("Parameter {fine} doesn't comply with floating point range.")
+  assert refusal(s, [("q", DoubleParam(1000000000.0))]) == Some("Parameter {q} doesn't comply with floating point range.")
+  nan = 0.0 / 0.0
+  assert refusal(s, [("q", DoubleParam(nan))]) == Some("Parameter {q} doesn't comply with floating point range.")
+}
+
+@test
+fn each_item_of_an_array_must_be_in_the_range() {
+  gains = ParameterDescriptor(floating_point_range: [FloatingPointRange(from_value: 0.0, to_value: 2.0, step: 0.0)], ..plain())
+  counts = ParameterDescriptor(integer_range: [IntegerRange(from_value: 0, to_value: 10, step: 0)], ..plain())
+  s = declared([("gains", DoubleArrayParam([1.0]), gains), ("counts", IntegerArrayParam([1]), counts)])
+  assert refusal(s, [("gains", DoubleArrayParam([0.5, 2.0]))]) == None
+  assert refusal(s, [("gains", DoubleArrayParam([0.5, 3.0]))]) == Some("Parameter {gains} doesn't comply with floating point range.")
+  assert refusal(s, [("counts", IntegerArrayParam([99]))]) == Some("Parameter {counts} doesn't comply with integer range.")
+}
+
+@test
+fn declaring_again_keeps_the_value_and_refuses_another_descriptor() {
+  s = declared([("speed", DoubleParam(0.3), plain())])
+  (_, same) = ParamStore.declare(s, "speed", DoubleParam(0.9), plain())
+  assert same == Change(new: [], changed: [])
+  refused = {
+    ParamStore.declare(s, "speed", DoubleParam(0.3), ParameterDescriptor(read_only: True, ..plain()))
+    None
+  } escape {
+    ParamRejected(reason:) -> Some(reason)
+  }
+  assert refused == Some("parameter 'speed' is already declared with another descriptor")
+}
+
+@test
 fn a_declaration_outside_the_range_declares_nothing() {
   refused = {
     ParamStore.declare(ParamStore.empty(), "background_r", IntegerParam(300), color_range())
@@ -133,7 +178,7 @@ fn dynamic_typing_lets_a_set_change_the_type() {
   assert ParamStore.get(s2, "any") == Some(StringParam("one"))
 }
 
-fn only_even(values: List[(String, ParamValue)]) -> Verdict {
+fn only_even(values: List[(String, ParamValue)], _current: Map[String, ParamValue]) -> Verdict {
   odd = List.any(values, |(_, v)| {
     v match {
       IntegerParam(n) -> n % 2 != 0
@@ -187,6 +232,47 @@ fn set_parameters_sets_each_on_its_own_and_atomically_all_or_none() {
   assert done == SetParametersResult(successful: True, reason: "")
   assert both == Change(new: [], changed: [("background_g", IntegerParam(12)), ("background_b", IntegerParam(13))])
   assert ParamStore.get(s4, "background_b") == Some(IntegerParam(13))
+}
+
+fn atomic_reason(s: Store, params: List[Parameter]) -> String {
+  (_, result, _) = ParamStore.set_atomically(s, params)
+  result.reason
+}
+
+@test
+fn a_batch_is_checked_name_by_name_first_as_rclcpp_checks_it() {
+  s = turtlesim()
+  depth = "qos_overrides./parameter_events.publisher.depth"
+  assert atomic_reason(s, [set_one("background_r", StringParam("x")), set_one("nope", StringParam("y"))]) == (
+    "One or more parameters were not declared before setting"
+  )
+  assert atomic_reason(s, [set_one("background_r", StringParam("x")), set_one(depth, IntegerParam(5))]) == (
+    "parameter '#{depth}' cannot be set because it is read-only"
+  )
+  unset = Parameter(name: depth, value: RclInterfaces.default_parameter_value())
+  assert atomic_reason(s, [unset]) == "parameter '#{depth}' cannot be set because it is read-only"
+  assert atomic_reason(s, []) == (
+    "parameter list cannot be empty, this might be due to pre_set_parameters_callback modifying the original parameters list."
+  )
+  (_, results, _) = ParamStore.set_each(
+    s,
+    [set_one("", IntegerParam(1)), Parameter(name: "background_r", value: ParameterValue(type_: 11, ..RclInterfaces.default_parameter_value()))],
+  )
+  assert List.map(results, |r| r.reason) == ["parameter name must not be empty", "Unknown type: 11"]
+}
+
+@test
+fn a_check_sees_the_current_values_too() {
+  ordered = |values: List[(String, ParamValue)], current: Map[String, ParamValue]| {
+    get = |n: String| Option.or(List.find(values, |(k, _)| k == n) |> Option.map(|(_, v)| v), Option.or(Map.get(current, n), IntegerParam(0)))
+    (get("min"), get("max")) match {
+      (IntegerParam(lo), IntegerParam(hi)) where lo > hi -> Reject(reason: "min must not exceed max")
+      _ -> Accept
+    }
+  }
+  s = ParamStore.add_check(declared([("min", IntegerParam(1), plain()), ("max", IntegerParam(5), plain())]), ordered)
+  assert refusal(s, [("min", IntegerParam(9))]) == Some("min must not exceed max")
+  assert refusal(s, [("min", IntegerParam(9)), ("max", IntegerParam(10))]) == None
 }
 
 @test

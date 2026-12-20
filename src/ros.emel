@@ -182,8 +182,9 @@ pub fn set_param[T: ParamType](name: String, value: T) -> () fails ParamRejected
   Rcl.set_param(name, value)
 }
 
-## Adds a check that every later declaration and set must pass; `Reject(reason:)` refuses the values.
-pub fn on_set_params(check: fn(List[(String, ParamValue)]) -> Verdict fails {} uses {}) -> () uses { Rcl.Parameters } {
+## Adds a check that every later declaration and set must pass. It sees the values about to be set
+## and the current values; `Reject(reason:)` refuses them.
+pub fn on_set_params(check: fn(List[(String, ParamValue)], Map[String, ParamValue]) -> Verdict fails {} uses {}) -> () uses { Rcl.Parameters } {
   Rcl.on_set_params(check)
 }
 

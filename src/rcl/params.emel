@@ -54,15 +54,20 @@ pub enum Verdict {
 pub trait ParamType {
   fn from_param(name: String, value: ParamValue) -> Self fails ParamTypeMismatch
   fn to_param(self) -> ParamValue
+  ## The integers the type holds, when it holds fewer than ROS's 64-bit ones: Int's 32 bits.
+  fn bounds(self) -> Option[(Int64, Int64)]
 }
 
 ## A type that an array parameter can hold.
 pub trait ParamItem {
   fn from_array_param(name: String, value: ParamValue) -> List[Self] fails ParamTypeMismatch
   fn to_array_param(items: List[Self]) -> ParamValue
+  fn item_bounds(items: List[Self]) -> Option[(Int64, Int64)]
 }
 
 impl Bool: ParamType {
+  fn bounds(self) { None }
+
   fn from_param(name, value) {
     value match {
       BoolParam(b) -> b
@@ -74,6 +79,8 @@ impl Bool: ParamType {
 }
 
 impl Int: ParamType {
+  fn bounds(self) { Some(INT32_BOUNDS) }
+
   fn from_param(name, value) {
     value match {
       IntegerParam(n) where fits_int(n) -> Int64.to_int(n)
@@ -85,6 +92,8 @@ impl Int: ParamType {
 }
 
 impl Int64: ParamType {
+  fn bounds(self) { None }
+
   fn from_param(name, value) {
     value match {
       IntegerParam(n) -> n
@@ -96,6 +105,8 @@ impl Int64: ParamType {
 }
 
 impl Float: ParamType {
+  fn bounds(self) { None }
+
   fn from_param(name, value) {
     value match {
       DoubleParam(x) -> x
@@ -107,6 +118,8 @@ impl Float: ParamType {
 }
 
 impl String: ParamType {
+  fn bounds(self) { None }
+
   fn from_param(name, value) {
     value match {
       StringParam(s) -> s
@@ -118,12 +131,16 @@ impl String: ParamType {
 }
 
 impl List[T: ParamItem]: ParamType {
+  fn bounds(self) { ParamItem.item_bounds(self) }
+
   fn from_param(name, value) { ParamItem.from_array_param(name, value) }
 
   fn to_param(self) { ParamItem.to_array_param(self) }
 }
 
 impl Bool: ParamItem {
+  fn item_bounds(_items) { None }
+
   fn from_array_param(name, value) {
     value match {
       BoolArrayParam(bs) -> bs
@@ -135,6 +152,8 @@ impl Bool: ParamItem {
 }
 
 impl Int: ParamItem {
+  fn item_bounds(_items) { Some(INT32_BOUNDS) }
+
   fn from_array_param(name, value) {
     value match {
       IntegerArrayParam(ns) where List.all(ns, fits_int) -> List.map(ns, Int64.to_int)
@@ -146,6 +165,8 @@ impl Int: ParamItem {
 }
 
 impl Int64: ParamItem {
+  fn item_bounds(_items) { None }
+
   fn from_array_param(name, value) {
     value match {
       IntegerArrayParam(ns) -> ns
@@ -159,9 +180,13 @@ impl Int64: ParamItem {
 ## What an Int read expects: `Int64.to_int` keeps only the low 32 bits.
 const INT32: String = "32-bit integer"
 
+const INT32_BOUNDS: (Int64, Int64) = (-2147483648, 2147483647)
+
 fn fits_int(n: Int64) -> Bool { n >= -2147483648 && n <= 2147483647 }
 
 impl Float: ParamItem {
+  fn item_bounds(_items) { None }
+
   fn from_array_param(name, value) {
     value match {
       DoubleArrayParam(xs) -> xs
@@ -173,6 +198,8 @@ impl Float: ParamItem {
 }
 
 impl String: ParamItem {
+  fn item_bounds(_items) { None }
+
   fn from_array_param(name, value) {
     value match {
       StringArrayParam(ss) -> ss
