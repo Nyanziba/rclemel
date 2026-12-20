@@ -20,7 +20,7 @@ printf '{"executor": "test", "layers": [{"replay": {"path": "tampered.rec"}}]}' 
 printf '{"executor": "waitset", "layers": [{"record": {"path": "listener.rec"}}]}' > record_listener.json
 printf '{"executor": "test", "layers": [{"replay": {"path": "listener.rec"}}]}' > replay_listener.json
 printf '{"executor": "events", "layers": [{"replay": {"path": "fusion.rec"}}]}' > replay_on_events.json
-P="ros2 topic pub --no-daemon"
+P="ros2 topic pub"
 
 echo "=== events: record fusion while the left range drops from 500 to 100"
 $T 16 $M layered record_fusion.json fusion > /dev/null 2> record.err & F=$!
