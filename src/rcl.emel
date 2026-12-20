@@ -329,7 +329,7 @@ pub fn on_set_params(check: fn(List[(String, ParamValue)]) -> Verdict fails {} u
 ## services (`<node>/get_parameters`, `set_parameters`, `set_parameters_atomically`,
 ## `list_parameters`, `describe_parameters`, `get_parameter_types`) in tasks of their own until
 ## `body` returns. Each declaration and successful set is published on `/parameter_events`. A request
-## that does not decode is dropped.
+## that does not decode is dropped. Open it once per node; `Ros.run` opens it for its node.
 pub fn with_parameters[A, E, R](body: fn() -> A fails E uses { Parameters, R }) -> A
   fails E | Shutdown | RclError
   uses { Port, Wait, NodeScope, Clock, Async, R } {
