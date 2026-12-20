@@ -259,6 +259,7 @@ ROS concepts map onto Emela's own tools rather than new API:
 | `create_publisher<T>(topic, qos)` | `with p = Publisher[T](topic:, qos:) { ... }` |
 | entity destruction | the end of its `with` |
 | message queue | none of ours: the QoS history is the only buffer (pull) |
+| `rclcpp_action` server and client | `Rcl.Action.serve` and `Rcl.Action.send` ([actions.md](actions.md)) |
 
 ## Switching executors
 

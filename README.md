@@ -26,7 +26,8 @@ with Process, Rcl(executor: Events), Node(name: "talker") {
    protocol, and `TestRos` runs the same node code on an in-memory graph with virtual time.
 
 The API is in [docs/design/usage.md](docs/design/usage.md); the reasons are in
-[docs/design/rationale.md](docs/design/rationale.md).
+[docs/design/rationale.md](docs/design/rationale.md). Actions (`Rcl.Action`, `./run.sh run --
+fib_server` and `fib_client`) are in [docs/design/actions.md](docs/design/actions.md).
 
 ## Topics as values: the Ros layer
 
