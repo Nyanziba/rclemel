@@ -1,5 +1,3 @@
-# An action server and client for example_interfaces/action/Fibonacci, as rclcpp's examples.
-
 import ExampleInterfaces.{FibonacciFeedback, FibonacciGoal, FibonacciResult}
 import Rcl.{Executor, Node, Rcl, RclError, Shutdown}
 import Rcl.Action

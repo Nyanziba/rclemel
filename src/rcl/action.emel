@@ -1,33 +1,3 @@
-# Actions: a goal that runs for a while, sends feedback, and ends with a result (rclcpp_action).
-#
-#   with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: "fibonacci") {
-#     Action.serve(fib, |goal| goal.order >= 0, |goal| {
-#       control <- GoalControl[FibonacciFeedback]
-#       ...
-#       control.feedback(FibonacciFeedback(sequence:))
-#       if control.is_canceling() { Canceled(FibonacciResult(sequence:)) } else { ... }
-#     })
-#   }
-#
-#   with fib = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: "fibonacci") {
-#     fib.wait_for_server()
-#     Action.send(fib, FibonacciGoal(order: 5), |f| console.print_line("#{f.sequence}")) match { ... }
-#   }
-#
-# An action is three services and two topics under `<name>/_action/`, as rcl_action names them:
-# `send_goal`, `cancel_goal` and `get_result`, and `feedback` and `status`. The handlers open those
-# five entities through `Port`, so an action runs on every context (`Events`, `WaitSet`, `TestRos`)
-# with no C of its own, and talks to rclcpp and rclpy over the same wire. What rcl_action keeps on
-# the server side (the goal state machine, which goals a cancel request names, the status array, the
-# expiry of results) is `Goals` here, one copy for every context.
-#
-# `serve` is the server's loop. It runs three tasks, one per service, and one task per accepted
-# goal; they share the goal table in `State[Goals]`. A goal's task runs `execute` with
-# `GoalControl[F]`, which publishes feedback and tells whether a cancel request was accepted.
-# `send` is the client's call: it sends the goal, runs the callback on each feedback until the
-# result arrives, and returns how the goal ended. Interrupting the task that runs `send` (for
-# example with `Task.timeout`) asks the server to cancel the goal.
-
 import ActionMsgs.{
   CANCEL_GOAL_RESPONSE_ERROR_GOAL_TERMINATED,
   CANCEL_GOAL_RESPONSE_ERROR_NONE,
@@ -63,8 +33,6 @@ import Std.Map.{Map}
 import Std.Random.{Random, SystemRandom}
 import Std.State.{State}
 import Std.Task.{Task}
-
-# ---- What node code sees ----
 
 ## How a goal ended, with its result.
 pub enum Outcome[R] {
@@ -211,9 +179,6 @@ pub fn serve[G, R, F: Message + Cdr.Struct, E, U](
   ()
 }
 
-# ---- The goal table (what rcl_action keeps on the server side) ----
-
-## A goal's state, as action_msgs/msg/GoalStatus numbers it (`status_code`).
 enum Phase {
   GoalAccepted
   GoalExecuting
@@ -224,7 +189,6 @@ enum Phase {
 }
   derive Eq
 
-## What moves a goal: rcl_action's goal events.
 enum Event {
   Execute
   CancelGoal
@@ -232,9 +196,7 @@ enum Event {
   Abort
   Cancelled
 }
-  derive Eq
 
-## rcl_action_transition_goal_state, as a table.
 fn next_phase(p: Phase, e: Event) -> Option[Phase] {
   (p, e) match {
     (GoalAccepted, Execute) -> Some(GoalExecuting)
@@ -245,6 +207,7 @@ fn next_phase(p: Phase, e: Event) -> Option[Phase] {
     (GoalCanceling, Cancelled) -> Some(GoalCanceled)
     (GoalCanceling, Succeed) -> Some(GoalSucceeded)
     (GoalCanceling, Abort) -> Some(GoalAborted)
+    (GoalExecuting, Cancelled) -> Some(GoalAborted)
     _ -> None
   }
 }
@@ -260,15 +223,8 @@ fn status_code(p: Phase) -> Int {
   }
 }
 
-fn is_terminal(p: Phase) -> Bool {
-  p == GoalSucceeded || p == GoalCanceled || p == GoalAborted
-}
-
-## One goal: when it was accepted, where it is, the answer to its result requests once it ended (and
-## when), and the result requests that came before that.
 type Entry(stamp: Time, phase: Phase, answer: Option[ResultAnswer], ended_ms: Int64, waiting: List[ResultRequest])
 
-## The server's goals by id, until their results expire.
 type Goals(entries: Map[Bytes, Entry])
 
 fn admit(g: Goals, id: Bytes, stamp: Time) -> Goals {
@@ -276,21 +232,12 @@ fn admit(g: Goals, id: Bytes, stamp: Time) -> Goals {
   Goals(entries: Map.insert(g.entries, id, e))
 }
 
-## Applies `event` to goal `id`. An event the table does not allow ends a running goal Aborted (a
-## goal that returns `Canceled` without a cancel request).
 fn step(g: Goals, id: Bytes, event: Event) -> Goals {
   Goals(entries: Map.update(g.entries, id, |found| found |> Option.map(|e| {
-    phase = next_phase(e.phase, event) match {
-      Some(p) -> p
-      None -> if is_terminal(e.phase) || event == Execute || event == CancelGoal { e.phase } else { GoalAborted }
-    }
-    Entry(phase:, ..e)
+    Entry(phase: next_phase(e.phase, event) |> Option.or(e.phase), ..e)
   })))
 }
 
-## Which goals a cancel request names (rcl_action_process_cancel_request): a zero id and a zero
-## stamp name every goal; a non-zero stamp names the goals accepted at or before it; a non-zero id
-## names that goal too.
 fn named_by(g: Goals, request: GoalInfo) -> List[Bytes] {
   id = request.goal_id.uuid
   every = is_zero_id(id) && is_zero_time(request.stamp)
@@ -298,7 +245,6 @@ fn named_by(g: Goals, request: GoalInfo) -> List[Bytes] {
   Map.filter(g.entries, |k, e| every || k == id || (before && not_after(e.stamp, request.stamp))) |> Map.keys
 }
 
-## The response to a cancel request, and the goals it moves to Canceling.
 fn decide_cancel(g: Goals, request: GoalInfo) -> (CancelGoalResponse, List[Bytes]) {
   named = named_by(g, request)
   cancelable = List.filter(named, |k| Map.get(g.entries, k) match {
@@ -323,7 +269,6 @@ fn stamp_of(g: Goals, id: Bytes) -> Time {
   Map.get(g.entries, id) |> Option.map(|e| e.stamp) |> Option.or(zero_time())
 }
 
-## Drops the goals whose results have been kept for RESULT_TIMEOUT_MS.
 fn expire(g: Goals, now_ms: Int64) -> Goals {
   Goals(entries: Map.filter(g.entries, |_, e| Option.is_none(e.answer) || now_ms - e.ended_ms < RESULT_TIMEOUT_MS))
 }
@@ -333,8 +278,6 @@ fn status_array(g: Goals) -> GoalStatusArray {
     GoalStatus(goal_info: GoalInfo(goal_id: Uuid(uuid: id), stamp: e.stamp), status: status_code(e.phase))
   }))
 }
-
-# ---- The goal table in State, shared by serve's tasks ----
 
 fn change(f: fn(Goals) -> Goals) -> () uses { State[Goals], Clock } {
   st <- State[Goals]
@@ -352,7 +295,6 @@ fn phase_of(id: Bytes) -> Phase uses { State[Goals] } {
   Map.get(st.get().entries, id) |> Option.map(|e| e.phase) |> Option.or(GoalAborted)
 }
 
-## Stores the answer of goal `id`, which has ended, and returns the result requests that waited.
 fn settle(id: Bytes, answer: ResultAnswer) -> List[ResultRequest] uses { State[Goals], Clock } {
   st <- State[Goals]
   clock <- Clock
@@ -364,7 +306,6 @@ fn settle(id: Bytes, answer: ResultAnswer) -> List[ResultRequest] uses { State[G
   waiting
 }
 
-## Answers each cancel request until shutdown.
 fn answer_cancels[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdown | CdrError | RclError {
   request = server.receive_cancel()
   st <- State[Goals]
@@ -374,7 +315,6 @@ fn answer_cancels[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdow
   server.publish_status(status_of())
 }
 
-## Answers each result request: at once for a goal that ended or is unknown, when it ends otherwise.
 fn answer_results[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdown | CdrError | RclError {
   request = server.receive_result_request()
   change(|g| g)
@@ -389,7 +329,6 @@ fn answer_results[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdow
   }
 }
 
-## Runs `f` until it fails with Shutdown.
 fn until_shutdown[E, U](f: fn() -> () fails Shutdown | E uses { U }) -> () fails E uses { U } {
   loop next() {
     go_on = {
@@ -402,7 +341,6 @@ fn until_shutdown[E, U](f: fn() -> () fails Shutdown | E uses { U }) -> () fails
   }
 }
 
-## GoalControl for one goal: publishes its feedback and reads its phase from the goal table.
 handler Executing[F: Message + Cdr.Struct](topic: Slot, goal_id: Bytes): GoalControl[F] {
   init(topic: Slot, goal_id: Bytes) { Self(topic:, goal_id:) }
 
@@ -413,8 +351,6 @@ handler Executing[F: Message + Cdr.Struct](topic: Slot, goal_id: Bytes): GoalCon
 
   fn is_canceling() { phase_of(self.goal_id) == GoalCanceling }
 }
-
-# ---- The server: five entities ----
 
 ## An action server named `name`. The action type comes from the goal, result and feedback types
 ## (`pkg/action/Name_Goal`, `_Result` and `_Feedback` give `pkg/action/Name`). The QoS is
@@ -515,7 +451,6 @@ fn goal_request[G: Cdr.Struct](header: Bytes, cdr: Bytes) -> GoalRequest[G] fail
   GoalRequest(goal_id:, goal:, header:)
 }
 
-## Waits for the next request of a service: its header and its CDR.
 fn receive_request(slot: Slot) -> (Bytes, Bytes) fails Shutdown | RclError uses { Port, Wait } {
   port <- Port
   waits <- Wait
@@ -530,8 +465,6 @@ fn receive_request(slot: Slot) -> (Bytes, Bytes) fails Shutdown | RclError uses 
   }
 }
 
-## The action type of a goal, a result and a feedback type, or RclError when they are not the three
-## parts of one action.
 fn action_type[G, R, F](g: TypeName[G], r: TypeName[R], f: TypeName[F]) -> String fails RclError {
   base = String.split(g.name, "/action/") match {
     [pkg, name] where String.ends_with(name, "_Goal") -> Some("#{pkg}/action/#{without_suffix(name, "_Goal")}")
@@ -543,7 +476,6 @@ fn action_type[G, R, F](g: TypeName[G], r: TypeName[R], f: TypeName[F]) -> Strin
   }
 }
 
-## Opens every spec in order; on a failure, closes what it opened and fails.
 fn open_all(node: NodeId, specs: List[Spec]) -> List[Slot] fails Shutdown | RclError uses { Port } {
   port <- Port
   loop go(rest: specs, opened: []) {
@@ -568,8 +500,6 @@ fn nth(slots: List[Slot], i: Int) -> Slot {
     None -> panic("open_all returned too few entities")
   }
 }
-
-# ---- The client: three clients and a subscription ----
 
 ## An action client for the action `name`; the type and the QoS as for `ActionServer`. It does not
 ## subscribe to the status topic: `result` tells how a goal ended.
@@ -668,7 +598,6 @@ fn outcome_of[R: Cdr.Struct](cdr: Bytes) -> Outcome[R] fails CdrError | RclError
   }
 }
 
-## Sends a request and waits for its response, as `Client.call` does.
 fn call(slot: Slot, cdr: Bytes) -> Bytes fails Shutdown | RclError uses { Port, Wait } {
   port <- Port
   waits <- Wait
@@ -690,19 +619,24 @@ fn request_cancel(service: Slot, goal_id: Bytes) -> Bool fails Shutdown | CdrErr
   response.return_code == CANCEL_GOAL_RESPONSE_ERROR_NONE && !List.is_empty(response.goals_canceling)
 }
 
-## A random UUID (version 4).
 fn new_goal_id() -> Bytes {
   with SystemRandom {
     r <- Random
     raw = List.map(List.range(0, 16), |_| Int.bit_and(r.int(), 255))
-    marked = List.map(List.enumerate(raw), |(i, b)| {
-      if i == 6 { Int.bit_or(Int.bit_and(b, 15), 64) } else if i == 8 { Int.bit_or(Int.bit_and(b, 63), 128) } else { b }
-    })
-    Bytes.from_list(marked) |> Option.or(Bytes.empty())
+    Bytes.from_list(List.map(List.enumerate(raw), |(i, b)| uuid_v4_byte(i, b))) |> Option.or(Bytes.empty())
   }
 }
 
-## Whether `send` got its result: the release of `CancelUnlessSettled` cancels the goal otherwise.
+## Byte `i` of a version 4 UUID (RFC 9562) made from the random byte `b`: byte 6 carries the
+## version, byte 8 the variant.
+fn uuid_v4_byte(i: Int, b: Int) -> Int {
+  i match {
+    6 -> Int.bit_or(Int.bit_and(b, 15), 64)
+    8 -> Int.bit_or(Int.bit_and(b, 63), 128)
+    _ -> b
+  }
+}
+
 enum Settlement {
   Pending
   Settled
@@ -713,8 +647,6 @@ effect Guard {
   fn goal_id() -> Bytes
 }
 
-## Asks the server to cancel the goal when the with is left before `send` got the result: the task
-## that ran `send` was interrupted, or failed.
 handler CancelUnlessSettled(goal_id: Bytes, service: Slot): Guard {
   init(goal_id: Bytes, service: Slot) { Self(goal_id:, service:) }
 
@@ -735,8 +667,6 @@ handler CancelUnlessSettled(goal_id: Bytes, service: Slot): Guard {
 
   fn goal_id() { self.goal_id }
 }
-
-# ---- Small helpers ----
 
 fn now_stamp() -> Time uses { Clock } {
   clock <- Clock

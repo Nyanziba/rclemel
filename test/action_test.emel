@@ -1,6 +1,3 @@
-# Actions on the simulated graph: the Fibonacci example's server and client, and the server's answers
-# to raw requests of the generated wire types.
-
 import ActionMsgs.{
   CANCEL_GOAL_RESPONSE_ERROR_NONE,
   CANCEL_GOAL_RESPONSE_ERROR_UNKNOWN_GOAL_ID,
