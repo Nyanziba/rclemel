@@ -48,8 +48,8 @@ pub fn main() {
 ```
 
 Callbacks run as tasks until Ctrl-C, and `Ros.simulate` runs the same body on TestRos.
-`Ros.param("speed", default: 0.3)` reads a parameter given by `--ros-args -p` or `--params-file`
-(read-only; see [usage.md](docs/design/usage.md#parameters)). The design is
+`Ros.param("speed", default: 0.3)` declares a parameter and reads its current value, from
+`--ros-args -p`, `--params-file` or `ros2 param set` (see [usage.md](docs/design/usage.md#parameters)). The design is
 in [docs/design/ros-api.md](docs/design/ros-api.md); `./run.sh run -- turtle_ros` runs the example.
 
 ## C-driven mode

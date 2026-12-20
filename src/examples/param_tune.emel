@@ -1,0 +1,83 @@
+# param_tune: declares parameters with descriptors, then prints the settings each time
+# `/parameter_events` reports a change to them, until Ctrl-C.
+#
+#   ./run.sh run -- param_tune --ros-args -p robot:=r1
+#   ros2 param describe /emela_tune speed
+#   ros2 param set /emela_tune speed 0.8      # Set parameter successful
+#   ros2 param set /emela_tune speed 0.0      # Setting parameter failed: speed must not be 0
+#
+# `robot` is read-only, `speed` and `count` have ranges, and a check refuses a speed of 0.
+
+import Ros
+import Ros.{Topic}
+import Rcl
+import Rcl.Params.{
+  Accept,
+  DoubleParam,
+  ParamRejected,
+  ParamTypeMismatch,
+  ParamValue,
+  Reject,
+  Verdict,
+}
+import Rcl.Qos
+import RclInterfaces
+import RclInterfaces.{FloatingPointRange, IntegerRange, ParameterDescriptor, ParameterEvent}
+import Std.Console.{Console}
+import Std.Process.{Process}
+
+pub type Tuning(robot: String, speed: Float, count: Int, enabled: Bool, gains: List[Float]) derive Eq, Show
+
+const EVENTS: Topic[ParameterEvent] = Topic(name: "/parameter_events", qos: Qos.keep_last(1000))
+
+fn described(description: String) -> ParameterDescriptor {
+  ParameterDescriptor(description:, ..RclInterfaces.default_parameter_descriptor())
+}
+
+## Declares the parameters on the first call; later calls read their current values.
+pub fn tuning() -> Tuning fails ParamTypeMismatch | ParamRejected uses { Rcl.Parameters } {
+  Tuning(
+    robot: Ros.declare("robot", default: "r0", descriptor: ParameterDescriptor(read_only: True, ..described("Robot name"))),
+    speed: Ros.declare(
+      "speed",
+      default: 0.3,
+      descriptor: ParameterDescriptor(
+        floating_point_range: [FloatingPointRange(from_value: 0.0, to_value: 2.0, step: 0.1)],
+        ..described("Forward speed in m/s"),
+      ),
+    ),
+    count: Ros.declare(
+      "count",
+      default: 4,
+      descriptor: ParameterDescriptor(integer_range: [IntegerRange(from_value: 0, to_value: 10, step: 2)], ..described("Laps")),
+    ),
+    enabled: Ros.param("enabled", default: True),
+    gains: Ros.param("gains", default: [1.0, 0.0, 0.1]),
+  )
+}
+
+## A speed of 0 never arrives.
+pub fn moving(values: List[(String, ParamValue)]) -> Verdict {
+  if List.any(values, |(name, v)| name == "speed" && v == DoubleParam(0.0)) {
+    Reject(reason: "speed must not be 0")
+  } else {
+    Accept
+  }
+}
+
+pub fn main() {
+  with Process {
+    Ros.run("emela_tune", || {
+      console <- Console
+      node <- Rcl.NodeScope
+      Ros.on_set_params(moving)
+      console.print_line("#{tuning()}")
+      Ros.on(EVENTS, |e| {
+        if e.node == node.qualified_name() && !List.is_empty(e.changed_parameters) {
+          console.print_line("#{tuning()}")
+        }
+      })
+      ()
+    })
+  }
+}

@@ -12,6 +12,7 @@ rclemela/
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
   src/rcl/sim.emel         Rcl.Sim: the in-memory graph behind TestRos, as pure functions
   src/rcl/params.emel      Rcl.Params: parameter values, typed reads, which sections name a node
+  src/rcl/param_store.emel Rcl.ParamStore: declared parameters, rclcpp's set rules, the six services
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
   src/std_msgs.emel, src/example_interfaces.emel   hand-written messages in the generated shape
   src/examples/*.emel      the programs below
@@ -282,9 +283,9 @@ differs.
 
 ## Parameters
 
-A node reads the parameters given at launch: `--ros-args -p name:=value` and
-`--params-file file.yaml`. They are read-only. `Node` reads them once, when it opens. The default,
-or the expected type, sets the type that a read returns.
+A node declares its parameters, reads and sets them, and serves them to `ros2 param`. The value
+given at launch (`--ros-args -p name:=value`, `--params-file file.yaml`) wins over the default.
+The default, or the expected type, sets the type that a read returns.
 
 ```emela
 import Rcl.{Events, Node, Rcl}
@@ -293,27 +294,48 @@ import Std.Process.{Process}
 
 pub fn main() {
   with Process, Rcl(executor: Events), Node(name: "driver") {
-    console <- Console
-    speed = Rcl.param("speed", default: 0.3)          # Float
-    waypoints = Rcl.param("waypoints", default: [0])  # List[Int]
-    robot: String = Rcl.required_param("robot")       # fails with MissingParam if not given
-    console.print_line("#{robot}: #{speed} #{waypoints}")
+    Rcl.with_parameters(|| {
+      console <- Console
+      speed = Rcl.param("speed", default: 0.3)          # Float
+      waypoints = Rcl.param("waypoints", default: [0])  # List[Int]
+      robot: String = Rcl.required_param("robot")       # fails with MissingParam if not given
+      console.print_line("#{robot}: #{speed} #{waypoints}")
+    })
   }
 }
 ```
 
-In the Ros layer, the same reads are `Ros.param` and `Ros.required_param`. See
-`src/examples/param_echo.emel`:
+`Rcl.with_parameters(body)` provides the `Parameters` effect. Until `body` returns, it serves the
+six parameter services (`/driver/get_parameters`, `set_parameters`, `set_parameters_atomically`,
+`list_parameters`, `describe_parameters`, `get_parameter_types`) in tasks of its own, and it
+publishes each declaration and each change on `/parameter_events`. `Ros.run` opens it for its node,
+so in the Ros layer the same calls are `Ros.param`, `Ros.declare`, `Ros.required_param`,
+`Ros.set_param` and `Ros.on_set_params`. See `src/examples/param_echo.emel`, which reads its
+parameters and ends, and `src/examples/param_tune.emel`, which declares parameters with
+descriptors and a check, and prints them each time `ros2 param set` changes them:
 
 ```sh
 ./run.sh run -- param_echo --ros-args -p robot:=r1 -p speed:=0.5 -p waypoints:="[1, 2, 3]"
 ./run.sh run -- param_echo --ros-args --params-file params.yaml
+./run.sh run -- param_tune --ros-args -p robot:=r1   # then: ros2 param set /emela_tune speed 0.8
 ```
 
+- The first read declares the parameter. Later reads return its current value, which
+  `Rcl.set_param` and `ros2 param set` change, so a timer that reads `Rcl.param("speed", default:
+  0.3)` on each tick sees a new speed at once.
+- `Rcl.declare(name, default:, descriptor:)` declares with an rcl_interfaces `ParameterDescriptor`:
+  a description, `read_only`, an integer or floating point range, `dynamic_typing`. Write it as
+  `ParameterDescriptor(read_only: True, ..RclInterfaces.default_parameter_descriptor())`.
+- A set is checked as rclcpp checks it: the parameter is declared, it is not read-only, the value
+  has the declared type (unless `dynamic_typing`), and it is in the range. Then each check added by
+  `Rcl.on_set_params` sees the values and may `Reject(reason:)` them. A refused set fails with
+  `ParamRejected(reason:)`, and `ros2 param set` prints the same reason as for an rclcpp node.
+  `set_parameters_atomically` sets all of the values or none.
 - A parameter can be read as Bool, Int, Int64, Float, String, or a List of any of them. ROS
   integers are 64-bit. An Int read fails on a value outside Int's 32 bits, so read those as Int64.
 - Types are strict, as in rclcpp. `-p speed:=1` is an integer, so a Float read fails with
   `ParamTypeMismatch(name:, expected: "double", actual: IntegerParam(1))`. Write `1.0`.
+  `ros2 param set /driver speed 1` is refused for the same reason.
 - A node gets the values of each YAML section that names it: `/**`, a `*` segment, or its fully
   qualified name after `__ns` and `__node` remapping. A later section overrides an earlier one. A
   `-p` value goes into the `/**` section, so a section for the node's own name in a params file
@@ -321,9 +343,10 @@ In the Ros layer, the same reads are `Ros.param` and `Ros.required_param`. See
 - Tests give values with `Rcl.simulate_with(sections, body)`, where each section is
   `Section(node: "/**", values: [("speed", DoubleParam(0.5))])`. They can also use
   `Ros.simulate_with(name, [("speed", DoubleParam(0.5))], body)`. A simulated node is named
-  `/name`.
-- Not in this stage: setting values, change events, the parameter services that `ros2 param` uses,
-  and `use_sim_time`. These need the generated rcl_interfaces types (#5).
+  `/name`, and a test calls its services as `/name/set_parameters` with an ordinary `Client`.
+  `Rcl.Sim.messages(world, "/parameter_events")` reads the events.
+- Not done: byte array parameters, undeclaring a parameter (`ros2 param delete`), parameters that
+  are set without being declared, and `use_sim_time`.
 
 ## Testing node logic without ROS
 
@@ -424,7 +447,7 @@ DDS; timers are due on virtual time and skip missed periods; delivery takes at m
 
 ```sh
 ./run.sh build                    # native build with rcl (paths as ~/rclemela/run.sh)
-./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion | param_echo
+./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion | param_echo | param_tune
 emela test                        # native, needs neither ROS headers nor libraries
 emela test --target js            # same tests on Node.js
 ```
