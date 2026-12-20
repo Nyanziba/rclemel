@@ -636,6 +636,7 @@ handler ShiftedClock(offset_ms: Int64): Clock {
 
   suspend fn sleep(ms, resume) {
     outer <- Clock
+    if ms <= 0 { outer.sleep(0) }
     loop next(left: ms) {
       if left > 0 {
         step = Int.min(left, 1000000)
@@ -913,7 +914,9 @@ fn await_turn(slot: Slot, k: String) -> () fails Shutdown uses { State[Tape], Cl
         } else if now_ticks - low_ticks < TICKS_PER_MS {
           clock.sleep(1)
         } else {
-          clock.sleep(Int64.to_int(TICKS_PER_MS))
+          # To the last tick of the next millisecond, so a waiter never wakes at a millisecond's start.
+          next_ms_end = (now_ticks / TICKS_PER_MS + 1) * TICKS_PER_MS + TICKS_PER_MS - 1
+          clock.sleep(sleep_ms(next_ms_end - now_ticks))
         }
         again()
       }

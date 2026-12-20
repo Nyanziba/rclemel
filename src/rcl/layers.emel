@@ -68,7 +68,7 @@ pub enum Layer {
   Record(path: String)
   ## Runs the node on the record at `path` instead of the wire: deliveries come from the record in
   ## recorded order, and each output must equal the recorded one. Needs the `test` executor and must
-  ## be the last layer. Config: `{"replay": {"path": "run.rec"}}`.
+  ## be the only layer. Config: `{"replay": {"path": "run.rec"}}`.
   Replay(path: String)
 } derive Eq, Show
 
@@ -84,8 +84,9 @@ pub error UnknownLayer(name: String) derive Show
 ## The key `name` is not a field of `of`: the config, or the layer named `of`.
 pub error UnknownField(name: String, of: String) derive Show
 
-## A `replay` layer with an executor other than `test`, or with a layer after it. Replay serves the
-## node from the record, so a layer between them would change what the node sees or sends.
+## A `replay` layer with an executor other than `test`, or with another layer. Replay serves the
+## node from the record: a layer inside it would change what the node sees or sends, and a layer
+## outside it sees only opens and closes (a `record` there would write an empty record).
 pub error MisplacedReplay(reason: String) derive Show
 
 ## Reads a config from JSON text: `executor` is required, `layers` defaults to none.
@@ -108,8 +109,8 @@ pub fn parse(text: String) -> Config
   if !List.is_empty(replays) && base != Simulated {
     fail MisplacedReplay(reason: "replay needs the test executor")
   }
-  if !List.is_empty(replays) && !(List.last(layers) |> Option.map(is_replay) |> Option.or(False)) {
-    fail MisplacedReplay(reason: "replay must be the last layer")
+  if !List.is_empty(replays) && List.length(layers) > 1 {
+    fail MisplacedReplay(reason: "replay must be the only layer")
   }
   Config(base:, layers:)
 }

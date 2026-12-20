@@ -305,7 +305,7 @@ to the `Port` outside it, so it sees every publish, take, request and timer of e
 - `record` (`{"record": {"path": "run.rec"}}`) writes what reached the node, what it sent and the
   answers it got to `path`, one JSON line each.
 - `replay` (`{"replay": {"path": "run.rec"}}`) runs the node on that record instead of the wire. It
-  needs the `test` executor and must be the last layer, or `parse` fails with `MisplacedReplay`.
+  needs the `test` executor and must be the only layer, or `parse` fails with `MisplacedReplay`.
   The next section shows it.
 - An unknown executor, layer or key fails with `UnknownExecutor(name:)`, `UnknownLayer(name:)` or
   `UnknownField(name:, of:)` before the context opens. A layer that is not an object with one key

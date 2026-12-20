@@ -49,7 +49,7 @@ also sees CDR bytes, which a recorder can write as they are.
   union of every layer's requirements, whether or not the config uses that layer.
 - The config cannot express a wrong order, but it can express a surprising one. The next section
   shows how order changes meaning. No type rules out a combination. `parse` rejects the one that
-  is wrong for sure: a `replay` that is not the last layer or not on the `test` executor fails with
+  is wrong for sure: a `replay` that is not the only layer or not on the `test` executor fails with
   `MisplacedReplay`.
 
 ## Order

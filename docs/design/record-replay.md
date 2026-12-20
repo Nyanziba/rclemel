@@ -138,9 +138,9 @@ constructor or `_`, and `_` takes no guard), so the layer can only catch `Shutdo
 ## Limits
 
 - The record must come from inside every fault layer on the receive side, as `layers.md` says, so
-  that it holds what the node saw. `replay` must be the last layer, nearest the node, and needs the
-  `test` executor. `parse` fails with `MisplacedReplay` otherwise. A layer between the node and the
-  replay would change what the node sees or sends.
+  that it holds what the node saw. `replay` must be the only layer and needs the `test` executor,
+  or `parse` fails with `MisplacedReplay`. A layer between the node and the replay would change
+  what the node sees or sends, and a layer outside it sees only opens and closes.
 - `taken_at` has millisecond resolution and no source time. #57 adds `Port.taken_info` with both;
   when it lands, `Recorder` and `Replayer` need forwarders for `check_type` and `taken_info`, as
   `Tracer` does, and the take line can carry the source time.
