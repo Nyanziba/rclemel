@@ -20,17 +20,19 @@ printf '{"executor": "test", "layers": [{"replay": {"path": "tampered.rec"}}]}' 
 printf '{"executor": "waitset", "layers": [{"record": {"path": "listener.rec"}}]}' > record_listener.json
 printf '{"executor": "test", "layers": [{"replay": {"path": "listener.rec"}}]}' > replay_listener.json
 printf '{"executor": "events", "layers": [{"replay": {"path": "fusion.rec"}}]}' > replay_on_events.json
-pub() { ros2 topic pub --no-daemon "$@" > /dev/null 2>&1; }
+P="ros2 topic pub --no-daemon"
 
 echo "=== events: record fusion while the left range drops from 500 to 100"
-$T 9 $M layered record_fusion.json fusion > /dev/null 2> record.err & F=$!
-sleep 2
-$T 6 pub -r 10 /range/right std_msgs/msg/Int32 "{data: 300}" & R=$!
-$T 3 pub -r 7 /range/left std_msgs/msg/Int32 "{data: 500}"
-$T 3 pub -r 7 /range/left std_msgs/msg/Int32 "{data: 100}"
+$T 16 $M layered record_fusion.json fusion > /dev/null 2> record.err & F=$!
+sleep 1
+$T 14 $P -r 10 /range/right std_msgs/msg/Int32 "{data: 300}" > /dev/null 2>&1 & R=$!
+sleep 3
+$T 5 $P -r 7 /range/left std_msgs/msg/Int32 "{data: 500}" > /dev/null 2>&1
+$T 5 $P -r 7 /range/left std_msgs/msg/Int32 "{data: 100}" > /dev/null 2>&1
 wait $R
 wait $F
 expect "record exit" "$?" 0
+echo "     record lines: $(grep -c '"take"' fusion.rec) takes, $(grep -c '"fire"' fusion.rec) fires"
 outputs=$(grep -c '"publish"' fusion.rec)
 nearest=$(grep -o '"publish":{"cdr":"[^"]*"' fusion.rec | sort -u | wc -l)
 [ "$outputs" -ge 10 ] && echo "ok   recorded $outputs publishes" || { echo "FAIL recorded $outputs publishes"; failed=1; }

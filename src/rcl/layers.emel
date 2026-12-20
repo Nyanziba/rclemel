@@ -41,6 +41,7 @@ import Rcl.{
   Rcl,
   RclError,
   ServiceSpec,
+  Shutdown,
   Spec,
   SubscriptionSpec,
   TimerSpec,
@@ -158,7 +159,7 @@ fn only(d: Dynamic, of: String, fields: List[String]) -> () fails UnknownField {
 ## TestRos the final world is dropped; a test that reads it calls `simulate`. Calling `run` links
 ## rcl even for a `test` config, so tests under `emela test` call `simulate`.
 pub fn run[A, E, R](config: Config, body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, R }) -> A
-  fails E | RclError | RecordFileError | ReplayDiverged
+  fails E | Shutdown | RclError | RecordFileError | ReplayDiverged
   uses { Args, Clock, Async, ProcessHost, Stderr, FileSystem, R } {
   config.base match {
     Real(executor:) -> with Rcl(executor:) { stack(config.layers, body) }
@@ -172,14 +173,14 @@ pub fn run[A, E, R](config: Config, body: fn() -> A fails E uses { Rcl.Ros, Port
 ## `layers` on TestRos: `Rcl.simulate` with the stack inside it. Returns the final world as well.
 pub fn simulate[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, R })
   -> (A, World)
-  fails E | RecordFileError | ReplayDiverged
+  fails E | Shutdown | RecordFileError | ReplayDiverged
   uses { Async, Stderr, FileSystem, R } {
   Rcl.simulate(|| stack(layers, body))
 }
 
 ## Runs `body` inside `layers`, the first outermost.
 pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, R }) -> A
-  fails E | RecordFileError | ReplayDiverged
+  fails E | Shutdown | RecordFileError | ReplayDiverged
   uses { Port, Wait, Clock, Stderr, FileSystem, R } {
   layers match {
     [] -> body()

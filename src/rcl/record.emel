@@ -91,6 +91,8 @@ pub enum Entry {
   Opened(entity: Int, id: Identity)
   Delivered(entity: Int, delivery: Delivery)
   Sent(entity: Int, output: Output)
+  ## The node tried to send `output`, and it failed (the context was shut down, or rcl refused).
+  Refused(entity: Int, output: Output)
   Answered(entity: Int, answer: Answer)
 } derive Eq, Show
 
@@ -112,20 +114,27 @@ type Recording(
 )
 
 ## Runs `body` with every `Port` operation it makes recorded to `path`, which is replaced. Lines are
-## written each time a task waits, and the rest when `body` returns.
-pub fn recording[A, E, R](path: String, body: fn() -> A fails E uses { Port, Wait, R }) -> A
-  fails E | RecordFileError
+## written each time a task waits, and the rest when `body` returns or fails with Shutdown.
+pub fn recording[A, E, R](path: String, body: fn() -> A fails E | Shutdown uses { Port, Wait, R }) -> A
+  fails E | Shutdown | RecordFileError
   uses { Port, Wait, Clock, FileSystem, R } {
   clock <- Clock
   start_ms = clock.now().to_unix_milliseconds()
   header = Json.to_string(object([("rclemel_record", int(VERSION)), ("start_ms", int64(start_ms))]))
   write_file(path, "#{header}\n", False)
-  (value, rec) = State.run(
+  (outcome, rec) = State.run(
     Recording(path:, start_ms:, next_n: 0, nodes: [], slots: [], opened: [], buffer: [], flushing: False),
-    || with Recorder { body() },
+    || {
+      { Some(with Recorder { body() }) } escape {
+        Shutdown -> None
+      }
+    },
   )
   write_file(path, String.concat(List.reverse(rec.buffer)), True)
-  value
+  outcome match {
+    Some(value) -> value
+    None -> fail Shutdown
+  }
 }
 
 handler Recorder: Port + Wait {
@@ -163,7 +172,18 @@ handler Recorder: Port + Wait {
   fn publish(slot, cdr) {
     clock <- Clock
     outer <- Port
-    outer.publish(slot, cdr)
+    {
+      outer.publish(slot, cdr)
+    } escape {
+      Shutdown -> {
+        refused(clock.now(), slot, Published(cdr:))
+        fail Shutdown
+      }
+      RclError(message:) -> {
+        refused(clock.now(), slot, Published(cdr:))
+        fail RclError(message:)
+      }
+    }
     sent(clock.now(), slot, Published(cdr:))
   }
 
@@ -197,14 +217,34 @@ handler Recorder: Port + Wait {
   fn send_response(slot, header, cdr) {
     clock <- Clock
     outer <- Port
-    outer.send_response(slot, header, cdr)
+    {
+      outer.send_response(slot, header, cdr)
+    } escape {
+      Shutdown -> {
+        refused(clock.now(), slot, Responded(header:, cdr:))
+        fail Shutdown
+      }
+      RclError(message:) -> {
+        refused(clock.now(), slot, Responded(header:, cdr:))
+        fail RclError(message:)
+      }
+    }
     sent(clock.now(), slot, Responded(header:, cdr:))
   }
 
   fn send_request(slot, cdr) {
     clock <- Clock
     outer <- Port
-    seq = outer.send_request(slot, cdr)
+    seq = outer.send_request(slot, cdr) escape {
+      Shutdown -> {
+        refused(clock.now(), slot, Requested(cdr:, seq: 0))
+        fail Shutdown
+      }
+      RclError(message:) -> {
+        refused(clock.now(), slot, Requested(cdr:, seq: 0))
+        fail RclError(message:)
+      }
+    }
     sent(clock.now(), slot, Requested(cdr:, seq:))
     seq
   }
@@ -293,6 +333,13 @@ fn sent(now: Instant, slot: Slot, o: Output) -> () uses { State[Recording] } {
   }
 }
 
+fn refused(now: Instant, slot: Slot, o: Output) -> () uses { State[Recording] } {
+  entity_of(slot) match {
+    Some(entity) -> note(now, Refused(entity:, output: o))
+    None -> ()
+  }
+}
+
 fn answered(now: Instant, slot: Slot, a: Answer) -> () uses { State[Recording] } {
   entity_of(slot) match {
     Some(entity) -> note(now, Answered(entity:, answer: a))
@@ -328,7 +375,7 @@ fn flush() -> () fails RclError uses { State[Recording], FileSystem } {
         st.set(Recording(buffer: [], ..r))
         write_file(r.path, String.concat(List.reverse(r.buffer)), True) escape {
           RecordFileError(path:, message:) -> {
-            st.update(|r2| Recording(flushing: False, ..r2))
+            st.update(|r2| Recording(flushing: False, buffer: List.append(r2.buffer, r.buffer), ..r2))
             fail RclError(message: "record #{path}: #{message}")
           }
         }
@@ -371,13 +418,16 @@ type Tape(
   path: String,
   lines: Map[Int, Line],
   pending: Map[Int, Line],
+  deliveries: Map[Int, Bool],
   queues: Map[String, List[Int]],
   answers: Map[String, List[(Int, Answer)]],
   entities: Map[Int, Identity],
   low: Int,
+  low_delivery: Int,
   end: Int,
   nodes: List[(NodeId, String)],
   slots: List[(Slot, Int)],
+  closed: List[Slot],
   opened: List[Identity],
   last_at: Map[Int, Option[Int64]],
   diverged: Option[Divergence],
@@ -386,8 +436,8 @@ type Tape(
 ## Runs `body` on the record at `path`: each delivery reaches the node in recorded order, and each
 ## output must equal the recorded one. Fails with ReplayDiverged at the first difference, or when the
 ## node ends before the record does.
-pub fn replaying[A, E, R](path: String, body: fn() -> A fails E uses { Port, Wait, R }) -> A
-  fails E | RecordFileError | ReplayDiverged
+pub fn replaying[A, E, R](path: String, body: fn() -> A fails E | Shutdown uses { Port, Wait, R }) -> A
+  fails E | Shutdown | RecordFileError | ReplayDiverged
   uses { Port, Clock, FileSystem, Stderr, R } {
   fs <- FileSystem
   stderr <- Stderr
@@ -400,7 +450,13 @@ pub fn replaying[A, E, R](path: String, body: fn() -> A fails E uses { Port, Wai
   }
   tape = load(path, text)
   total = Map.size(tape.pending)
-  (value, end) = State.run(tape, || with Replayer { body() })
+  # A divergence fails the node's operations with Shutdown, which may leave `body`; it is caught
+  # here so that the divergence, not the Shutdown, is what the caller sees.
+  (outcome, end) = State.run(tape, || {
+    { Some(with Replayer { body() }) } escape {
+      Shutdown -> None
+    }
+  })
   end.diverged match {
     Some(d) -> fail ReplayDiverged(n: d.n, expected: d.expected, actual: d.actual)
     None -> ()
@@ -411,9 +467,13 @@ pub fn replaying[A, E, R](path: String, body: fn() -> A fails E uses { Port, Wai
       report(d)
       fail ReplayDiverged(n: d.n, expected: d.expected, actual: d.actual)
     }
-    None -> stderr.print_line("[replay] #{total} events matched #{path}")
+    None -> ()
   }
-  value
+  stderr.print_line("[replay] #{total} events matched #{path}")
+  outcome match {
+    Some(value) -> value
+    None -> fail Shutdown
+  }
 }
 
 ## Parses the text of a record.
@@ -425,7 +485,14 @@ pub fn parse_record(path: String, text: String) -> List[Line] fails RecordFileEr
       {
         version = Dynamic.field(Json.parse(first), "rclemel_record", Dynamic.int)
         if version != VERSION { fail RecordFileError(path:, message: "version #{version}, expected #{VERSION}") }
-        List.map(rest, |row| decode(Json.parse(row)))
+        # The last line may be cut short by a crash while it was written; the lines before it stand.
+        lines = List.map(List.take(rest, List.length(rest) - 1), |row| decode(Json.parse(row)))
+        last = List.last(rest) |> Option.map(|row| {
+          [decode(Json.parse(row))]
+        } escape {
+          SyntaxError(..) -> []
+        }) |> Option.or([])
+        numbered(path, List.append(lines, last))
       } escape {
         SyntaxError(message:, ..) -> fail RecordFileError(path:, message: "not JSON: #{message}")
         DecodeError(expected:, path: at, ..) -> fail RecordFileError(path:, message: "expected #{expected} at #{at}")
@@ -434,19 +501,30 @@ pub fn parse_record(path: String, text: String) -> List[Line] fails RecordFileEr
   }
 }
 
+fn numbered(path: String, lines: List[Line]) -> List[Line] fails RecordFileError {
+  List.fold(lines, from: 0, f: |i, line| {
+    if line.n != i { fail RecordFileError(path:, message: "line #{i} is missing or out of order") }
+    i + 1
+  })
+  lines
+}
+
 fn load(path: String, text: String) -> Tape fails RecordFileError {
   lines = parse_record(path, text)
   empty = Tape(
     path:,
     lines: Map.empty(),
     pending: Map.empty(),
+    deliveries: Map.empty(),
     queues: Map.empty(),
     answers: Map.empty(),
     entities: Map.empty(),
     low: 0,
+    low_delivery: 0,
     end: List.length(lines),
     nodes: [],
     slots: [],
+    closed: [],
     opened: [],
     last_at: Map.empty(),
     diverged: None,
@@ -455,8 +533,12 @@ fn load(path: String, text: String) -> Tape fails RecordFileError {
     t2 = Tape(lines: Map.insert(t.lines, line.n, line), ..t)
     line.entry match {
       Opened(entity:, id:) -> Tape(entities: Map.insert(t2.entities, entity, id), ..t2)
-      Delivered(entity:, delivery:) -> enqueue(t2, line, key_of(entity, channel_of(delivery)))
+      Delivered(entity:, delivery:) -> {
+        t3 = enqueue(t2, line, key_of(entity, channel_of(delivery)))
+        Tape(deliveries: Map.insert(t3.deliveries, line.n, True), ..t3)
+      }
       Sent(entity:, output:) -> enqueue(t2, line, key_of(entity, output_channel(output)))
+      Refused(entity:, output:) -> enqueue(t2, line, key_of(entity, output_channel(output)))
       Answered(entity:, answer:) -> {
         k = key_of(entity, answer_channel(answer))
         Tape(answers: Map.update(t2.answers, k, |old| Some(List.append(Option.or(old, []), [(line.n, answer)]))), ..t2)
@@ -512,16 +594,24 @@ fn wait_channel(kind: String, key: Int64) -> String {
   }
 }
 
-## Moves `low` past the lines that are consumed or not gated.
+## Moves `low` past the lines that are consumed or not gated, and `low_delivery` past the lines that
+## are not pending deliveries.
 fn advance(t: Tape) -> Tape {
-  loop next(low: t.low) {
-    if low >= t.end || Map.contains(t.pending, low) { Tape(low:, ..t) } else { next(low + 1) }
+  low = first_from(t.low, t.end, |n| Map.contains(t.pending, n))
+  low_delivery = first_from(t.low_delivery, t.end, |n| Map.contains(t.deliveries, n))
+  Tape(low:, low_delivery:, ..t)
+}
+
+fn first_from(from: Int, end: Int, f: fn(Int) -> Bool) -> Int {
+  loop next(n: from) {
+    if n >= end || f(n) { n } else { next(n + 1) }
   }
 }
 
 fn consume(t: Tape, k: String, n: Int) -> Tape {
   advance(Tape(
     pending: Map.remove(t.pending, n),
+    deliveries: Map.remove(t.deliveries, n),
     queues: Map.update(t.queues, k, |old| Option.map(old, |q| List.drop(q, 1))),
     ..t,
   ))
@@ -558,6 +648,8 @@ handler Replayer: Port + Wait {
 
   fn close(slot) {
     outer <- Port
+    st <- State[Tape]
+    st.update(|t| Tape(closed: [slot, ..t.closed], ..t))
     outer.close(slot)
   }
 
@@ -566,8 +658,10 @@ handler Replayer: Port + Wait {
     ()
   }
 
-  fn take(slot, _capped) {
-    deliver(slot, "take") match {
+  fn take(slot, capped) {
+    clock <- Clock
+    now_ms = if capped { Some(clock.now().to_unix_milliseconds()) } else { None }
+    deliver(slot, "take", now_ms) match {
       Some(Message(cdr:, at_ms:)) -> {
         st <- State[Tape]
         e = replayed_entity(slot)
@@ -579,7 +673,8 @@ handler Replayer: Port + Wait {
   }
 
   fn take_request(slot) {
-    deliver(slot, "request") match {
+    clock <- Clock
+    deliver(slot, "request", Some(clock.now().to_unix_milliseconds())) match {
       Some(Request(header:, cdr:)) -> Some((header, cdr))
       _ -> None
     }
@@ -598,14 +693,16 @@ handler Replayer: Port + Wait {
   }
 
   fn take_response(slot, seq) {
-    deliver(slot, "response #{seq}") match {
+    clock <- Clock
+    deliver(slot, "response #{seq}", Some(clock.now().to_unix_milliseconds())) match {
       Some(Response(cdr:, ..)) -> Some(cdr)
       _ -> None
     }
   }
 
   fn fire(slot) {
-    deliver(slot, "fire") match {
+    clock <- Clock
+    deliver(slot, "fire", Some(clock.now().to_unix_milliseconds())) match {
       Some(Fired(expected_ns:, actual_ns:)) -> Some(TimerEvent(expected_ns:, actual_ns:))
       _ -> None
     }
@@ -642,6 +739,7 @@ handler Replayer: Port + Wait {
 
   suspend fn wait(slot, key, resume) {
     st <- State[Tape]
+    if List.any(st.get().closed, |c| c == slot) { fail Shutdown }
     e = replayed_entity(slot)
     kind = Map.get(st.get().entities, e) |> Option.map(|i| i.kind) |> Option.or("")
     await_turn(key_of(e, wait_channel(kind, key)))
@@ -670,14 +768,19 @@ fn live_tape() -> Tape fails Shutdown uses { State[Tape] } {
 }
 
 ## The next recorded delivery on `channel` of the entity, if it is the earliest event of the record
-## that has not happened yet. Past the end of the record, Shutdown, as when a recorded run ends.
-fn deliver(slot: Slot, channel: String) -> Option[Delivery] fails Shutdown uses { State[Tape] } {
+## that has not happened yet and, when `now_ms` is given, its recorded time has come. A take that
+## waits when it gets nothing passes the time; `try_take` does not, so that a poll a few
+## milliseconds early on virtual time still gets its message.
+fn deliver(slot: Slot, channel: String, now_ms: Option[Int64]) -> Option[Delivery] fails Shutdown uses { State[Tape] } {
   st <- State[Tape]
   t = live_tape()
-  if Map.is_empty(t.pending) { fail Shutdown }
   k = key_of(replayed_entity(slot), channel)
+  due = |n| now_ms match {
+    Some(now) -> Map.get(t.lines, n) |> Option.map(|l| l.t_ms <= now) |> Option.or(True)
+    None -> True
+  }
   head(t, k) match {
-    Some(n) where n == t.low -> {
+    Some(n) where n == t.low && due(n) -> {
       st.set(consume(t, k, n))
       Map.get(t.lines, n) |> Option.and_then(|line| {
         line.entry match {
@@ -690,21 +793,30 @@ fn deliver(slot: Slot, channel: String) -> Option[Delivery] fails Shutdown uses 
   }
 }
 
-## Checks `actual` against the next recorded output of the entity and returns the recorded one.
+## Checks `actual` against the next recorded output of the entity and returns the recorded one. The
+## recorded output must not come after a delivery that has not happened yet: then the node sent it
+## too early. A recorded refusal fails with Shutdown, as the recorded send did.
 fn expect(slot: Slot, actual: Output) -> Output fails Shutdown uses { State[Tape], Stderr } {
   st <- State[Tape]
   t = live_tape()
-  if Map.is_empty(t.pending) { fail Shutdown }
   e = replayed_entity(slot)
   k = key_of(e, output_channel(actual))
   recorded = head(t, k) |> Option.and_then(|n| Map.get(t.lines, n))
-  recorded match {
-    Some(Line(n:, entry: Sent(output:, ..), ..)) where same_output(output, actual) -> {
+  early = Map.get(t.lines, t.low_delivery) |> Option.and_then(|d| {
+    recorded |> Option.and_then(|r| if Map.contains(t.deliveries, d.n) && d.n < r.n { Some(d) } else { None })
+  })
+  (recorded, early) match {
+    (Some(line), Some(d)) -> diverge(Divergence(n: d.n, expected: describe(t, d), actual: show_output(t, e, actual)))
+    (Some(Line(n:, entry: Sent(output:, ..), ..)), None) where same_output(output, actual) -> {
       st.set(consume(t, k, n))
       output
     }
-    Some(line) -> diverge(Divergence(n: line.n, expected: describe(t, line), actual: show_output(t, e, actual)))
-    None -> diverge(Divergence(n: t.low, expected: "no more #{output_channel(actual)} on #{entity_name(t, e)}", actual: show_output(t, e, actual)))
+    (Some(Line(n:, entry: Refused(output:, ..), ..)), None) where same_output(output, actual) -> {
+      st.set(consume(t, k, n))
+      fail Shutdown
+    }
+    (Some(line), None) -> diverge(Divergence(n: line.n, expected: describe(t, line), actual: show_output(t, e, actual)))
+    (None, _) -> diverge(Divergence(n: t.low, expected: "no more #{output_channel(actual)} on #{entity_name(t, e)}", actual: show_output(t, e, actual)))
   }
 }
 
@@ -742,12 +854,12 @@ fn await_turn(k: String) -> () fails Shutdown uses { State[Tape], Clock, Stderr 
     head(t, k) match {
       Some(n) where n == t.low && low_ms <= now_ms -> ()
       Some(n) where n == t.low -> {
-        clock.sleep(Int64.to_int(low_ms - now_ms))
+        clock.sleep(sleep_ms(low_ms - now_ms))
         again()
       }
       _ -> {
         if now_ms < low_ms {
-          clock.sleep(Int64.to_int(low_ms - now_ms))
+          clock.sleep(sleep_ms(low_ms - now_ms))
         } else if now_ms - low_ms > Int64.from_int(STUCK_MS) {
           line = Map.get(t.lines, t.low)
           expected = line |> Option.map(|l| describe(t, l)) |> Option.or("line #{t.low}")
@@ -760,6 +872,8 @@ fn await_turn(k: String) -> () fails Shutdown uses { State[Tape], Clock, Stderr 
     }
   }
 }
+
+fn sleep_ms(ms: Int64) -> Int { Int64.to_int(Int64.min(ms, 3600000)) }
 
 fn diverge(d: Divergence) -> Never fails Shutdown uses { State[Tape], Stderr } {
   st <- State[Tape]
@@ -785,6 +899,7 @@ fn describe(t: Tape, line: Line) -> String {
     Opened(entity:, ..) -> "open #{entity_name(t, entity)}"
     Delivered(entity:, delivery:) -> "#{channel_of(delivery)} on #{entity_name(t, entity)}"
     Sent(entity:, output:) -> show_output(t, entity, output)
+    Refused(entity:, output:) -> "#{show_output(t, entity, output)}, which failed"
     Answered(entity:, answer:) -> "#{answer_channel(answer)} on #{entity_name(t, entity)}"
   }
 }
@@ -840,12 +955,10 @@ pub fn encode(line: Line) -> Dynamic {
         ServerUp -> (entity, "server", [])
       }
     }
-    Sent(entity:, output:) -> {
-      output match {
-        Published(cdr:) -> (entity, "publish", [("cdr", binary(cdr))])
-        Responded(header:, cdr:) -> (entity, "respond", [("header", binary(header)), ("cdr", binary(cdr))])
-        Requested(cdr:, seq:) -> (entity, "call", [("cdr", binary(cdr)), ("seq", int64(seq))])
-      }
+    Sent(entity:, output:) -> encode_output(entity, output)
+    Refused(entity:, output:) -> {
+      (_, kind, fields) = encode_output(entity, output)
+      (entity, "refused", [(kind, object(fields))])
     }
     Answered(entity:, answer:) -> {
       answer match {
@@ -855,6 +968,14 @@ pub fn encode(line: Line) -> Dynamic {
     }
   }
   object([("n", int(line.n)), ("t", int64(line.t_ms)), ("e", int(entity)), (kind, object(fields))])
+}
+
+fn encode_output(entity: Int, output: Output) -> (Int, String, List[(String, Dynamic)]) {
+  output match {
+    Published(cdr:) -> (entity, "publish", [("cdr", binary(cdr))])
+    Responded(header:, cdr:) -> (entity, "respond", [("header", binary(header)), ("cdr", binary(cdr))])
+    Requested(cdr:, seq:) -> (entity, "call", [("cdr", binary(cdr)), ("seq", int64(seq))])
+  }
 }
 
 pub fn decode(d: Dynamic) -> Line fails DecodeError {
@@ -903,18 +1024,10 @@ pub fn decode(d: Dynamic) -> Line fails DecodeError {
       )
     }
     ["server"] -> Delivered(entity:, delivery: ServerUp)
-    ["publish"] -> {
-      v = part(d, "publish")
-      Sent(entity:, output: Published(cdr: base64(v, "cdr")))
-    }
-    ["respond"] -> {
-      v = part(d, "respond")
-      Sent(entity:, output: Responded(header: base64(v, "header"), cdr: base64(v, "cdr")))
-    }
-    ["call"] -> {
-      v = part(d, "call")
-      Sent(entity:, output: Requested(cdr: base64(v, "cdr"), seq: Dynamic.field(v, "seq", Dynamic.int64)))
-    }
+    ["publish"] -> Sent(entity:, output: decode_output(d))
+    ["respond"] -> Sent(entity:, output: decode_output(d))
+    ["call"] -> Sent(entity:, output: decode_output(d))
+    ["refused"] -> Refused(entity:, output: decode_output(part(d, "refused")))
     ["matched"] -> {
       v = part(d, "matched")
       Answered(entity:, answer: Matched(count: Dynamic.field(v, "count", Dynamic.int)))
@@ -923,9 +1036,22 @@ pub fn decode(d: Dynamic) -> Line fails DecodeError {
       v = part(d, "server_ready")
       Answered(entity:, answer: ServerReady(ready: Dynamic.field(v, "ready", Dynamic.bool)))
     }
-    _ -> fail DecodeError(expected: "one of open, take, request, response, fire, server, publish, respond, call, matched, server_ready", actual: d, path: [])
+    _ -> fail DecodeError(expected: "one of open, take, request, response, fire, server, publish, respond, call, refused, matched, server_ready", actual: d, path: [])
   }
   Line(n:, t_ms:, entry:)
+}
+
+fn decode_output(d: Dynamic) -> Output fails DecodeError {
+  Dynamic.lookup(d, "publish") match {
+    Some(v) -> Published(cdr: base64(v, "cdr"))
+    None -> Dynamic.lookup(d, "respond") match {
+      Some(v) -> Responded(header: base64(v, "header"), cdr: base64(v, "cdr"))
+      None -> {
+        v = part(d, "call")
+        Requested(cdr: base64(v, "cdr"), seq: Dynamic.field(v, "seq", Dynamic.int64))
+      }
+    }
+  }
 }
 
 fn part(d: Dynamic, name: String) -> Dynamic fails DecodeError {

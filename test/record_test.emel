@@ -168,6 +168,85 @@ fn a_recorded_client_gets_its_responses_back_by_sequence_number() {
   assert String.contains(err.text, "events matched ask.rec")
 }
 
+@test
+fn a_record_with_a_missing_line_is_refused() {
+  outcome = {
+    Record.parse_record("t.rec", "{\"rclemel_record\":1}\n{\"e\":0,\"n\":1,\"server\":{},\"t\":0}\n")
+    "parsed"
+  } escape {
+    RecordFileError(message:, ..) -> message
+  }
+  assert outcome == "line 0 is missing or out of order"
+}
+
+@test
+fn a_last_line_cut_short_is_dropped() {
+  text = "{\"rclemel_record\":1}\n{\"e\":0,\"n\":0,\"server\":{},\"t\":0}\n{\"e\":0,\"n\":1,\"ser"
+  assert Record.parse_record("t.rec", text) == [Line(n: 0, t_ms: 0, entry: Delivered(entity: 0, delivery: Record.ServerUp))]
+}
+
+@test
+fn a_message_reaches_the_node_at_its_recorded_time() {
+  files = record_stamper()
+  lines = Record.parse_record("stamp.rec", file_at(files, "stamp.rec"))
+  assert published(lines) == [30, 80, 150]
+  ((_, err), _) = State.run(files, || with TestFileSystem {
+    State.run(StderrText(text: ""), || with TestStderr { Layers.simulate([Replay(path: "stamp.rec")], || stamper(1)) })
+  })
+  assert String.contains(err.text, "[replay] 6 events matched stamp.rec")
+}
+
+@test
+fn a_node_that_publishes_once_more_diverges() {
+  files = record_stamper()
+  (outcome, _) = State.run(files, || with TestFileSystem {
+    quiet(|| {
+      {
+        Layers.simulate([Replay(path: "stamp.rec")], || stamper(2))
+        "matched"
+      } escape {
+        ReplayDiverged(expected:, ..) -> expected
+      }
+    })
+  })
+  assert String.contains(outcome, "take on subscription stamps/in of stamper")
+}
+
+@test
+fn a_client_that_asks_something_else_fails_with_the_divergence() {
+  ((_, _), files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
+    quiet(|| {
+      Rcl.simulate(|| {
+        with tasks = Task.Group {
+          tasks.start(add_server)
+          sums = Layers.stack([Record(path: "ask.rec")], ask_twice)
+          ros <- Ros
+          ros.shutdown()
+          sums
+        }
+      })
+    })
+  })
+  (outcome, _) = State.run(files, || with TestFileSystem {
+    quiet(|| {
+      {
+        Layers.simulate([Replay(path: "ask.rec")], || {
+          with Node(name: "asker") {
+            with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+              AddTwoInts.ask(client, 2, 4)
+            }
+          }
+        })
+        "matched"
+      } escape {
+        ReplayDiverged(expected:, ..) -> expected
+        Shutdown -> "shutdown"
+      }
+    })
+  })
+  assert String.contains(outcome, "request on client add_two_ints of asker")
+}
+
 # ---- the recorded run ----
 
 fn record_fusion() -> TestFiles fails Shutdown | RclError | CdrError | RecordFileError | ReplayDiverged {
@@ -254,6 +333,51 @@ fn farthest(l: Latest) -> Option[Int] {
   }
 }
 
+fn record_stamper() -> TestFiles fails Shutdown | RclError | CdrError | RecordFileError | ReplayDiverged {
+  (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
+    quiet(|| {
+      Rcl.simulate(|| {
+        with tasks = Task.Group {
+          tasks.start(drive_stamps)
+          Layers.stack([Record(path: "stamp.rec")], || stamper(1))
+        }
+      })
+    })
+  })
+  files
+}
+
+## Three messages, at 30, 80 and 150 ms, then shutdown at 200.
+fn drive_stamps() {
+  clock <- Clock
+  ros <- Ros
+  with Node(name: "driver") {
+    with out = Publisher[Int32](topic: "stamps/in", qos: Qos.keep_last(10)) {
+      clock.sleep(30)
+      out.publish(Int32(data: 1))
+      clock.sleep(50)
+      out.publish(Int32(data: 2))
+      clock.sleep(70)
+      out.publish(Int32(data: 3))
+      clock.sleep(50)
+    }
+  }
+  ros.shutdown()
+}
+
+## Publishes the time at which each message arrived, `times` times.
+fn stamper(times: Int) {
+  clock <- Clock
+  with Node(name: "stamper") {
+    with input = Subscription[Int32](topic: "stamps/in", qos: Qos.keep_last(10)), out = Publisher[Int32](topic: "stamps/out", qos: Qos.keep_last(10)) {
+      Rcl.each(input, |_| {
+        now = Int64.to_int(clock.now().to_unix_milliseconds())
+        List.each(List.range(0, times), |_| out.publish(Int32(data: now)))
+      })
+    }
+  }
+}
+
 fn add_server() {
   with Node(name: "server") {
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
@@ -277,8 +401,10 @@ fn quiet[A, E, R](body: fn() -> A fails E uses { Stderr, R }) -> A fails E uses 
 
 # ---- reading the record ----
 
-fn file(files: TestFiles) -> String {
-  List.find(files.files, |(p, _)| p == PATH) |> Option.map(|(_, text)| text) |> Option.or("")
+fn file(files: TestFiles) -> String { file_at(files, PATH) }
+
+fn file_at(files: TestFiles, path: String) -> String {
+  List.find(files.files, |(p, _)| p == path) |> Option.map(|(_, text)| text) |> Option.or("")
 }
 
 fn is_publish(l: Line) -> Bool {

@@ -24,7 +24,7 @@ its own replay rule.
 | Class | Operations | Recorded | On replay |
 | --- | --- | --- | --- |
 | Delivery | a take that returned data, `take_request`, `take_response`, `fire` that fired, `wait_server` returning | the CDR, request header, sequence number or timer times, and the receive time (`taken_at`) | fed to the node in recorded order |
-| Output | `publish`, `send_response`, `send_request` | the CDR (and header, and the sequence number the request got) | compared with the record, per entity, in order |
+| Output | `publish`, `send_response`, `send_request` | the CDR (and header, and the sequence number the request got), and whether the send failed | compared with the record, per entity, in order; a recorded failure fails again with `Shutdown` |
 | Answer | `matched`, `server_ready` | the value | the latest recorded value before the replay position |
 | Lifecycle | `open`, `close`, nodes, `cancel_timer`, `reset_timer` | one `open` line per entity, which names it | forwarded to TestRos |
 
@@ -34,7 +34,9 @@ Recording them would make every replay diverge on noise.
 
 An entity is named by its node, kind, topic or service name, type, and its ordinal among identical
 entities of that node (`Identity`). Slots and node ids differ between runs, and tasks under
-`Task.all` may open their entities in another order, so the open order cannot name them.
+`Task.all` may open their entities in another order, so the open order cannot name them. Only the
+ordinal depends on the open order: two identical entities (same node, kind, name and type) opened
+by racing tasks can swap.
 
 ## The replay rule
 
@@ -42,19 +44,25 @@ Replay keeps the recorded deliveries and outputs that have not happened yet. The
 is the replay position.
 
 - A take, or a `wait`, gets its entity's next recorded delivery only when that delivery is at the
-  replay position: everything recorded before it has happened again. Otherwise a take returns
-  nothing and a `wait` sleeps on virtual time. This one gate reproduces the wake order of the tasks.
-- An output must equal the next recorded output of its entity. A different one is a divergence at
-  once. A missing one holds the position, so the deliveries after it never come. After
-  `STUCK_MS` (1000) virtual milliseconds past the recorded time of the position, replay reports a
-  divergence at the missing output.
-- A `wait` returns at the recorded time of its delivery, relative to the start of the record, so
-  `Clock.now()` in the node reads about the recorded time.
-- Past the end of the record, every operation fails with `Shutdown`, as when the recorded run was
-  stopped. `each`, `every` and `serve` end normally on it.
-- At a divergence, replay writes the line to stderr, and every later operation fails with
-  `Shutdown`, so the node ends. When `body` returns, the layer fails with `ReplayDiverged`. When
-  the node ends with recorded events left, that is a divergence at the first one left.
+  replay position (everything recorded before it has happened again) and its recorded time has
+  come on virtual time. Otherwise a take returns nothing and a `wait` sleeps on virtual time. This
+  one gate reproduces the wake order of the tasks. `try_take` skips the time check, so a poll a few
+  milliseconds early on virtual time still gets its message.
+- An output must equal the next recorded output of its entity, and no recorded delivery before it
+  may still be waiting. A different output, or one sent too early, is a divergence at once. A
+  missing one holds the position, so the deliveries after it never come. After `STUCK_MS` (1000)
+  virtual milliseconds past the recorded time of the position, replay reports a divergence at the
+  missing output.
+- Deliveries come at their recorded time, relative to the start of the record, so `Clock.now()` in
+  the node reads the recorded time when a message arrives (`test/record_test.emel` checks this).
+- Past the end of the record, a take returns nothing and a `wait` fails with `Shutdown`, as when the
+  recorded run was stopped. `each`, `every` and `serve` end normally on it. An output past the end
+  is a divergence: a send that failed at the end of the recorded run is in the record as a failure.
+- At a divergence, replay writes the line to stderr, and every later data operation fails with
+  `Shutdown`, so the node ends. The layer then fails with `ReplayDiverged`, also when the
+  `Shutdown` leaves the node's code. When the node ends with recorded events left, that is a
+  divergence at the first one left.
+- A `wait` on an entity the node has closed fails with `Shutdown`, as in `Rcl` and TestRos.
 
 Outputs are matched per entity, not in one global order. Two tasks that publish on different
 topics between two deliveries may do so in either order, and that is not a difference a user of
@@ -75,13 +83,18 @@ JSON Lines: a header `{"rclemel_record":1,"start_ms":...}`, then one line per ev
 
 | Format | Kept or not |
 | --- | --- |
-| JSON Lines (this design) | Kept. `Std.FileSystem` reads and writes text only. A line is a complete event, so a run that crashes keeps every line written before. `jq` and `grep` read it. |
+| JSON Lines (this design) | Kept. `Std.FileSystem` reads and writes text only. A line is a complete event, so a run that crashes keeps every line written before; replay drops a last line that was cut short. `jq` and `grep` read it. |
 | MCAP | Not kept. It is binary, and Emela 0.29.1 has no binary file API, so it needs a new C and JS host function. Its model is topics of timestamped messages. The record is one order over deliveries, outputs, answers and timer calls, which would sit in a custom channel anyway, and rclemel has no message definitions at run time for a `ros2msg` schema. An export of the message lines to MCAP can come later. |
 | A binary framed format of our own | Not kept. The same host-function cost as MCAP, and no tool reads it. |
 
 The record layer writes its buffer each time a task waits, the only point where a `Port` layer may
-suspend, and the rest when `body` returns. One task writes at a time, so lines reach the file in
-order. A node that fails with an error loses the lines since its last wait.
+suspend, and the rest when `body` returns or fails with `Shutdown`. One task writes at a time, so
+lines reach the file in order. A write that fails puts its lines back in the buffer. Replay refuses
+a record whose line numbers have a gap.
+
+A node that fails with another error (a `CdrError`, say) loses the lines since its last wait. Emela
+0.29.1 cannot catch an error of a type parameter and raise it again (an escape arm names a
+constructor or `_`, and `_` takes no guard), so the layer can only catch `Shutdown`, which it knows.
 
 ## Alternatives for the replay rule
 
@@ -100,7 +113,7 @@ order. A node that fails with an error loses the lines since its last wait.
 | Task switching at other suspension points (`Clock.sleep`, `Channel`, `Semaphore`, `Task.Group` joins) | Partly | These are not recorded. Virtual time follows the recorded times, so a sleep in the node ends near where it did. Two tasks that race on a channel between two deliveries can run in another order. |
 | Message contents, request headers, sequence numbers, timer times | Yes | Replayed byte for byte from the record. |
 | `taken_at` | Yes, to the millisecond | The receive time is recorded with the take, relative to the record start. |
-| `Clock.now()` in the node | To the millisecond, and only at waits | Virtual time is set to the recorded time when a wait returns. A node that stamps messages with the time between waits sees virtual time, which does not advance while it runs. |
+| `Clock.now()` in the node | To the millisecond, when a delivery arrives | A delivery waits for its recorded time. Virtual time does not advance while a task runs, so a node that reads the time twice between deliveries reads the same value both times. |
 | `TimerEvent` times | As recorded | They are replayed as rcl gave them, not shifted to virtual time. |
 | Randomness | No | A random generator outside `Port` is not recorded. Seed it from the config or pass it as an effect to make it replayable. |
 | `Ros.is_shutdown()`, `Ros.shutdown()`, `wait_for_shutdown` | No | `Ros` is not a `Port` operation, so these go to TestRos. |
@@ -118,4 +131,6 @@ order. A node that fails with an error loses the lines since its last wait.
   `Tracer` does, and the take line can carry the source time.
 - `Json.parse` reads by code point into a list, so a record of many thousands of lines loads
   slowly. That is fine for a debugging run of seconds to minutes.
-- The Ros layer (`src/ros.emel`) opens entities by value and is not covered by the tests here.
+- The Ros layer (`src/ros.emel`) is not covered by the tests here. Its `Ros.run` waits for
+  `Ros.wait_for_shutdown()` after the body, and replay never shuts TestRos down, so a replayed Ros
+  layer node does not exit by itself.
