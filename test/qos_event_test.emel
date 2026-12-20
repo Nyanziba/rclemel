@@ -82,6 +82,33 @@ fn a_best_effort_publisher_and_a_reliable_subscription_both_report_the_mismatch(
 }
 
 @test
+fn a_watcher_opened_after_the_event_reports_it_and_one_opened_again_reports_only_newer_ones() {
+  (_, notes) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with Node(name: "watch") {
+        with sub = Subscription[StringMsg](topic: "scan", qos: Qos.keep_last(10)), cheap = Publisher[StringMsg](topic: "scan", qos: Qos.sensor_data()) {
+          clock.sleep(5)
+          with late = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+            e = late.next()
+            note("late watcher: total #{e.total} change #{e.change}")
+          }
+          with again = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+            with _other = Publisher[StringMsg](topic: "scan", qos: Qos.sensor_data()) {
+              e = again.next()
+              note("opened again: total #{e.total} change #{e.change}")
+            }
+          }
+          ros.shutdown()
+        }
+      }
+    })
+  })
+  assert notes == ["late watcher: total 1 change 1", "opened again: total 2 change 1"]
+}
+
+@test
 fn a_quiet_manual_publisher_misses_its_deadline_and_loses_liveliness() {
   qos = Qos(deadline: ms(100), liveliness: ManualByTopic(lease: ms(100)), ..Qos.keep_last(1))
   (_, lines) = State.run([], || {

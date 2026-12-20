@@ -141,6 +141,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->parent = NULL;
     s->event_kind = -1;
     memset(s->events, 0, sizeof s->events);
+    memset(s->events_seen, 0, sizeof s->events_seen);
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -1452,11 +1453,9 @@ int64_t rclem_slot_taken_at(int64_t h) {
   return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_at : 0;
 }
 
-/* RCLEM_TAKEN with the status in event_fields, EMPTY when nothing changed since the last take. */
-int32_t rclem_slot_take_event(int64_t h) {
-  int32_t st;
-  rclem_slot *s = live_slot(h, RCLEM_EVENT, &st);
-  if (!s) return st;
+/* One rcl_take_event: the current totals of the slot's kind into t (total; alive and not alive for
+ * liveliness changed; total and the last policy for incompatible QoS). */
+static rcl_ret_t take_totals(rclem_slot *s, int64_t t[2]) {
   union {
     rmw_offered_deadline_missed_status_t offered_deadline;
     rmw_requested_deadline_missed_status_t requested_deadline;
@@ -1467,50 +1466,58 @@ int32_t rclem_slot_take_event(int64_t h) {
   } u;
   memset(&u, 0, sizeof u);
   rcl_ret_t r = rcl_take_event(&s->rcl.event, &u);
+  if (r != RCL_RET_OK) return r;
+  t[1] = 0;
+  switch (s->event_kind) {
+    case RCLEM_EV_OFFERED_DEADLINE: t[0] = u.offered_deadline.total_count; break;
+    case RCLEM_EV_REQUESTED_DEADLINE: t[0] = u.requested_deadline.total_count; break;
+    case RCLEM_EV_LIVELINESS_LOST: t[0] = u.lost.total_count; break;
+    case RCLEM_EV_LIVELINESS_CHANGED:
+      t[0] = u.changed.alive_count;
+      t[1] = u.changed.not_alive_count;
+      break;
+    case RCLEM_EV_OFFERED_INCOMPATIBLE:
+    case RCLEM_EV_REQUESTED_INCOMPATIBLE:
+      t[0] = u.incompatible.total_count;
+      t[1] = u.incompatible.last_policy_kind;
+      break;
+    default: t[0] = (int64_t)u.message_lost.total_count; break;
+  }
+  return RCL_RET_OK;
+}
+
+/* RCLEM_TAKEN with the status in event_fields, EMPTY when the totals are those the parent last
+ * reported for this kind. */
+int32_t rclem_slot_take_event(int64_t h) {
+  int32_t st;
+  rclem_slot *s = live_slot(h, RCLEM_EVENT, &st);
+  if (!s) return st;
+  int64_t t[2];
+  rcl_ret_t r = take_totals(s, t);
   if (r == RCL_RET_EVENT_TAKE_FAILED) {
     rcutils_reset_error();
     return set_status(RCLEM_EMPTY);
   }
   if (r != RCL_RET_OK) return fail_rcl("rcl_take_event");
+  int64_t *seen = s->parent->events_seen[s->event_kind];
   int64_t *f = s->event_fields;
   bool changed;
-  switch (s->event_kind) {
-    case RCLEM_EV_OFFERED_DEADLINE:
-      f[0] = u.offered_deadline.total_count;
-      f[1] = u.offered_deadline.total_count_change;
-      changed = f[1] != 0;
-      break;
-    case RCLEM_EV_REQUESTED_DEADLINE:
-      f[0] = u.requested_deadline.total_count;
-      f[1] = u.requested_deadline.total_count_change;
-      changed = f[1] != 0;
-      break;
-    case RCLEM_EV_LIVELINESS_LOST:
-      f[0] = u.lost.total_count;
-      f[1] = u.lost.total_count_change;
-      changed = f[1] != 0;
-      break;
-    case RCLEM_EV_LIVELINESS_CHANGED:
-      f[0] = u.changed.alive_count;
-      f[1] = u.changed.not_alive_count;
-      f[2] = u.changed.alive_count_change;
-      f[3] = u.changed.not_alive_count_change;
-      changed = f[2] != 0 || f[3] != 0;
-      break;
-    case RCLEM_EV_OFFERED_INCOMPATIBLE:
-    case RCLEM_EV_REQUESTED_INCOMPATIBLE:
-      f[0] = u.incompatible.total_count;
-      f[1] = u.incompatible.total_count_change;
-      f[2] = u.incompatible.last_policy_kind;
-      changed = f[1] != 0;
-      break;
-    default:
-      f[0] = (int64_t)u.message_lost.total_count;
-      f[1] = (int64_t)u.message_lost.total_count_change;
-      changed = f[1] != 0;
-      break;
+  if (s->event_kind == RCLEM_EV_LIVELINESS_CHANGED) {
+    f[0] = t[0];
+    f[1] = t[1];
+    f[2] = t[0] - seen[0];
+    f[3] = t[1] - seen[1];
+    changed = f[2] != 0 || f[3] != 0;
+  } else {
+    f[0] = t[0];
+    f[1] = t[0] - seen[0];
+    f[2] = t[1];
+    changed = f[1] > 0;
   }
-  return set_status(changed ? RCLEM_TAKEN : RCLEM_EMPTY);
+  if (!changed) return set_status(RCLEM_EMPTY);
+  seen[0] = t[0];
+  seen[1] = t[1];
+  return set_status(RCLEM_TAKEN);
 }
 
 int32_t rclem_slot_event_kind(int64_t h) {

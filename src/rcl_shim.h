@@ -94,10 +94,14 @@
  * qos event     A slot of its own per (publisher or subscription, event kind), holding one
  *               rcl_event_t. Events: rcl_event_set_callback(on_rmw_event, handle). WaitSet: in the
  *               wait set while watched (rcl_wait_set_add_event). Data: rclem_slot_take_event = one
- *               rcl_take_event into the kind's rmw status struct, copied to event_fields (getter
- *               rclem_slot_event_field). rcl_take_event resets the change counts and rmw keeps one
- *               callback per entity and kind, so a second watcher of the same kind is refused
- *               (events[] of the parent). A take whose change counts are all 0 is EMPTY, so the
+ *               rcl_take_event for the kind's current totals (the total, or the alive and not
+ *               alive counts), copied to event_fields (getter rclem_slot_event_field) with the
+ *               change since the totals last reported for this kind. Those are kept on the parent
+ *               (events_seen), so a watcher opened again does not report what an earlier one did.
+ *               rmw's change counts are not used: rmw_fastrtps calls a callback being registered
+ *               for a pending change and then clears the counts, so the first take would see none.
+ *               rmw keeps one callback per entity and kind, so a second watcher of the same kind
+ *               is refused (events[] of the parent). Unchanged totals are EMPTY, so the
  *               take-then-wait loop cannot spin on an RMW that reports "taken" with nothing new.
  * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available. The first
  *               task parks on server_wake (shutdown completes it at once); a task that comes while
@@ -282,6 +286,9 @@ typedef struct rclem_slot {
   struct rclem_slot *parent;            /* event: its publisher or subscription */
   int32_t event_kind;                   /* event: rclem_event_kind */
   int64_t events[RCLEM_EV_KINDS];       /* publisher, subscription: each live event slot, 0 if none */
+  /* publisher, subscription: per kind, the totals last reported (as take_totals gives them), runtime
+   * thread only */
+  int64_t events_seen[RCLEM_EV_KINDS][2];
   int64_t event_fields[5];              /* event: the last TAKEN status, runtime thread only */
 } rclem_slot;
 
