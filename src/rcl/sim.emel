@@ -75,10 +75,11 @@ pub fn with_overrides(w: World, sections: List[Section]) -> World {
   World(overrides: sections, ..w)
 }
 
-## The parameters the node `id` sees. A simulated node is named `/name`, in no namespace.
-pub fn parameters(w: World, id: Int) -> Map[String, ParamValue] {
-  name = Option.or(Map.get(w.nodes, id), "")
-  Params.resolve(w.overrides, "/#{name}")
+## The fully qualified name of the node `id`, and the parameters it sees. A simulated node is named
+## `/name`, in no namespace.
+pub fn parameters(w: World, id: Int) -> (String, Map[String, ParamValue]) {
+  fqn = "/#{Option.or(Map.get(w.nodes, id), "")}"
+  (fqn, Params.resolve(w.overrides, fqn))
 }
 
 pub fn add_node(w: World, name: String) -> (World, Int) {

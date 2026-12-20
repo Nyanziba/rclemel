@@ -46,7 +46,8 @@ import Rcl.{
   Wait,
 }
 import Rcl.Interface.{CdrError, Message, TypeName}
-import Rcl.Params.{MissingParam, ParamType, ParamTypeMismatch, ParamValue, Section}
+import Rcl.Params.{MissingParam, ParamRejected, ParamType, ParamTypeMismatch, ParamValue, Section, Verdict}
+import RclInterfaces.{ParameterDescriptor}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
 import Rcl.Sim.{World}
@@ -73,9 +74,10 @@ pub fn run[E, R](
     Port,
     Wait,
     NodeScope,
+    Rcl.Parameters,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -91,9 +93,10 @@ pub fn run_on[E, R](
     Port,
     Wait,
     NodeScope,
+    Rcl.Parameters,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -110,9 +113,10 @@ pub fn simulate[E, R](
     Port,
     Wait,
     NodeScope,
+    Rcl.Parameters,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -129,9 +133,10 @@ pub fn simulate_with[E, R](
     Port,
     Wait,
     NodeScope,
+    Rcl.Parameters,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -148,17 +153,38 @@ pub fn shutdown() -> () uses { Rcl.Ros } {
 
 # ---- Parameters ----
 
-## The node's parameter `name` as a `T`, or `default` if it was not given at launch. The default
-## fixes the type: `Ros.param("speed", default: 0.3)` reads a double, and `-p speed:=1` (an
-## integer) fails with ParamTypeMismatch.
-pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch uses { NodeScope } {
+## The node's parameter `name` as a `T`. The first read declares it with the value given at launch
+## (`--ros-args -p`, `--params-file`), or else `default`; later reads return its current value, which
+## `set_param` and `ros2 param set` change. The default fixes the type: `Ros.param("speed", default:
+## 0.3)` is a double, and `-p speed:=1` (an integer) fails with ParamTypeMismatch.
+pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch | ParamRejected uses { Rcl.Parameters } {
   Rcl.param(name, default:)
 }
 
-## The node's parameter `name` as a `T`; fails with MissingParam if it was not given. The expected
-## type picks `T`: `robot: String = Ros.required_param("robot")`.
-pub fn required_param[T: ParamType](name: String) -> T fails MissingParam | ParamTypeMismatch uses { NodeScope } {
+## `param`, declaring the parameter with `descriptor`: its description, `read_only`, a range.
+pub fn declare[T: ParamType](name: String, default: T, descriptor: ParameterDescriptor) -> T
+  fails ParamTypeMismatch | ParamRejected
+  uses { Rcl.Parameters } {
+  Rcl.declare(name, default:, descriptor:)
+}
+
+## The node's parameter `name` as a `T`, declared from the value given at launch; fails with
+## MissingParam if there is none. The expected type picks `T`: `robot: String = Ros.required_param("robot")`.
+pub fn required_param[T: ParamType](name: String) -> T
+  fails MissingParam | ParamTypeMismatch | ParamRejected
+  uses { Rcl.Parameters } {
   Rcl.required_param(name)
+}
+
+## Sets the declared parameter `name`, as `ros2 param set` does: the descriptor and the checks of
+## `on_set_params` must accept the value.
+pub fn set_param[T: ParamType](name: String, value: T) -> () fails ParamRejected uses { Rcl.Parameters } {
+  Rcl.set_param(name, value)
+}
+
+## Adds a check that every later declaration and set must pass; `Reject(reason:)` refuses the values.
+pub fn on_set_params(check: fn(List[(String, ParamValue)]) -> Verdict fails {} uses {}) -> () uses { Rcl.Parameters } {
+  Rcl.on_set_params(check)
 }
 
 fn serve[E, R](
@@ -167,9 +193,10 @@ fn serve[E, R](
     Port,
     Wait,
     NodeScope,
+    Rcl.Parameters,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -178,18 +205,20 @@ fn serve[E, R](
   # the task group has stopped, however the run ends. Shutdown before the node is open ends the run
   # like shutdown at any other time.
   with Node(name:) {
-    State.run(empty(), || {
-      ros <- Rcl.Ros
-      with Task.Group {
-        {
-          body()
-          ros.wait_for_shutdown()
-        } escape {
-          Shutdown -> ()
+    Rcl.with_parameters(|| {
+      State.run(empty(), || {
+        ros <- Rcl.Ros
+        with Task.Group {
+          {
+            body()
+            ros.wait_for_shutdown()
+          } escape {
+            Shutdown -> ()
+          }
         }
-      }
+      })
+      ()
     })
-    ()
   } escape {
     Shutdown -> ()
   }

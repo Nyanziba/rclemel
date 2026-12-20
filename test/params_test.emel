@@ -3,20 +3,35 @@
 import Examples.ParamEcho
 import Examples.ParamEcho.{Settings}
 import Ros
-import Rcl.{Node, NodeScope}
+import Rcl.{Client, Node, NodeScope}
+import Rcl.ParamStore
+import Rcl.Qos
+import Rcl.Sim
+import RclInterfaces.{
+  ListParametersRequest,
+  ListParametersResponse,
+  ParameterEvent,
+  SetParametersRequest,
+  SetParametersResponse,
+}
 import Rcl.Params
 import Rcl.Params.{ParamType}
 import Rcl.Params.{
+  Accept,
   BoolParam,
   DoubleArrayParam,
   DoubleParam,
   IntegerArrayParam,
   IntegerParam,
   MissingParam,
+  ParamRejected,
   ParamTypeMismatch,
+  ParamValue,
+  Reject,
   Section,
   StringArrayParam,
   StringParam,
+  Verdict,
 }
 import Std.Map.{Map}
 import Std.State.{State}
@@ -81,7 +96,7 @@ fn an_integer_is_not_read_as_a_double() {
   assert mismatch == Some(("speed", "double", IntegerParam(1)))
 }
 
-fn note_speed(node: String) -> () fails ParamTypeMismatch uses { State[List[(String, Float)]], NodeScope } {
+fn note_speed(node: String) -> () fails ParamTypeMismatch | ParamRejected uses { State[List[(String, Float)]], Rcl.Parameters } {
   st <- State[List[(String, Float)]]
   speed = Rcl.param("speed", default: 0.0)
   st.update(|l| List.append(l, [(node, speed)]))
@@ -96,8 +111,8 @@ fn each_node_sees_the_sections_that_name_it_the_later_winning() {
   ]
   (_, speeds) = State.run([], || {
     Rcl.simulate_with(sections, || {
-      with Node(name: "slow") { note_speed("slow") }
-      with Node(name: "fast") { note_speed("fast") }
+      with Node(name: "slow") { Rcl.with_parameters(|| note_speed("slow")) }
+      with Node(name: "fast") { Rcl.with_parameters(|| note_speed("fast")) }
     })
   })
   assert speeds == [("slow", 1.0), ("fast", 2.0)]
@@ -144,4 +159,54 @@ fn an_int_read_fails_on_a_value_beyond_32_bits_and_an_int64_read_takes_it() {
   assert narrow == None
   small: Int = ParamType.from_param("n", IntegerParam(-7))
   assert small == -7
+}
+
+fn note(line: String) -> () uses { State[List[String]] } {
+  st <- State[List[String]]
+  st.update(|l| List.append(l, [line]))
+}
+
+fn positive(values: List[(String, ParamValue)]) -> Verdict {
+  if List.any(values, |(_, v)| v == DoubleParam(0.0)) { Reject(reason: "speed must not be 0") } else { Accept }
+}
+
+@test
+fn ros2_param_lists_and_sets_a_declared_parameter_and_the_node_reads_the_new_value() {
+  (world, notes) = State.run([], || {
+    Ros.simulate_with("emela_params", [("speed", DoubleParam(0.5))], || {
+      Ros.on_set_params(positive)
+      note("declared #{Ros.param("speed", default: 0.3)}")
+      with lister = Client[ListParametersRequest, ListParametersResponse](name: "/emela_params/list_parameters", qos: Qos.services()) {
+        listed = lister.call(ListParametersRequest(prefixes: [], depth: 0))
+        note("listed #{listed.result.names}")
+      }
+      with setter = Client[SetParametersRequest, SetParametersResponse](name: "/emela_params/set_parameters", qos: Qos.services()) {
+        set = |v: Float| setter.call(SetParametersRequest(parameters: [ParamStore.parameter_message("speed", DoubleParam(v))]))
+        note("set 0.9 #{set(0.9).results}")
+        note("set 0.0 #{set(0.0).results}")
+      }
+      note("now #{Ros.param("speed", default: 0.3)}")
+      refused = {
+        Ros.set_param("speed", 1)
+        "set"
+      } escape {
+        ParamRejected(reason:) -> reason
+      }
+      note(refused)
+      Ros.shutdown()
+    })
+  })
+  assert notes == [
+    "declared 0.5",
+    "listed [\"speed\"]",
+    "set 0.9 [SetParametersResult(successful: True, reason: \"\")]",
+    "set 0.0 [SetParametersResult(successful: False, reason: \"speed must not be 0\")]",
+    "now 0.9",
+    "Wrong parameter type, parameter {speed} is of type {double}, setting it to {integer} is not allowed.",
+  ]
+  events: List[ParameterEvent] = Sim.messages(world, "/parameter_events")
+  assert List.map(events, |e| (e.node, e.new_parameters, e.changed_parameters)) == [
+    ("/emela_params", [ParamStore.parameter_message("speed", DoubleParam(0.5))], []),
+    ("/emela_params", [], [ParamStore.parameter_message("speed", DoubleParam(0.9))]),
+  ]
 }

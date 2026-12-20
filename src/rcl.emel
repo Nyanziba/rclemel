@@ -33,11 +33,32 @@ import Std.Instant.{Instant}
 import Std.Map.{Map}
 import Std.Process.{Args}
 import Std.State.{State}
+import Std.Task.{TaskGroup}
 import Rcl.Interface.{CdrError, Message, TypeName}
 import Rcl.Params
-import Rcl.Params.{MissingParam, ParamType, ParamTypeMismatch, ParamValue, Section}
+import Rcl.Params.{MissingParam, ParamRejected, ParamType, ParamTypeMismatch, ParamValue, Section, Verdict}
+import Rcl.ParamStore
+import Rcl.ParamStore.{Change, Store}
 import Rcl.Qos.{Qos}
 import Rcl.Sim.{ClientKind, POLL_MS, PublisherKind, ServiceKind, SubscriptionKind, TimerKind, World}
+import BuiltinInterfaces
+import RclInterfaces
+import RclInterfaces.{
+  DescribeParametersRequest,
+  DescribeParametersResponse,
+  GetParameterTypesRequest,
+  GetParameterTypesResponse,
+  GetParametersRequest,
+  GetParametersResponse,
+  ListParametersRequest,
+  ListParametersResponse,
+  ParameterDescriptor,
+  ParameterEvent,
+  SetParametersAtomicallyRequest,
+  SetParametersAtomicallyResponse,
+  SetParametersRequest,
+  SetParametersResponse,
+}
 
 # ---- Errors ----
 
@@ -76,6 +97,8 @@ pub effect Ros {
 ## The node that entities opened here belong to. Provided by name by `Node`.
 pub effect NodeScope {
   fn name() -> String
+  ## The name with its namespace, after remapping: `/ns/name`.
+  fn qualified_name() -> String
   ## The value of the parameter `name` given at launch, if any (`param` reads it as a type).
   fn parameter(name: String) -> Option[ParamValue]
   ## The node as the context knows it. Opaque: only the entity handlers of this module use it.
@@ -159,8 +182,8 @@ pub const NO_KEY: Int64 = 0
 pub effect Port {
   fn open_node(name: String) -> NodeId fails Shutdown | RclError
   fn close_node(node: NodeId) -> ()
-  ## The parameter overrides that apply to the node, by name.
-  fn parameters(node: NodeId) -> Map[String, ParamValue]
+  ## The node's fully qualified name, and the parameter overrides that apply to it, by name.
+  fn parameters(node: NodeId) -> (String, Map[String, ParamValue])
   fn open(node: NodeId, spec: Spec) -> Slot fails Shutdown | RclError
   ## Clears the RMW callback, takes the entity out of any wait set, then finalizes it.
   fn close(slot: Slot) -> ()
@@ -202,11 +225,12 @@ pub effect Wait {
 
 ## A node named `name`. Its namespace, remappings and parameter overrides come from `--ros-args`
 ## (rcl parses them); the parameters are read once, when the node opens.
-pub handler Node(id: NodeId, node_name: String, params: Map[String, ParamValue]): NodeScope {
+pub handler Node(id: NodeId, node_name: String, fqn: String, params: Map[String, ParamValue]): NodeScope {
   init(name: String) {
     port <- Port
     id = port.open_node(name)
-    Self(id:, node_name: name, params: port.parameters(id))
+    (fqn, params) = port.parameters(id)
+    Self(id:, node_name: name, fqn:, params:)
   }
 
   release {
@@ -216,6 +240,8 @@ pub handler Node(id: NodeId, node_name: String, params: Map[String, ParamValue])
 
   fn name() { self.node_name }
 
+  fn qualified_name() { self.fqn }
+
   fn parameter(name) { Map.get(self.params, name) }
 
   fn id() { self.id }
@@ -223,23 +249,224 @@ pub handler Node(id: NodeId, node_name: String, params: Map[String, ParamValue])
 
 # ---- Parameters ----
 
-## The parameter `name` of the current node as a `T`, or `default` if it was not given. The
-## default fixes the type: `Rcl.param("speed", default: 0.3)` reads a double.
-pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch uses { NodeScope } {
-  node <- NodeScope
-  node.parameter(name) match {
+## The parameters of the current node: those it has declared, with their values and descriptors.
+## Provided by `with_parameters`, which also serves them to `ros2 param` and publishes each change on
+## `/parameter_events`. Every operation is Immediate, so a read and the set that follows it see no
+## other task in between.
+pub effect Parameters {
+  ## The value of the parameter `name`, if it is declared.
+  fn get(name: String) -> Option[ParamValue]
+  ## The value given at launch for `name` (`--ros-args -p`, `--params-file`), declared or not.
+  fn given(name: String) -> Option[ParamValue]
+  ## Declares `name` with `value`. Fails, declaring nothing, if the value is outside the
+  ## descriptor's range or a check refuses it. Declaring a declared name does nothing.
+  fn declare(name: String, value: ParamValue, descriptor: ParameterDescriptor) -> () fails ParamRejected
+  ## Sets declared parameters, all of them or none, as `ros2 param set` and `set_parameters_atomically` do.
+  fn set(values: List[(String, ParamValue)]) -> () fails ParamRejected
+  ## Adds a check that every later declaration and set must pass, before anything changes.
+  fn on_set(check: fn(List[(String, ParamValue)]) -> Verdict fails {} uses {}) -> ()
+}
+
+## The parameter `name` of the current node as a `T`. The first read declares it with the value
+## given at launch, or else `default`; later reads return its current value, which `set_param` and
+## `ros2 param set` change. The default fixes the type: `Rcl.param("speed", default: 0.3)` is a
+## double, and `-p speed:=1` (an integer) fails with ParamTypeMismatch.
+pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch | ParamRejected uses { Parameters } {
+  declare(name, default:, descriptor: RclInterfaces.default_parameter_descriptor())
+}
+
+## `param`, declaring the parameter with `descriptor` (its description, `read_only`, a range). The
+## descriptor's `name` and `type_` are filled in.
+pub fn declare[T: ParamType](name: String, default: T, descriptor: ParameterDescriptor) -> T
+  fails ParamTypeMismatch | ParamRejected
+  uses { Parameters } {
+  params <- Parameters
+  params.get(name) match {
     Some(v) -> ParamType.from_param(name, v)
-    None -> default
+    None -> {
+      v = Option.or(params.given(name), default.to_param())
+      value: T = ParamType.from_param(name, v)
+      params.declare(name, v, descriptor)
+      value
+    }
   }
 }
 
-## The parameter `name` of the current node as a `T`; fails if it was not given. The expected
-## type picks `T`: `robot: String = Rcl.required_param("robot")`.
-pub fn required_param[T: ParamType](name: String) -> T fails MissingParam | ParamTypeMismatch uses { NodeScope } {
-  node <- NodeScope
-  node.parameter(name) match {
+## The parameter `name` of the current node as a `T`: declared from the value given at launch, which
+## must be there (MissingParam otherwise). The expected type picks `T`:
+## `robot: String = Rcl.required_param("robot")`.
+pub fn required_param[T: ParamType](name: String) -> T
+  fails MissingParam | ParamTypeMismatch | ParamRejected
+  uses { Parameters } {
+  params <- Parameters
+  params.get(name) match {
     Some(v) -> ParamType.from_param(name, v)
-    None -> fail MissingParam(name:)
+    None -> {
+      v = Option.or_fail(params.given(name), MissingParam(name:))
+      value: T = ParamType.from_param(name, v)
+      params.declare(name, v, RclInterfaces.default_parameter_descriptor())
+      value
+    }
+  }
+}
+
+## Sets the declared parameter `name` to `value`, after the descriptor and the checks of
+## `on_set_params` accept it, and publishes the change.
+pub fn set_param[T: ParamType](name: String, value: T) -> () fails ParamRejected uses { Parameters } {
+  params <- Parameters
+  params.set([(name, value.to_param())])
+}
+
+## Adds a check that every later declaration and set must pass: it sees the values about to be set
+## (several at once for `set_parameters_atomically`) and may `Reject` them with a reason, which
+## `ros2 param set` prints.
+pub fn on_set_params(check: fn(List[(String, ParamValue)]) -> Verdict fails {} uses {}) -> () uses { Parameters } {
+  params <- Parameters
+  params.on_set(check)
+}
+
+## Runs `body` with the current node's parameters (`Parameters`), serving the six parameter
+## services (`<node>/get_parameters`, `set_parameters`, `set_parameters_atomically`,
+## `list_parameters`, `describe_parameters`, `get_parameter_types`) in tasks of their own until
+## `body` returns. Each declaration and successful set is published on `/parameter_events`. A request
+## that does not decode is dropped.
+pub fn with_parameters[A, E, R](body: fn() -> A fails E uses { Parameters, R }) -> A
+  fails E | Shutdown | RclError
+  uses { Port, Wait, NodeScope, Clock, Async, R } {
+  port <- Port
+  node <- NodeScope
+  clock <- Clock
+  fqn = node.qualified_name()
+  events = port.open(node.id(), PublisherSpec(topic: "/parameter_events", type_name: "rcl_interfaces/msg/ParameterEvent", qos: Qos.keep_last(1000)))
+  open = |service: String, type_name: String| {
+    port.open(node.id(), ServiceSpec(name: "#{fqn}/#{service}", type_name: "rcl_interfaces/srv/#{type_name}", qos: Qos.keep_last(1000)))
+  }
+  get = open("get_parameters", "GetParameters")
+  set = open("set_parameters", "SetParameters")
+  atomic = open("set_parameters_atomically", "SetParametersAtomically")
+  list = open("list_parameters", "ListParameters")
+  describe = open("describe_parameters", "DescribeParameters")
+  types = open("get_parameter_types", "GetParameterTypes")
+  (value, _) = State.run(ParamStore.empty(), || {
+    with ParameterServer(fqn:, events:) {
+      with Task.Group {
+        tasks <- TaskGroup
+        tasks.start(|| answer(get, |q: GetParametersRequest| {
+          GetParametersResponse(values: ParamStore.get_values(param_store(), q.names))
+        }))
+        tasks.start(|| answer(describe, |q: DescribeParametersRequest| {
+          DescribeParametersResponse(descriptors: ParamStore.describe(param_store(), q.names))
+        }))
+        tasks.start(|| answer(types, |q: GetParameterTypesRequest| {
+          GetParameterTypesResponse(types: ParamStore.types(param_store(), q.names))
+        }))
+        tasks.start(|| answer(list, |q: ListParametersRequest| {
+          ListParametersResponse(result: ParamStore.list(param_store(), q.prefixes, q.depth))
+        }))
+        tasks.start(|| answer(set, |q: SetParametersRequest| {
+          (s, results, changes) = ParamStore.set_each(param_store(), q.parameters)
+          keep_params(s)
+          now = clock.now()
+          List.each(changes, |c| publish_change(fqn, events, c, now))
+          SetParametersResponse(results:)
+        }))
+        tasks.start(|| answer(atomic, |q: SetParametersAtomicallyRequest| {
+          (s, result, change) = ParamStore.set_atomically(param_store(), q.parameters)
+          keep_params(s)
+          publish_change(fqn, events, change, clock.now())
+          SetParametersAtomicallyResponse(result:)
+        }))
+        body()
+      }
+    }
+  })
+  List.each([get, set, atomic, list, describe, types, events], |slot| port.close(slot))
+  value
+}
+
+handler ParameterServer(fqn: String, events: Slot): Parameters {
+  init(fqn: String, events: Slot) { Self(fqn:, events:) }
+
+  fn get(name) { ParamStore.get(param_store(), name) }
+
+  fn given(name) {
+    node <- NodeScope
+    node.parameter(name)
+  }
+
+  fn declare(name, value, descriptor) {
+    clock <- Clock
+    (s, change) = ParamStore.declare(param_store(), name, value, descriptor)
+    keep_params(s)
+    publish_change(self.fqn, self.events, change, clock.now())
+  }
+
+  fn set(values) {
+    clock <- Clock
+    (s, change) = ParamStore.set(param_store(), values)
+    keep_params(s)
+    publish_change(self.fqn, self.events, change, clock.now())
+  }
+
+  fn on_set(check) { keep_params(ParamStore.add_check(param_store(), check)) }
+}
+
+fn param_store() -> Store uses { State[Store] } {
+  st <- State[Store]
+  st.get()
+}
+
+fn keep_params(s: Store) -> () uses { State[Store] } {
+  st <- State[Store]
+  st.set(s)
+}
+
+## Answers each request of the service `slot` with `f` until shutdown. A request that does not
+## decode is dropped, so a malformed request cannot end the node.
+fn answer[Q: Message, A: Message](slot: Slot, f: fn(Q) -> A) -> () fails RclError uses { Port, Wait } {
+  port <- Port
+  waits <- Wait
+  loop next() {
+    go_on = {
+      port.take_request(slot) match {
+        Some((header, cdr)) -> {
+          reply = { Some(f(Message.decode(cdr))) } escape {
+            CdrError(_) -> None
+          }
+          reply match {
+            Some(a) -> port.send_response(slot, header, a.encode())
+            None -> ()
+          }
+        }
+        None -> waits.wait(slot, NO_KEY)
+      }
+      True
+    } escape {
+      Shutdown -> False
+    }
+    if go_on { next() } else { () }
+  }
+}
+
+## Publishes `change` on `/parameter_events`, stamped `now`. Events are notices: one that cannot be
+## sent (at shutdown, or when rmw refuses) is dropped, and the change stands.
+fn publish_change(fqn: String, events: Slot, change: Change, now: Instant) -> () uses { Port } {
+  if List.is_empty(change.new) && List.is_empty(change.changed) {
+    ()
+  } else {
+    port <- Port
+    ms = Instant.to_unix_milliseconds(now)
+    event = ParameterEvent(
+      stamp: BuiltinInterfaces.Time(sec: Int64.to_int(ms / 1000), nanosec: Int64.to_int(ms % 1000) * 1000000),
+      node: fqn,
+      new_parameters: List.map(change.new, |(n, v)| ParamStore.parameter_message(n, v)),
+      changed_parameters: List.map(change.changed, |(n, v)| ParamStore.parameter_message(n, v)),
+      deleted_parameters: [],
+    )
+    { port.publish(events, event.encode()) } escape {
+      Shutdown -> ()
+      RclError(_) -> ()
+    }
   }
 }
 
@@ -520,7 +747,7 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
     if Bytes.is_empty(cdr) { panic("reading parameter overrides: #{last_error()}") }
     {
       (fqn, sections) = Params.decode(cdr)
-      Params.resolve(sections, fqn)
+      (fqn, Params.resolve(sections, fqn))
     } escape {
       CdrError(reason:) -> panic("decoding parameter overrides: #{reason}")
     }

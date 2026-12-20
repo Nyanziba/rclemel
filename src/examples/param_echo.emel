@@ -7,8 +7,8 @@
 # ends the run with MissingParam or ParamTypeMismatch.
 
 import Ros
-import Rcl.{NodeScope}
-import Rcl.Params.{MissingParam, ParamTypeMismatch}
+import Rcl
+import Rcl.Params.{MissingParam, ParamRejected, ParamTypeMismatch}
 import Std.Console.{Console}
 import Std.Process.{Process}
 
@@ -24,7 +24,7 @@ pub type Settings(
   derive Eq, Show
 
 ## Reads the settings from the node's parameters.
-pub fn settings() -> Settings fails MissingParam | ParamTypeMismatch uses { NodeScope } {
+pub fn settings() -> Settings fails MissingParam | ParamTypeMismatch | ParamRejected uses { Rcl.Parameters } {
   Settings(
     robot: Ros.required_param("robot"),
     speed: Ros.param("speed", default: 0.3),
