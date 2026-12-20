@@ -6,7 +6,7 @@ and the native target without ROS installed.
 
 ```text
 rclemela/
-  src/rcl.emel             Rcl: effects, entity handlers, Rcl (real context), TestRos (simulated), private Port
+  src/rcl.emel             Rcl: effects, entity handlers, Rcl (real context), TestRos (simulated), Port and Wait
   src/rcl/interface.emel   Rcl.Interface: trait Message, TypeName, CdrError
   src/rcl/qos.emel         Rcl.Qos: Qos and the usual profiles
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
