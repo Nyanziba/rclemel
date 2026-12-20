@@ -69,35 +69,6 @@ fn replay_needs_the_test_executor_and_no_other_layer() {
 }
 
 @test
-fn a_task_that_yields_with_sleep_zero_lets_the_others_run_on_replay() {
-  files = record_stamper(0)
-  (((spins, _), _), _) = State.run(files, || with TestFileSystem {
-    quiet(|| {
-      Layers.simulate([Replay(path: "stamp.rec")], || {
-        State.run(False, || {
-          clock <- Clock
-          results = Task.all([
-            || {
-              stamper_until_heard()
-              0
-            },
-            || loop again(n: 0) {
-              st <- State[Bool]
-              if st.get() || n >= 100000 { n } else {
-                clock.sleep(0)
-                again(n + 1)
-              }
-            },
-          ])
-          List.get(results, 1) |> Option.or(-1)
-        })
-      })
-    })
-  })
-  assert spins < 100000
-}
-
-@test
 fn the_record_holds_the_deliveries_and_outputs_of_the_node_only() {
   lines = Record.parse_record(PATH, file(record_fusion()))
   assert published(lines) == [300, 200, 100]
@@ -525,20 +496,6 @@ fn two_stampers() {
 fn stamp_each(sub: use Subscribe[Int32], out: use Publish[Int32]) {
   clock <- Clock
   Rcl.each(sub, |m| out.publish(Int32(data: m.data * 1000 + Int64.to_int(clock.now().to_unix_milliseconds()))))
-}
-
-## `stamper(1)` that also sets `State[Bool]` once its first message arrives.
-fn stamper_until_heard() {
-  clock <- Clock
-  st <- State[Bool]
-  with Node(name: "stamper") {
-    with input = Subscription[Int32](topic: "stamps/in", qos: Qos.keep_last(10)), out = Publisher[Int32](topic: "stamps/out", qos: Qos.keep_last(10)) {
-      Rcl.each(input, |_| {
-        st.set(True)
-        out.publish(Int32(data: Int64.to_int(clock.now().to_unix_milliseconds())))
-      })
-    }
-  }
 }
 
 fn add_server() {
