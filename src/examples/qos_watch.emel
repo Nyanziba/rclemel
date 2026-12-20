@@ -12,6 +12,8 @@
 #                                                    subscription
 #   main qos_watch sub_idle chatter reliable 0       a subscription printing its messages, and an
 #                                                    incompatible QoS watcher nobody takes from
+#   main qos_watch sub_closed chatter reliable 0     the same, but the watcher closes before the
+#                                                    subscription starts printing
 #
 # A time of 0 is Unlimited (and Automatic liveliness for the lease). `qos_watch_ws` runs the same
 # node on the WaitSet executor.
@@ -41,7 +43,7 @@ import Std.Process.{Process}
 import Std.State.{State}
 import Std.Task.{Task}
 
-const USAGE: String = "usage: main qos_watch[_ws] sub|sub_late|sub_idle|pub TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS [LIFESPAN_MS [LEASE_MS]]]"
+const USAGE: String = "usage: main qos_watch[_ws] sub|sub_late|sub_idle|sub_closed|pub TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS [LIFESPAN_MS [LEASE_MS]]]"
 
 pub fn main(executor: Executor, args: List[String]) {
   with Process {
@@ -68,7 +70,8 @@ pub fn main(executor: Executor, args: List[String]) {
         side match {
           "sub" -> subscribe(executor, topic, qos, 0)
           "sub_late" -> subscribe(executor, topic, qos, period_ms)
-          "sub_idle" -> subscribe_idle(executor, topic, qos)
+          "sub_idle" -> subscribe_idle(executor, topic, qos, False)
+          "sub_closed" -> subscribe_idle(executor, topic, qos, True)
           "pub" -> publish(executor, topic, qos, period_ms)
           _ -> console.print_error_line(USAGE)
         }
@@ -96,12 +99,17 @@ fn subscribe(executor: Executor, topic: String, qos: Qos, watch_after_ms: Int) {
   }
 }
 
-fn subscribe_idle(executor: Executor, topic: String, qos: Qos) {
+fn subscribe_idle(executor: Executor, topic: String, qos: Qos, close_watcher: Bool) {
   console <- Console
   with Rcl(executor:), Node(name: "qos_watch") {
     with sub = Subscription[StringMsg](topic:, qos:) {
-      with _clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+      if close_watcher {
+        with _clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) { () }
         Rcl.each(sub, |m| console.print_line("emela heard #{m.data}"))
+      } else {
+        with _clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+          Rcl.each(sub, |m| console.print_line("emela heard #{m.data}"))
+        }
       }
     }
   }

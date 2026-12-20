@@ -93,8 +93,13 @@
  *               rcl_timer_call_with_info on the runtime thread, never on another thread.
  * qos event     A slot of its own per (publisher or subscription, event kind), holding one
  *               rcl_event_t. Events: rcl_event_set_callback(on_rmw_event, handle). WaitSet: in the
- *               wait set while watched (rcl_wait_set_add_event). Data: rclem_slot_take_event = one
- *               rcl_take_event for the kind's current totals (the total, or the alive and not
+ *               wait set for as long as it is open, watched or not. rmw_fastrtps puts the event's
+ *               status on the parent's one StatusCondition, which rcl_wait also waits on for the
+ *               parent, so a changed status nobody takes would make every rcl_wait that holds the
+ *               parent return at once. Ready -> the wait thread takes it (rcl_take_event under
+ *               ws_lock, so no closer can finalize it: closers wait in ws_leave) into event_stash
+ *               under the slot's calls_lock, then notifies; rclem_slot_take_event reads the stash.
+ *               Data: rclem_slot_take_event = one rcl_take_event for the kind's current totals (the total, or the alive and not
  *               alive counts), copied to event_fields (getter rclem_slot_event_field) with the
  *               change since the totals last reported for this kind. Those are kept on the parent
  *               (events_seen), so a watcher opened again does not report what an earlier one did.
@@ -131,12 +136,14 @@
  * during the park does.
  *
  * Locks, in order: rmw listener mutex -> calls_lock -> em_inbox_lock (inside em_complete_*);
- * em_inbox_lock is a leaf (the runtime calls nothing and takes no lock under it), and no shim lock is
- * held across an rcl call that may take an rmw mutex, so the DDS thread cannot close a cycle through
- * us. (rmw_fastrtps has a cycle of its own between the reader's mutex and the callback mutex; it is
+ * em_inbox_lock is a leaf (the runtime calls nothing and takes no lock under it), and no shim lock a
+ * DDS thread takes (calls_lock) is held across an rcl call that may take an rmw mutex, so the DDS
+ * thread cannot close a cycle through us. ws_lock, which only the runtime and wait threads take, is
+ * held across the wait thread's rcl_take_event. (rmw_fastrtps has a cycle of its own between the reader's mutex and the callback mutex; it is
  * there whenever an on-new-data callback is registered, whatever the callback does. See PR #1.)
  * sig.lock -> table.lock -> calls_lock; ws_lock -> calls_lock -> em_inbox_lock. The wait thread
- * holds ws_lock while it builds the wait set and while it notifies, never across rcl_wait. The
+ * holds ws_lock while it builds the wait set and while it takes ready events and notifies, never
+ * across rcl_wait. The
  * runtime thread holds ws_lock only to edit membership and for the close handshake (trigger the
  * guard condition, wait on ws_cond until the wait thread is out of rcl_wait), and never holds
  * calls_lock while calling rcl (a DDS thread may hold the listener mutex and want calls_lock).
@@ -263,7 +270,7 @@ typedef struct rclem_slot {
   bool ws_member;
   struct rclem_slot *ws_next;
 
-  /* Client calls. */
+  /* Client calls; an event's stash. */
   pthread_mutex_t calls_lock;
   rclem_call *calls;
 
@@ -290,6 +297,8 @@ typedef struct rclem_slot {
    * thread only */
   int64_t events_seen[RCLEM_EV_KINDS][2];
   int64_t event_fields[5];              /* event: the last TAKEN status, runtime thread only */
+  int64_t event_stash[2]; /* event, wait set: the totals the wait thread last took, under calls_lock */
+  bool event_stashed;     /* event, wait set: event_stash holds a take */
 } rclem_slot;
 
 struct rclem_ctx {

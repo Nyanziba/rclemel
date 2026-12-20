@@ -142,6 +142,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->event_kind = -1;
     memset(s->events, 0, sizeof s->events);
     memset(s->events_seen, 0, sizeof s->events_seen);
+    s->event_stashed = false;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -401,6 +402,8 @@ static void request_shutdown(rclem_ctx *ctx) {
 
 /* ---- The wait thread ---- */
 
+static rcl_ret_t take_totals(rclem_slot *s, int64_t t[2]);
+
 /* The wait thread failed (ws_lock held): wake every task parked on a member, client calls included.
  * Their next park fails with ws_error (rclem_slot_park). */
 static void ws_fail_members(rclem_ctx *ctx) {
@@ -413,6 +416,32 @@ static void ws_fail_members(rclem_ctx *ctx) {
   }
 }
 
+/* The wait thread failed (ws_lock held): record why and stop serving. */
+static void ws_record_failure(rclem_ctx *ctx, const char *what) {
+  snprintf(ctx->ws_error, sizeof ctx->ws_error, "%s: %s", what,
+           rcutils_error_is_set() ? rcutils_get_error_string().str : "unknown error");
+  rcutils_reset_error();
+  atomic_store(&ctx->ws_failed, 1);
+  ws_fail_members(ctx);
+}
+
+/* The wait thread, ws_lock held, so no closer can finalize the event (it waits in ws_leave): take a
+ * ready event's totals into its stash. False when rcl_take_event failed. */
+static bool stash_event(rclem_slot *s) {
+  int64_t t[2];
+  rcl_ret_t r = take_totals(s, t);
+  if (r == RCL_RET_EVENT_TAKE_FAILED) {
+    rcutils_reset_error();
+    return true;
+  }
+  if (r != RCL_RET_OK) return false;
+  pthread_mutex_lock(&s->calls_lock);
+  memcpy(s->event_stash, t, sizeof s->event_stash);
+  s->event_stashed = true;
+  pthread_mutex_unlock(&s->calls_lock);
+  return true;
+}
+
 static void *wait_main(void *arg) {
   rclem_ctx *ctx = arg;
   rcl_allocator_t alloc = rcl_get_default_allocator();
@@ -420,10 +449,11 @@ static void *wait_main(void *arg) {
   int64_t *handles = NULL;
   pthread_mutex_lock(&ctx->ws_lock);
   while (!atomic_load(&ctx->shutdown)) {
-    /* Snapshot the watched members (a slot is watched only while a task is parked on it). */
+    /* Snapshot the watched members (a slot is watched only while a task is parked on it) and every
+     * event slot (see "qos event" in rcl_shim.h). */
     size_t n = 0, nsub = 0, nsrv = 0, ncli = 0, ntim = 0, nevt = 0;
     for (rclem_slot *s = ctx->ws_members; s; s = s->ws_next) {
-      if (!s->watched) continue;
+      if (!s->watched && atomic_load(&s->kind) != RCLEM_EVENT) continue;
       if (n == cap) {
         cap = cap ? cap * 2 : 16;
         handles = realloc(handles, cap * sizeof *handles);
@@ -465,17 +495,14 @@ static void *wait_main(void *arg) {
     ctx->ws_epoch++;
     pthread_cond_broadcast(&ctx->ws_cond);
     if (r != RCL_RET_OK && r != RCL_RET_TIMEOUT) {
-      snprintf(ctx->ws_error, sizeof ctx->ws_error, "rcl_wait: %s",
-               rcutils_error_is_set() ? rcutils_get_error_string().str : "unknown error");
-      rcutils_reset_error();
-      atomic_store(&ctx->ws_failed, 1);
-      ws_fail_members(ctx);
+      ws_record_failure(ctx, "rcl_wait");
       break;
     }
     /* Ready entities: stop watching and notify, timers first. The runtime resumes tasks in the order
      * of their completions, so a timer runs before the subscriptions that were ready with it.
      * Entries are re-checked by handle, so a member that was closed meanwhile is skipped. */
-    for (int timers = 1; timers >= 0; timers--) {
+    bool failed = false;
+    for (int timers = 1; timers >= 0 && !failed; timers--) {
       for (size_t i = 0; i < n; i++) {
         rclem_slot *s = lookup(handles[i]);
         if (!s || !s->ws_member || (atomic_load(&s->kind) == RCLEM_TIMER) != timers) continue;
@@ -491,10 +518,16 @@ static void *wait_main(void *arg) {
         for (size_t k = 0; k < ctx->ws.size_of_events && !ready; k++)
           ready = ctx->ws.events[k] == &s->rcl.event;
         if (!ready) continue;
+        if (atomic_load(&s->kind) == RCLEM_EVENT && !stash_event(s)) {
+          ws_record_failure(ctx, "rcl_take_event");
+          failed = true;
+          break;
+        }
         s->watched = false;
         notify_ready(s);
       }
     }
+    if (failed) break;
   }
   pthread_mutex_unlock(&ctx->ws_lock);
   free(handles);
@@ -1493,12 +1526,20 @@ int32_t rclem_slot_take_event(int64_t h) {
   rclem_slot *s = live_slot(h, RCLEM_EVENT, &st);
   if (!s) return st;
   int64_t t[2];
-  rcl_ret_t r = take_totals(s, t);
-  if (r == RCL_RET_EVENT_TAKE_FAILED) {
-    rcutils_reset_error();
-    return set_status(RCLEM_EMPTY);
+  if (s->readiness == RCLEM_BY_WAIT_SET) {
+    pthread_mutex_lock(&s->calls_lock);
+    bool stashed = s->event_stashed;
+    memcpy(t, s->event_stash, sizeof t);
+    pthread_mutex_unlock(&s->calls_lock);
+    if (!stashed) return set_status(RCLEM_EMPTY);
+  } else {
+    rcl_ret_t r = take_totals(s, t);
+    if (r == RCL_RET_EVENT_TAKE_FAILED) {
+      rcutils_reset_error();
+      return set_status(RCLEM_EMPTY);
+    }
+    if (r != RCL_RET_OK) return fail_rcl("rcl_take_event");
   }
-  if (r != RCL_RET_OK) return fail_rcl("rcl_take_event");
   int64_t *seen = s->parent->events_seen[s->event_kind];
   int64_t *f = s->event_fields;
   bool changed;
