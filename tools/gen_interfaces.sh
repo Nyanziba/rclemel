@@ -13,7 +13,7 @@ fi
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 export PYTHONPATH="$here/tools${PYTHONPATH:+:$PYTHONPATH}"
 
-packages=(std_msgs geometry_msgs example_interfaces turtlesim_msgs rcl_interfaces)
+packages=(std_msgs geometry_msgs example_interfaces turtlesim_msgs rcl_interfaces action_msgs)
 
 status=0
 python3 -m rosidl_generator_emela --out "$here/src" --prune "$@" "${packages[@]}" || status=$?

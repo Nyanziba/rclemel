@@ -204,6 +204,9 @@ fn bytes_of(xs: List[Int]) -> Bytes {
 pub trait Struct {
   fn write_fields(self, w: Writer) -> Writer
   fn read_fields(r: Reader) -> (Self, Reader) fails CdrError
+  ## The value with every field at its default, for generic code that must send a value it was not
+  ## given (an action server asked for the result of a goal it does not know).
+  fn zero() -> Self
 }
 
 ## How many elements a list holds: any number (`T[]`), at most n (`T[<=n]`), exactly n (`T[n]`).

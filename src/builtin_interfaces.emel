@@ -26,6 +26,8 @@ impl Duration: Cdr.Struct {
     (nanosec, r2) = r1.read_i32()
     (Duration(sec:, nanosec:), r2)
   }
+
+  fn zero() { default_duration() }
 }
 
 pub fn default_duration() -> Duration { Duration(sec: 0, nanosec: 0) }
@@ -52,6 +54,8 @@ impl Time: Cdr.Struct {
     (nanosec, r2) = r1.read_i32()
     (Time(sec:, nanosec:), r2)
   }
+
+  fn zero() { default_time() }
 }
 
 pub fn default_time() -> Time { Time(sec: 0, nanosec: 0) }

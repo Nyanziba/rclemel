@@ -27,6 +27,8 @@ impl Uuid: Cdr.Struct {
     (uuid, r1) = r0.read_octets(Cdr.Exactly(16))
     (Uuid(uuid:), r1)
   }
+
+  fn zero() { default_uuid() }
 }
 
 pub fn default_uuid() -> Uuid { Uuid(uuid: Bytes.hex("00000000000000000000000000000000")) }
