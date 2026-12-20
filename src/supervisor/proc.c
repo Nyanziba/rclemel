@@ -4,13 +4,13 @@
  * parent may have other threads (DDS), and only the forking thread exists in the child. */
 
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -53,26 +53,39 @@ static void close_from_3(int max_fd) {
   for (int fd = 3; fd < max_fd; fd++) close(fd);
 }
 
+/* strerror is not async-signal-safe, so the child writes the number. */
+static void write_errno(int fd, int e) {
+  char digits[12];
+  size_t i = sizeof digits;
+  unsigned v = e < 0 ? 0U : (unsigned)e;
+  do {
+    digits[--i] = (char)('0' + v % 10);
+    v /= 10;
+  } while (v > 0 && i > 0);
+  write_all(fd, digits + i, sizeof digits - i);
+}
+
 static void child(char **argv, int log_fd, int null_fd, pid_t parent, int max_fd) {
   setpgid(0, 0);
   /* The signal comes when the forking thread exits; fork runs on the thread that runs Emela. */
   prctl(PR_SET_PDEATHSIG, SIGTERM);
   if (getppid() != parent) _exit(127);
+  struct sigaction dfl;
+  memset(&dfl, 0, sizeof dfl);
+  dfl.sa_handler = SIG_DFL;
+  sigemptyset(&dfl.sa_mask);
+  for (int sig = 1; sig < NSIG; sig++) sigaction(sig, &dfl, NULL);
   sigset_t none;
   sigemptyset(&none);
   sigprocmask(SIG_SETMASK, &none, NULL);
-  signal(SIGINT, SIG_DFL);
-  signal(SIGTERM, SIG_DFL);
-  signal(SIGPIPE, SIG_DFL);
-  signal(SIGCHLD, SIG_DFL);
   if (dup2(null_fd, 0) < 0 || dup2(log_fd, 1) < 0 || dup2(log_fd, 2) < 0) _exit(127);
   close_from_3(max_fd);
   execvp(argv[0], argv);
-  const char *e = strerror(errno);
+  int e = errno;
   write_all(2, "exec ", 5);
   write_all(2, argv[0], strlen(argv[0]));
-  write_all(2, ": ", 2);
-  write_all(2, e, strlen(e));
+  write_all(2, ": errno ", 8);
+  write_errno(2, e);
   write_all(2, "\n", 1);
   _exit(127);
 }
@@ -99,16 +112,14 @@ int64_t sv_spawn(const char *joined, const char *log_path, const char *header) {
   int null_fd = -1;
   int log_fd = high_fd(open(log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644));
   if (log_fd < 0) err = errno;
-  if (!err && (write_all(log_fd, header, strlen(header)) < 0 || write_all(log_fd, "\n", 1) < 0))
-    err = errno;
+  /* A full disk should not keep the node from starting; the header is only a marker. */
+  if (!err && write_all(log_fd, header, strlen(header)) == 0) write_all(log_fd, "\n", 1);
   if (!err) {
     null_fd = high_fd(open("/dev/null", O_RDONLY | O_CLOEXEC));
     if (null_fd < 0) err = errno;
   }
-  struct rlimit rl;
-  int max_fd = getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < 65536
-                   ? (int)rl.rlim_cur
-                   : 65536;
+  long open_max = sysconf(_SC_OPEN_MAX);
+  int max_fd = open_max > 0 && open_max <= INT_MAX ? (int)open_max : 65536;
   pid_t parent = getpid();
   pid_t pid = -1;
   if (!err) {
