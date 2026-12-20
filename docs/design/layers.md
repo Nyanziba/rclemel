@@ -73,9 +73,16 @@ also sees CDR bytes, which a recorder can write as they are.
   `ClockStopwatch`, which reads virtual time, so a test that sleeps 5 ms in a handler sees exactly
   5 ms. `Clock` itself has millisecond resolution, which is too coarse for real handlers.
 - **Publishing stays out of the node's way.** The publisher opens on the first node the program
-  opens and closes with it. A failed publish is dropped (with a line on stderr unless the context is
-  shut down), because measuring must not make a handler fail. Stats measured after the first node
-  closes wait for the next node.
+  opens and closes with it. A publisher that cannot open, or a publish that fails, is dropped with
+  a line on stderr (none after shutdown), because measuring must not make node code fail. Stats
+  measured after the first node closes wait for the next node.
+- **Publishing happens at the end of a run, not on a timer.** `Port` operations cannot suspend, and
+  a timer task of its own would need a node and a `Task.Group` around the body. So a handler that
+  hangs publishes nothing until it returns, a quiet topic publishes as often as it gets messages,
+  and the stats of the last partial period are lost when the program shuts down before its nodes
+  close.
+- **`stack` needs a `Stopwatch`.** A caller of `stack` outside `run` and `simulate` provides one, as
+  `test/layers_test.emel` does with `ClockStopwatch`.
 
 ## Order
 

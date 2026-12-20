@@ -15,7 +15,8 @@
 #
 # gives `parse` and `parse/fit`. Without a timing layer, `Timing` measures nothing.
 #
-# Every `period_ms` the layer publishes what it measured since the last publish as a
+# At the end of the first run after each `period_ms`, the layer publishes what it measured since the
+# last publish as a
 # diagnostic_msgs/msg/DiagnosticArray: one status per path, sorted, with `count`, `mean_ns`, `max_ns`
 # and `last_ns`. ROS messages cannot nest, so the tree is in the `/` of the names, the convention
 # that rqt_robot_monitor shows as a tree. The publisher belongs to the first node the program opens.
@@ -117,7 +118,8 @@ pub handler Unmeasured: Measure {
   fn record(_path, _ns) { () }
 }
 
-## Runs `body` inside the timing layer, which publishes on `topic` every `period_ms`.
+## Runs `body` inside the timing layer, which publishes on `topic` once a run ends `period_ms` or more
+## after the last publish.
 pub fn timed[A, E, R](
   topic: String,
   period_ms: Int,
@@ -158,17 +160,11 @@ handler TimingLayer(topic: String, period_ns: Int64): Port + Measure {
     node = outer.open_node(name)
     t = st.get()
     out = t.out match {
-      Some(o) -> o
-      None -> (
-        node,
-        outer.open(
-          node,
-          PublisherSpec(topic: self.topic, type_name: DIAGNOSTIC_ARRAY, qos: Qos.keep_last(10)),
-        ),
-      )
+      Some(o) -> Some(o)
+      None -> publisher(node, self.topic)
     }
     since_ns = if t.out == None { watch.now_ns() } else { t.since_ns }
-    st.set(Timings(out: Some(out), nodes: [(node, name), ..t.nodes], since_ns:, ..t))
+    st.set(Timings(out:, nodes: [(node, name), ..t.nodes], since_ns:, ..t))
     node
   }
 
@@ -295,6 +291,22 @@ handler TimingLayer(topic: String, period_ns: Int64): Port + Measure {
   fn record(path, ns) {
     st <- State[Timings]
     st.update(|t| add(t, path, ns))
+  }
+}
+
+## The publisher of the stats on `node`. If it cannot open (a bad topic name), the node opens anyway
+## and the stats wait for the next node: measuring must not make node code fail.
+fn publisher(node: NodeId, topic: String) -> Option[(NodeId, Slot)] uses { Port, Stderr } {
+  port <- Port
+  {
+    Some((node, port.open(node, PublisherSpec(topic:, type_name: DIAGNOSTIC_ARRAY, qos: Qos.keep_last(10)))))
+  } escape {
+    Shutdown -> None
+    RclError(message:) -> {
+      stderr <- Stderr
+      stderr.print_line("[timing] cannot publish on #{topic}: #{message}")
+      None
+    }
   }
 }
 

@@ -350,12 +350,14 @@ with no change to node code:
 
 - A run starts when a take or a timer call returns something and ends at the next take or call on
   the same entity. So `each`, `every` and `serve` are measured one run at a time, also in a burst.
-  A run includes the decode and any wait inside the handler.
+  A run includes the decode and any wait inside the handler. A `try_take` that returns a message
+  also starts a run, which ends at the next take on that subscription.
 - A run is named `node/topic`, `node/service` or `node/timer_<ms>ms`.
 - Code names finer spans with `with Timing("name") { ... }`. Nested spans give `parse/fit`. Under a
   config with no timing layer, a span measures nothing.
-- Every `period_ms` (default 1000) the layer publishes what it measured since the last publish on
-  `topic` (default `/rclemel/timing`) as a `diagnostic_msgs/msg/DiagnosticArray`: one status per
+- When a run ends `period_ms` (default 1000) or more after the last publish, the layer publishes
+  what it measured since then on `topic` (default `/rclemel/timing`) as a
+  `diagnostic_msgs/msg/DiagnosticArray`: one status per
   path, sorted, with `count`, `mean_ns`, `max_ns` and `last_ns`. ROS messages cannot nest, so the
   tree is in the `/` of the names. rqt_robot_monitor shows that as a tree, and Foxglove's Raw
   Messages panel shows each status with its values.
