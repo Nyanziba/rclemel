@@ -183,6 +183,15 @@ fn a_record_with_a_missing_line_is_refused() {
 }
 
 @test
+fn lines_written_twice_by_an_interrupted_flush_are_read_once() {
+  l0 = "{\"e\":0,\"n\":0,\"server\":{},\"t\":0}"
+  l1 = "{\"e\":0,\"n\":1,\"server\":{},\"t\":1}"
+  l2 = "{\"e\":0,\"n\":2,\"server\":{},\"t\":2}"
+  text = "{\"rclemel_record\":1}\n#{l0}\n#{l1}\n#{l0}\n#{l1}\n#{l2}\n"
+  assert List.map(Record.parse_record("t.rec", text), |l| l.n) == [0, 1, 2]
+}
+
+@test
 fn a_last_line_cut_short_is_dropped() {
   text = "{\"rclemel_record\":1}\n{\"e\":0,\"n\":0,\"server\":{},\"t\":0}\n{\"e\":0,\"n\":1,\"ser"
   assert Record.parse_record("t.rec", text) == [Line(n: 0, t_ms: 0, entry: Delivered(entity: 0, delivery: Record.ServerUp))]

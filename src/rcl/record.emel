@@ -536,18 +536,17 @@ fn start_of(text: String) -> Int64 {
   }
 }
 
-## Checks that lines are numbered 0, 1, 2, ... and drops a repeat of the line before, which a flush
-## interrupted after its write landed leaves behind.
+## Checks that lines are numbered 0, 1, 2, ... and drops a line equal to one already read, which a
+## flush interrupted after its write landed leaves behind (the final write repeats its lines).
 fn numbered(path: String, lines: List[Line]) -> List[Line] fails RecordFileError {
   kept = List.fold(lines, from: [], f: |acc, line| {
-    acc match {
-      [last, ..] where last == line -> acc
-      _ -> {
-        if line.n != List.length(acc) {
-          fail RecordFileError(path:, message: "line #{List.length(acc)} is missing or out of order")
-        }
-        [line, ..acc]
-      }
+    count = List.length(acc)
+    if line.n < count && List.get(acc, count - 1 - line.n) == Some(line) {
+      acc
+    } else if line.n != count {
+      fail RecordFileError(path:, message: "line #{count} is missing or out of order")
+    } else {
+      [line, ..acc]
     }
   })
   List.reverse(kept)
