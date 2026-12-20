@@ -136,6 +136,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->timer_fd = -1;
     s->burst = 0;
     s->yield = false;
+    s->taken_at = 0;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -690,9 +691,24 @@ int64_t rclem_node_open(void *p, const char *name) {
   return handle_of(s);
 }
 
+/* rcl needs every entity finalized before its node. Entities opened by value (the Ros layer) may
+ * still be open when a node's with ends early, for instance when the run is interrupted; close them
+ * here. Entity handlers have already closed theirs. Runtime thread, like every open and close. */
+static void close_children(rclem_slot *node) {
+  pthread_mutex_lock(&table.lock);
+  uint32_t used = table.used;
+  pthread_mutex_unlock(&table.lock);
+  for (uint32_t i = 0; i < used; i++) {
+    rclem_slot *c = &atomic_load(&table.chunks[i / RCLEM_CHUNK])[i % RCLEM_CHUNK];
+    int kind = atomic_load(&c->kind);
+    if (kind != RCLEM_FREE && kind != RCLEM_NODE && c->node == node) rclem_slot_close(handle_of(c));
+  }
+}
+
 void rclem_node_close(int64_t h) {
   rclem_slot *s = lookup(h);
   if (!s || atomic_load(&s->kind) != RCLEM_NODE) return;
+  close_children(s);
   ignore(rcl_node_fini(&s->rcl.node));
   slot_free(s);
 }
@@ -1011,6 +1027,7 @@ em_bytes rclem_slot_take(int64_t h, bool capped) {
     return no_bytes(RCLEM_ERROR);
   }
   if (capped) s->burst++;
+  s->taken_at = info.received_timestamp;
   return (em_bytes){msg.buffer, msg.buffer_length}; /* ownership passes to the runtime */
 }
 
@@ -1295,6 +1312,31 @@ bool rclem_slot_server_ready(int64_t h) {
   return available;
 }
 
+/* The matched peer count of a subscription (its publishers) or a publisher (its subscriptions);
+ * -1 with the status set otherwise. Runtime thread, never blocks. */
+int32_t rclem_slot_matched(int64_t h) {
+  int32_t st;
+  int kind = RCLEM_FREE;
+  rclem_slot *s = lookup(h);
+  if (s) kind = atomic_load(&s->kind);
+  if (kind != RCLEM_SUBSCRIPTION && kind != RCLEM_PUBLISHER)
+    return fail_msg("stale publisher or subscription handle"), -1;
+  if (!live_slot(h, (rclem_kind)kind, &st)) return -1;
+  size_t n = 0;
+  rcl_ret_t r = kind == RCLEM_SUBSCRIPTION
+                  ? rcl_subscription_get_publisher_count(&s->rcl.subscription, &n)
+                  : rcl_publisher_get_subscription_count(&s->rcl.publisher, &n);
+  if (r != RCL_RET_OK) return fail_rcl("matched count"), -1;
+  return (int32_t)n;
+}
+
+/* When the message that the last take returned arrived (rmw's received_timestamp, ns since the
+ * Unix epoch); 0 if unknown. */
+int64_t rclem_slot_taken_at(int64_t h) {
+  rclem_slot *s = lookup(h);
+  return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION ? s->taken_at : 0;
+}
+
 /* ---- Parking (runtime thread) ---- */
 
 /* Arms the timerfd at the timer's next call, or disarms it while the timer is cancelled. On any
@@ -1342,7 +1384,9 @@ static void yield_cb(em_task *task, void *ctx) {
 void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
   rclem_slot *s = lookup(h);
   if (!s) {
-    em_complete_int(task, fail_msg("stale entity handle"));
+    /* Stale: the entity was closed, by another task, between the waiter's take and this park. That
+     * is the same as a close during the wait, which completes with SHUTDOWN (shutdown_slot). */
+    em_complete_int(task, RCLEM_SHUTDOWN);
     return;
   }
   if (s->readiness == RCLEM_BY_WAIT_SET && atomic_load(&s->ctx->ws_failed)) {
@@ -1398,8 +1442,12 @@ static void arm_server_poll(rclem_slot *s, em_task *task) {
 
 void rclem_slot_park_server(int64_t h, em_task *task) {
   rclem_slot *s = lookup(h);
-  if (!s || atomic_load(&s->kind) != RCLEM_CLIENT) {
-    em_complete_int(task, fail_msg("stale client handle"));
+  if (!s) {
+    em_complete_int(task, RCLEM_SHUTDOWN); /* closed, as in rclem_slot_park */
+    return;
+  }
+  if (atomic_load(&s->kind) != RCLEM_CLIENT) {
+    em_complete_int(task, fail_msg("not a client handle"));
     return;
   }
   park_on(&s->server_wake, &s->closed, task, s, arm_server_poll, NULL);

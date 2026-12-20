@@ -22,9 +22,9 @@
 # - Shutdown (SIGINT, SIGTERM, `ros.shutdown()`) closes the context like a closed `Queue`: every wait
 #   and every later operation fails with `Shutdown`, and `each`/`every`/`serve` end normally on it.
 #
-# Underneath, every handler of the private effect `Port` turns entity operations into a synchronous
-# data plane (`take` until empty, `publish`, ...) plus one suspension point, `wait`. The C shim has
-# one suspending function, `rclem_slot_park`, and one wake protocol (rcl_shim.h).
+# Underneath, every context handler implements `Port`, a synchronous data plane (`take` until empty,
+# `publish`, ...), and `Wait`, the one suspension point. The C shim has one suspending function,
+# `rclem_slot_park`, and one wake protocol (rcl_shim.h).
 
 import Std.Bytes.{Bytes}
 import Std.Clock.{Clock, TestClock}
@@ -128,17 +128,19 @@ pub effect Call[Q, A] {
   suspend fn wait_for_service() -> () fails Shutdown | RclError
 }
 
-# ---- The middleware port (private) ----
+# ---- The middleware port ----
 #
-# What a context must provide. It is private: programs open `Rcl` or `TestRos` and the entity
-# handlers below, and cannot call these operations or see `Slot`. Only `wait` suspends; everything
-# else returns at once, so a handler implements the data plane without thinking about tasks.
+# What a context must provide, as two effects: `Port`, the data plane, where every operation returns
+# at once (so `Port` is Immediate, and a function that uses only it runs without a task switch), and
+# `Wait`, the one place a task suspends. Programs open `Rcl` or `TestRos` and the entity handlers
+# below; the two effects are public only for layers built on this module (`Ros` opens entities by
+# value with them), and `Slot` stays opaque.
 
 ## An entity of the context: a generation-tagged index into the C slot table (never a pointer, so a
 ## stale handle is caught instead of read), or an id of the simulated world.
-type Slot(raw: Int64)
+pub opaque type Slot(raw: Int64) derive Eq
 
-enum Spec {
+pub enum Spec {
   PublisherSpec(topic: String, type_name: String, qos: Qos)
   SubscriptionSpec(topic: String, type_name: String, qos: Qos)
   ServiceSpec(name: String, type_name: String, qos: Qos)
@@ -147,9 +149,9 @@ enum Spec {
 }
 
 ## The key of a wait that is not a client call.
-const NO_KEY: Int64 = 0
+pub const NO_KEY: Int64 = 0
 
-effect Port {
+pub effect Port {
   fn open_node(name: String) -> NodeId fails Shutdown | RclError
   fn close_node(node: NodeId) -> ()
   fn open(node: NodeId, spec: Spec) -> Slot fails Shutdown | RclError
@@ -172,8 +174,18 @@ effect Port {
   fn cancel_timer(slot: Slot) -> ()
   fn reset_timer(slot: Slot) -> ()
   fn server_ready(slot: Slot) -> Bool
-  ## The one suspension point: returns when `slot` may have something for the waiter with `key`
-  ## (NO_KEY, or the sequence number of a client call). May return spuriously; callers take again.
+  ## How many peers the entity is matched with: the publishers of a subscription, the subscriptions
+  ## of a publisher.
+  fn matched(slot: Slot) -> Int fails Shutdown | RclError
+  ## When the message that the last `take` of a subscription returned arrived (rmw's
+  ## received_timestamp); None if the middleware did not say.
+  fn taken_at(slot: Slot) -> Option[Instant]
+}
+
+pub effect Wait {
+  ## Returns when `slot` may have something for the waiter with `key` (NO_KEY, or the sequence
+  ## number of a client call). May return spuriously; callers take again. Fails with Shutdown when
+  ## the context shuts down or the entity is closed, also by another task, before or during the wait.
   suspend fn wait(slot: Slot, key: Int64) -> () fails Shutdown | RclError
   ## Returns when the server of a client is available.
   suspend fn wait_server(slot: Slot) -> () fails Shutdown | RclError
@@ -235,12 +247,13 @@ pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
   # handler on the native target.)
   suspend fn take(resume) {
     port <- Port
+    waits <- Wait
     slot = self.slot
     cdr = loop next() {
       port.take(slot, True) match {
         Some(b) -> b
         None -> {
-          port.wait(slot, NO_KEY)
+          waits.wait(slot, NO_KEY)
           next()
         }
       }
@@ -271,11 +284,12 @@ pub handler Timer(slot: Slot): Tick {
 
   suspend fn tick(resume) {
     port <- Port
+    waits <- Wait
     event = loop next() {
       port.fire(self.slot) match {
         Some(e) -> e
         None -> {
-          port.wait(self.slot, NO_KEY)
+          waits.wait(self.slot, NO_KEY)
           next()
         }
       }
@@ -312,12 +326,13 @@ pub handler Service[Q: Message, A: Message](slot: Slot): Serve[Q, A] {
 
   suspend fn receive(resume) {
     port <- Port
+    waits <- Wait
     slot = self.slot
     (header, cdr) = loop next() {
       port.take_request(slot) match {
         Some(r) -> r
         None -> {
-          port.wait(slot, NO_KEY)
+          waits.wait(slot, NO_KEY)
           next()
         }
       }
@@ -347,13 +362,14 @@ pub handler Client[Q: Message, A: Message](slot: Slot): Call[Q, A] {
 
   suspend fn call(request, resume) {
     port <- Port
+    waits <- Wait
     slot = self.slot
     seq = port.send_request(slot, request.encode())
     cdr = loop next() {
       port.take_response(slot, seq) match {
         Some(b) -> b
         None -> {
-          port.wait(slot, seq)
+          waits.wait(slot, seq)
           next()
         }
       }
@@ -367,8 +383,8 @@ pub handler Client[Q: Message, A: Message](slot: Slot): Call[Q, A] {
   }
 
   suspend fn wait_for_service(resume) {
-    port <- Port
-    port.wait_server(self.slot)
+    waits <- Wait
+    waits.wait_server(self.slot)
     resume(())
   }
 }
@@ -433,7 +449,7 @@ type Context
 ## it share them. Its init takes `--ros-args` from the program's arguments and installs SIGINT and
 ## SIGTERM handling (a second signal while shutting down ends the process); its release finalizes
 ## the context after every node and entity inside has been released.
-pub handler Rcl(ctx: Context): Ros + Port {
+pub handler Rcl(ctx: Context): Ros + Port + Wait {
   init(executor: Executor) {
     args <- Args
     ctx = context_new(executor_code(executor))
@@ -518,6 +534,17 @@ pub handler Rcl(ctx: Context): Ros + Port {
   fn reset_timer(slot) { slot_timer_reset(slot.raw) }
 
   fn server_ready(slot) { slot_server_ready(slot.raw) }
+
+  fn matched(slot) {
+    n = slot_matched(slot.raw)
+    if n < 0 { raise(last_status()) }
+    n
+  }
+
+  fn taken_at(slot) {
+    ns = slot_taken_at(slot.raw)
+    if ns > 0 { Some(Instant.from_unix_milliseconds(ns / 1000000)) } else { None }
+  }
 
   suspend fn wait(slot, key, resume) {
     check(slot_park(slot.raw, key))
@@ -691,6 +718,13 @@ fn slot_timer_reset(slot: Int64) -> ()
 @external(c, "./rcl_shim.c", "rclem_slot_server_ready")
 fn slot_server_ready(slot: Int64) -> Bool
 
+## The matched peer count of a publisher or subscription, or -1 (`last_status` says why).
+@external(c, "./rcl_shim.c", "rclem_slot_matched")
+fn slot_matched(slot: Int64) -> Int
+
+@external(c, "./rcl_shim.c", "rclem_slot_taken_at")
+fn slot_taken_at(slot: Int64) -> Int64
+
 @external(c, "./rcl_shim.c", "rclem_slot_park")
 suspend fn slot_park(slot: Int64, key: Int64) -> Int
 
@@ -710,7 +744,7 @@ fn last_error() -> String
 ## Runs `body` against a fresh in-memory graph (`TestRos`) on virtual time that starts at 0
 ## (`TestClock`), and returns its value with the final world (`Rcl.Sim.sent_on` reads what was
 ## published). Node code inside is the same code that runs under `Rcl`.
-pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Clock, R }) -> (A, World)
+pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Wait, Clock, R }) -> (A, World)
   fails E
   uses { Async, R } {
   start = Instant.from_unix_milliseconds(0)
@@ -722,7 +756,7 @@ pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Clock, R }) -
 ## services and timers behave as in `Rcl` (see `Rcl.Sim`), but nothing leaves the process and time is
 ## `Clock`'s. Open it through `simulate`, which provides `TestClock` and the `World` state; the world
 ## that comes back records every publication.
-pub handler TestRos: Ros + Port {
+pub handler TestRos: Ros + Port + Wait {
   fn shutdown() {
     st <- State[World]
     st.update(Sim.shut_down)
@@ -783,33 +817,33 @@ pub handler TestRos: Ros + Port {
   fn publish(slot, cdr) {
     clock <- Clock
     now = Instant.to_unix_milliseconds(clock.now())
-    store(Sim.publish(live(), Int64.to_int(slot.raw), cdr, now))
+    store(Sim.publish(open_world(slot), Int64.to_int(slot.raw), cdr, now))
   }
 
   fn take(slot, _capped) {
-    (w, got) = Sim.take(live(), Int64.to_int(slot.raw))
+    (w, got) = Sim.take(open_world(slot), Int64.to_int(slot.raw))
     store(w)
     got
   }
 
   fn take_request(slot) {
-    (w, got) = Sim.take_request(live(), Int64.to_int(slot.raw))
+    (w, got) = Sim.take_request(open_world(slot), Int64.to_int(slot.raw))
     store(w)
     got
   }
 
   fn send_response(slot, header, cdr) {
-    store(Sim.send_response(live(), Int64.to_int(slot.raw), header, cdr))
+    store(Sim.send_response(open_world(slot), Int64.to_int(slot.raw), header, cdr))
   }
 
   fn send_request(slot, cdr) {
-    (w, seq) = Sim.send_request(live(), Int64.to_int(slot.raw), cdr)
+    (w, seq) = Sim.send_request(open_world(slot), Int64.to_int(slot.raw), cdr)
     store(w)
     seq
   }
 
   fn take_response(slot, seq) {
-    (w, got) = Sim.take_response(live(), Int64.to_int(slot.raw), seq)
+    (w, got) = Sim.take_response(open_world(slot), Int64.to_int(slot.raw), seq)
     store(w)
     got
   }
@@ -817,7 +851,7 @@ pub handler TestRos: Ros + Port {
   fn fire(slot) {
     clock <- Clock
     now = Instant.to_unix_milliseconds(clock.now())
-    (w, got) = Sim.fire_timer(live(), Int64.to_int(slot.raw), now)
+    (w, got) = Sim.fire_timer(open_world(slot), Int64.to_int(slot.raw), now)
     store(w)
     got |> Option.map(|(expected, actual)| TimerEvent(expected_ns: expected * 1000000, actual_ns: actual * 1000000))
   }
@@ -839,8 +873,16 @@ pub handler TestRos: Ros + Port {
     Sim.server_ready(st.get(), Int64.to_int(slot.raw))
   }
 
+  fn matched(slot) { Sim.matched(open_world(slot), Int64.to_int(slot.raw)) }
+
+  fn taken_at(slot) {
+    st <- State[World]
+    Sim.taken_at(st.get(), Int64.to_int(slot.raw)) |> Option.map(Instant.from_unix_milliseconds)
+  }
+
   # Looks, and sleeps on virtual time until the next due time (or POLL_MS) when nothing is there.
-  # Sleeping on Clock keeps the wait interruptible, so a group that ends stops it cleanly.
+  # Sleeping on Clock keeps the wait interruptible, so a group that ends stops it cleanly. A wait on
+  # a closed entity fails with Shutdown, as in C.
   suspend fn wait(slot, key, resume) {
     st <- State[World]
     clock <- Clock
@@ -848,7 +890,7 @@ pub handler TestRos: Ros + Port {
     loop again() {
       w = st.get()
       now = Instant.to_unix_milliseconds(clock.now())
-      if Sim.is_shut_down(w) {
+      if Sim.is_shut_down(w) || !Sim.is_open(w, id) {
         fail Shutdown
       } else if Sim.ready(w, id, key, now) {
         ()
@@ -884,6 +926,13 @@ fn live() -> World fails Shutdown uses { State[World] } {
   st <- State[World]
   w = st.get()
   if Sim.is_shut_down(w) { fail Shutdown }
+  w
+}
+
+## The world, if `slot` is still open in it. A closed entity is a stale handle, as in C.
+fn open_world(slot: Slot) -> World fails Shutdown | RclError uses { State[World] } {
+  w = live()
+  if !Sim.is_open(w, Int64.to_int(slot.raw)) { fail RclError(message: "stale entity handle") }
   w
 }
 

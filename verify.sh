@@ -15,10 +15,10 @@ INC=""; for d in /opt/ros/lyrical/include/*/; do INC+=" -I$d"; done
 gcc -std=c11 -fsyntax-only -Wall -Wextra $INC -Itarget/emela/native src/rcl_shim.c src/driven/rclemel_driven.c 2>&1 | head -40
 echo "exit ${PIPESTATUS[0]}"
 
-step "smoke on ROS_DOMAIN_ID=57: Events and WaitSet; SIGINT stops; exit codes are the program's"
+step "smoke on ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57}: Events and WaitSet; SIGINT stops; exit codes are the program's"
 if [ -x target/emela/native/main ]; then
   source /opt/ros/lyrical/setup.bash
-  export ROS_DOMAIN_ID=57 FASTDDS_BUILTIN_TRANSPORTS=SHM
+  export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM
   M=target/emela/native/main
   T="timeout --preserve-status -s INT"
   for pair in "listener ticker" "listener_ws ticker_ws" "listener_ws ticker" "listener ticker_ws"; do
