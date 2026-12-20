@@ -123,6 +123,15 @@ def cell_errors(c, settings):
         _, _, dup = one_way_samples(r, settings["warmup"], count)
         if dup:
             errs.append(f"duplicates {dup}")
+    errs += c.get("alloc_errors") or []
+    if c["scenario"] == "stages":
+        iters = c.get("iters") or 0
+        for side in ("rclcpp", "emela"):
+            taken = (r.get(f"{side}_sink") or {}).get("taken") or 0
+            if 0 < taken < iters // 2:
+                errs.append(f"{side}: the sink took {taken} of {iters}, so some timed publishes may have had no reader")
+            if (r.get(side) or {}).get("error"):
+                errs.append(f"{side}: {r[side]['error']}")
     if c["scenario"] in ("pubcall_shm", "pubcall_udp") and r.get("failed"):
         errs.append(f"rcl refused {r['failed']} calls")
     if c["scenario"] == "stages":
@@ -380,13 +389,20 @@ def suspend_section(cells, by, settings):
                     f"{'; '.join(errs)[:120] or '-'} |")
         out.append("")
         for c in by.get(("stall", "rcl", 100), []):
-            calls = (c.get("result") or {}).get("call_ns") or []
+            r = c.get("result") or {}
+            calls = r.get("call_ns") or []
             slow = sum(1 for x in calls if x >= 90_000_000)
-            failed = (c.get("result") or {}).get("failed", 0)
-            verdict = ("reproduced" if slow or failed else
-                       "not reproduced: no call took 90 ms or more and none failed, so the profile did not "
-                       "take effect or the reader acknowledged anyway")
-            out.append(f"Stall, repeat {c['repeat']}: {verdict} ({slow} calls of 90 ms or more, {failed} refused).")
+            slow_failed = sum(1 for x in r.get("failed_ns") or [] if x >= 90_000_000)
+            if not calls:
+                verdict = f"no measurement ({r.get('error') or 'no result'})"
+            elif slow_failed or slow:
+                verdict = "reproduced"
+            else:
+                verdict = ("not reproduced: no call took 90 ms or more, so the profile did not take effect "
+                           "or the reader acknowledged anyway")
+            failed = r.get("failed", 0)
+            out.append(f"Stall, repeat {c['repeat']}: {verdict} ({slow} calls of 90 ms or more, {slow_failed} of "
+                       f"them refused, {failed} refused in all).")
         out.append("")
     micro = [c for c in cells if c["scenario"] == "micro"]
     if micro:
@@ -394,9 +410,11 @@ def suspend_section(cells, by, settings):
                 "V0 `fn` all the way down, V1 both operations `suspend fn` resumed on the spot, V2 V0 plus a "
                 "pass-through port layer, V3 V0 plus one background task per message, timed until the port "
                 "has seen every publish of the batch. Batches of 10,000 publishes of 16 B. Median and p99 are "
-                "over a run's batches, then the median over runs (range over runs). Objects per publish come from "
-                "the -DEMELA_ALLOC_STATS build: all batches minus one batch, over the publishes between.", "",
-                "| variant | median ns | p99 ns | objects allocated per publish | max RSS MiB | median vs V0 |",
+                "over a run's batches, then the median over runs (range over runs). Emela objects per publish come "
+                "from the -DEMELA_ALLOC_STATS build: all batches minus one batch, over the publishes between. "
+                "Runtime structures allocated with plain malloc (fibers, sleepers) are not counted, and V3's "
+                "count includes its polling `sleep(0)` while it waits for its tasks.", "",
+                "| variant | median ns | p99 ns | Emela objects allocated per publish | max RSS MiB | median vs V0 |",
                 "|---|---|---|---|---|---|"]
         med = {}
         for v in ("v0", "v1", "v2", "v3"):
@@ -404,7 +422,9 @@ def suspend_section(cells, by, settings):
             per = [[t / r["batch"] for t in r["batch_ns"]] for r in runs]
             m, mt = summary([statistics.median(x) for x in per])
             _, pt = summary([pct(x, 0.99) for x in per])
-            _, nt = summary([c.get("allocs_per_publish") for c in micro if c["impl"] == v])
+            apps = [c.get("allocs_per_publish") for c in micro if c["impl"] == v and c.get("allocs_per_publish") is not None]
+            nt = "n/a" if not apps else f"{statistics.median(apps):.3f}" + (
+                f" ({min(apps):.3f}-{max(apps):.3f})" if len(apps) > 1 else "")
             _, rt = summary([c["maxrss_kb"] / 1024 for c in micro if c["impl"] == v and c.get("maxrss_kb")])
             med[v] = m
             ratio = f"{100 * (m / med['v0'] - 1):+.0f} %" if m is not None and med.get("v0") else "n/a"

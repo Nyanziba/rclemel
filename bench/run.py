@@ -319,18 +319,23 @@ def run_micro(variant, prof, logdir):
                        MICRO_CPU)
         result = p.json(time.monotonic() + 600)
         p.stop(wait_s=30, grace=10)
-        totals = []
+        totals, alloc_errors = [], []
         for n in (1, batches):
             a = cell.start(f"alloc_{n}", [MAIN_ALLOC, "bench", "micro", variant, n, 10000], MICRO_CPU)
-            a.json(time.monotonic() + 600)
+            r = a.json(time.monotonic() + 600)
             a.stop(wait_s=30, grace=10)
             lines = (logdir / f"alloc_{n}.stderr").read_text().splitlines()
-            totals.append(next((int(l.split()[1]) for l in lines if l.startswith("emela-alloc-total")), None))
+            total = next((int(l.split()[1]) for l in lines if l.startswith("emela-alloc-total")), None)
+            if total is None:
+                alloc_errors.append(f"the {n}-batch counting run printed no emela-alloc-total")
+            if not r or r.get("port_calls") != n * 10000:
+                alloc_errors.append(f"the {n}-batch counting run did not publish {n * 10000} times")
+            totals.append(total)
     stderr = (logdir / "micro.stderr").read_text().splitlines()
     rss = [int(l.split()[1]) for l in stderr if l.startswith("maxrss_kb")]
     per = (totals[1] - totals[0]) / ((batches - 1) * 10000) if None not in totals and batches > 1 else None
     return {"result": result, "maxrss_kb": rss[0] if rss else None, "alloc_totals": totals,
-            "allocs_per_publish": per, **cell.outcome()}
+            "allocs_per_publish": per, "alloc_errors": alloc_errors, **cell.outcome()}
 
 
 def run_fifo(logdir):
@@ -409,7 +414,7 @@ def rotated(xs, k):
 
 
 def settle(limit, max_s=120):
-    """Waits until the 1-minute load average is below `limit`, at most `max_s`. Returns seconds waited."""
+    """Waits until the 1-minute load average is at most `limit`, at most `max_s`. Returns seconds waited."""
     t0 = time.monotonic()
     while limit is not None and loadavg()[0] > limit and time.monotonic() - t0 < max_s:
         time.sleep(5)
@@ -463,7 +468,7 @@ def main():
     if args.sizes:
         prof["sizes"] = [int(s) for s in args.sizes.split(",")]
         prof["throughput_sizes"] = [s for s in prof["throughput_sizes"] if s in prof["sizes"]] or prof["sizes"][:1]
-    for exe in (CPP, MAIN, MAIN_ALLOC):
+    for exe in (CPP, MAIN) + ((MAIN_ALLOC,) if "micro" in args.scenarios.split(",") else ()):
         if not exe.exists():
             sys.exit(f"missing {exe}: run bench/run.sh, which builds it")
     scenarios = args.scenarios.split(",")

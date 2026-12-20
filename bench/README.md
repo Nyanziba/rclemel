@@ -83,7 +83,8 @@ the user decided those measurements settle it. The suite runs all four:
 The micro case counts objects allocated per publish on a second build,
 `target/emela/native-alloc/main`, compiled with `-DEMELA_ALLOC_STATS`: its runtime prints its
 allocation counts at exit, and the count of a run of one batch is subtracted from that of all
-batches. Timing uses the normal build. The gap against the document: the end-to-end V1 has one
+batches. Timing uses the normal build. Gaps against the document: live objects before and after are
+not reported (objects allocated per publish answer its rule instead); and the end-to-end V1 has one
 suspending layer, because making the port's `publish` suspend would change `Port` in the library.
 
 ## How to read a result
@@ -93,12 +94,14 @@ suspending layer, because making the port's `publish` suspend would change `Port
 - Tables show the median over repeats of each repeat's statistic, with the range over repeats.
   A difference smaller than that range is no measurable difference.
 - Every cell records the load average before and after it. The `full` profile waits up to 2 minutes
-  before each cell for the 1-minute load to drop below 1.0. The report labels itself PRELIMINARY,
-  NOISY unless the profile is `full` and the load before every cell was below 1.0.
+  before each cell for the 1-minute load to drop to 1.0 or less. The report labels itself
+  PRELIMINARY, NOISY unless the profile is `full` and the load before every cell was at most 1.0.
 - Errors, at the top of the report, list per cell: a missing result, a non-zero exit, a process
   killed after SIGINT, wrong-size, undecodable or duplicated messages, publishes or rcl calls that
   failed (except in `stall`, where they are the measurement), a `stages` side whose sink took
-  nothing, and a micro run whose port did not see every publish. Subscribers record every sequence
+  fewer than half of the timed publishes (the Emela side cannot ask rcl whether its publisher is
+  matched, so this is the check), and a micro run whose port or counting runs did not see every
+  publish. Subscribers record every sequence
   number, and the report counts each once, so a duplicate cannot hide a loss. A latency is only
   meaningful when its losses are 0.
 - A subscriber stops after its count or at SIGINT, which `run.py` sends a few seconds after the
