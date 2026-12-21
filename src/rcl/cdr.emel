@@ -11,42 +11,50 @@
 import Std.Bytes.{Bytes}
 import Rcl.Interface.{CdrError}
 
-## A CDR encoding being written: its chunks, newest first, and the offset after the header.
-pub opaque type Writer(parts: List[Bytes], offset: Int)
+## A CDR encoding being written: whole chunks (string bodies), newest first; the bytes written since
+## the last chunk, newest first; and the offset after the header. Scalars go to `tail`, one list cell
+## per byte (pooled by the runtime), so a fixed-size message makes one `Bytes`, in `finish`, instead
+## of several per field: each `Bytes` is a malloc, which a real-time loop avoids. The price is a
+## list cell per scalar byte while encoding, which a large array of scalars will feel.
+pub opaque type Writer(parts: List[Bytes], tail: List[Int], offset: Int)
 
 ## A CDR encoding being read: the bytes after the header and the read position.
 pub opaque type Reader(body: Bytes, pos: Int)
 
 ## Starts an encoding with the CDR_LE encapsulation header.
 pub fn writer() -> Writer {
-  Writer(parts: [bytes_of([0, 1, 0, 0])], offset: 0)
+  Writer(parts: [], tail: [0, 0, 1, 0], offset: 0)
 }
 
 pub fn finish(w: Writer) -> Bytes {
-  Bytes.concat(List.reverse(w.parts))
+  last = bytes_of(List.reverse(w.tail))
+  w.parts match {
+    [] -> last
+    parts -> Bytes.concat(List.reverse([last, ..parts]))
+  }
 }
 
 pub fn write_bool(w: Writer, v: Bool) -> Writer {
-  put(w, bytes_of([if v { 1 } else { 0 }]))
+  push(w, if v { 1 } else { 0 })
 }
 
 pub fn write_u8(w: Writer, n: Int) -> Writer {
-  put(w, bytes_of([Int.bit_and(n, 255)]))
+  push(w, Int.bit_and(n, 255))
 }
 
 ## An int16 or uint16: the low 16 bits of `n`.
 pub fn write_i16(w: Writer, n: Int) -> Writer {
-  put(align(w, 2), bytes_of([Int.bit_and(n, 255), Int.bit_and(Int.shift_right(n, 8), 255)]))
+  push(push(align(w, 2), Int.bit_and(n, 255)), Int.bit_and(Int.shift_right(n, 8), 255))
 }
 
 pub fn write_i32(w: Writer, n: Int) -> Writer {
-  put(align(w, 4), le32(n))
+  push_le32(align(w, 4), n)
 }
 
 pub fn write_i64(w: Writer, n: Int64) -> Writer {
   lo = Int64.to_int(n)
   hi = Int64.to_int(Int64.shift_right(n, 32))
-  put(align(w, 8), Bytes.append(le32(lo), le32(hi)))
+  push_le32(push_le32(align(w, 8), lo), hi)
 }
 
 pub fn write_f64(w: Writer, x: Float) -> Writer {
@@ -61,7 +69,7 @@ pub fn write_f32(w: Writer, x: Float) -> Writer {
 ## A string: uint32 length including the NUL, the UTF-8 bytes, the NUL.
 pub fn write_string(w: Writer, s: String) -> Writer {
   body = Bytes.encode_utf8(s)
-  w |> write_i32(Bytes.size(body) + 1) |> put(Bytes.append(body, bytes_of([0])))
+  w |> write_i32(Bytes.size(body) + 1) |> put(body) |> push(0)
 }
 
 ## Raw bytes, unaligned: the elements of a byte or uint8 array.
@@ -159,13 +167,27 @@ fn f32_from_bits(bits: Int) -> Float uses {}
 
 # ---- helpers ----
 
+fn push(w: Writer, byte: Int) -> Writer {
+  Writer(tail: [byte, ..w.tail], offset: w.offset + 1, ..w)
+}
+
+fn push_le32(w: Writer, n: Int) -> Writer {
+  b = |s| Int.bit_and(Int.shift_right(n, s), 255)
+  Writer(tail: [b(24), b(16), b(8), b(0), ..w.tail], offset: w.offset + 4, ..w)
+}
+
+## Appends a chunk: the bytes in `tail` become a chunk first, so `parts` stays in order.
 fn put(w: Writer, b: Bytes) -> Writer {
-  Writer(parts: [b, ..w.parts], offset: w.offset + Bytes.size(b))
+  parts = w.tail match {
+    [] -> [b, ..w.parts]
+    tail -> [b, bytes_of(List.reverse(tail)), ..w.parts]
+  }
+  Writer(parts:, tail: [], offset: w.offset + Bytes.size(b))
 }
 
 fn align(w: Writer, n: Int) -> Writer {
   pad = (n - w.offset % n) % n
-  if pad == 0 { w } else { put(w, bytes_of(List.map(List.range(0, pad), |_| 0))) }
+  if pad == 0 { w } else { align(push(w, 0), n) }
 }
 
 fn skip_to(r: Reader, n: Int) -> Reader {
@@ -177,10 +199,6 @@ fn take(r: Reader, n: Int) -> (Bytes, Reader) fails CdrError {
     fail CdrError(reason: "truncated at byte #{r.pos}")
   }
   (Bytes.slice(r.body, r.pos, r.pos + n), Reader(pos: r.pos + n, ..r))
-}
-
-fn le32(n: Int) -> Bytes {
-  bytes_of(List.map([0, 8, 16, 24], |s| Int.bit_and(Int.shift_right(n, s), 255)))
 }
 
 fn from_le32(b: Bytes) -> Int {
