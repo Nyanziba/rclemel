@@ -208,7 +208,7 @@ pub fn latest[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclE
   ros <- Rcl.Ros
   clock <- Clock
   cdr = loop again() {
-    drain(topic) match {
+    drain(topic, clock.now()) match {
       Some(r) -> r.cdr
       None -> {
         if ros.is_shutdown() { fail Shutdown }
@@ -224,8 +224,9 @@ pub fn latest[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclE
 ## one since the node's reader of this topic opened.
 pub fn last_received[M: Message](topic: Topic[M]) -> Option[Duration] fails Shutdown | RclError {
   clock <- Clock
-  drain(topic) |> Option.map(|r| {
-    ago = Instant.since(clock.now(), r.at)
+  now = clock.now()
+  drain(topic, now) |> Option.map(|r| {
+    ago = Instant.since(now, r.at)
     if Duration.to_milliseconds(ago) < 0 { Duration.milliseconds(0) } else { ago }
   })
 }
@@ -422,17 +423,21 @@ fn reader[M: Message](topic: Topic[M]) -> Slot fails Shutdown | RclError {
 }
 
 ## Takes everything that has arrived on the node's reader of `topic` and returns the newest message
-## it has ever taken. Never waits, and starts no task (a task that starts tasks of its own group
-## from inside a callback does not type-check in emela 0.29.1).
-fn drain[M: Message](topic: Topic[M]) -> Option[Received] fails Shutdown | RclError {
+## it has ever taken; a message without the middleware's receive time arrived `now`. Immediate, so
+## no `close` comes between finding the reader and taking from it. Never waits, and starts no task
+## (a task that starts tasks of its own group from inside a callback does not type-check in emela
+## 0.29.1).
+fn drain[M: Message](
+  topic: Topic[M],
+  now: Instant,
+) -> Option[Received] fails Shutdown | RclError uses { Port, NodeScope, State[Graph] } {
   port <- Port
-  clock <- Clock
   slot = reader(topic)
   k = key(topic)
   loop next() {
     port.take(slot, False) match {
       Some(cdr) -> {
-        at = Option.or(port.taken_at(slot), clock.now())
+        at = Option.or(port.taken_at(slot), now)
         o = opened(k)
         set_opened(k, Opened(reader: Some(Reader(slot:, newest: Some(Received(cdr:, at:)))), ..o))
         next()

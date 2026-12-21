@@ -69,6 +69,7 @@ pub effect Ros {
   ## Whether shutdown was requested.
   fn is_shutdown() -> Bool
   ## Waits until shutdown is requested (for tasks that wait on something else, such as `Clock`).
+  ## Several tasks may wait; the first wakes at once, the others within 50 ms.
   suspend fn wait_for_shutdown() -> ()
 }
 
@@ -102,7 +103,7 @@ pub effect Subscribe[M] {
 ## One call of a timer: when it was due and when it ran, in nanoseconds of the timer's clock.
 pub type TimerEvent(expected_ns: Int64, actual_ns: Int64) derive Eq, Show
 
-## A periodic timer on the steady clock.
+## A periodic timer on the steady clock. One task waits on a timer at a time.
 pub effect Tick {
   ## Waits until the period has elapsed. Periods missed while nobody waited are skipped, as in rcl.
   suspend fn tick() -> TimerEvent fails Shutdown | RclError
@@ -116,7 +117,7 @@ pub effect Tick {
 ## after the service is gone.
 pub type Incoming[Q](request: Q, header: Bytes) uses Serve
 
-## Serves requests `Q` with responses `A`.
+## Serves requests `Q` with responses `A`. One task waits in `receive` at a time.
 pub effect Serve[Q, A] {
   suspend fn receive() -> Incoming[Q] fails Shutdown | CdrError | RclError
   fn respond(to: Incoming[Q], response: A) -> () fails Shutdown | RclError
@@ -124,7 +125,8 @@ pub effect Serve[Q, A] {
 
 ## Calls a service with requests `Q` and responses `A`. Several tasks may call at once; responses are
 ## matched to calls by sequence number in C. A call interrupted by its group (for example by
-## `Task.timeout`) is abandoned: its response, if it comes, is dropped.
+## `Task.timeout`) is abandoned: its response, if it comes, is dropped. Several tasks may also wait for
+## the service at once.
 pub effect Call[Q, A] {
   suspend fn call(request: Q) -> A fails Shutdown | CdrError | RclError
   fn is_service_ready() -> Bool

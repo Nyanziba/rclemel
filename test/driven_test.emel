@@ -1,0 +1,105 @@
+# C-driven mode with no ROS and no C driver. The `@entry` fns of src/main.emel are plain typed fns,
+# and the adapters of Rcl.Driven are plain fns too, so calling an adapter with an `@entry` fn here
+# is what one call from the C driver does: bytes in, bytes out.
+
+import Examples.EchoDriven.{UPPER}
+import Examples.Turtle
+import Examples.TurtleDriven.{CMD}
+import GeometryMsgs.{Twist, Vector3}
+import Main
+import Rcl.Driven
+import Rcl.Driven.{Topic}
+import Rcl.Interface.{Message}
+import StdMsgs.{StringMsg}
+import TurtlesimMsgs.{Pose}
+import Std.Bytes.{Bytes}
+
+fn pose(x: Float, y: Float, theta: Float) -> Pose {
+  Pose(x:, y:, theta:, linear_velocity: 0.0, angular_velocity: 0.0)
+}
+
+@test
+fn at_the_east_wall_a_tick_turns_toward_the_centre() {
+  turn = Twist(linear: Vector3(x: 0.8, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: 2.0))
+  assert Main.driven_tick(pose(10.0, 5.5, 0.5)) == [Driven.send(CMD, turn)]
+}
+
+@test
+fn a_tick_sends_what_steer_says() {
+  p = pose(3.0, 4.0, 1.0)
+  assert Main.driven_tick(p) == [Driven.send(CMD, Turtle.steer(p))]
+}
+
+@test
+fn echo_sends_the_text_in_capitals_to_chatter_upper() {
+  assert Main.driven_message(StringMsg(data: "Hello World: 1"))
+    == [Driven.send(UPPER, StringMsg(data: "HELLO WORLD: 1"))]
+}
+
+@test
+fn the_turtle_table() {
+  assert Driven.on_start(Main.driven_node, "turtle")
+    == List.join(
+      [
+        "node emela_turtle",
+        "subscription /turtle1/pose turtlesim_msgs/msg/Pose 0 10 0 0 -",
+        "publisher /turtle1/cmd_vel geometry_msgs/msg/Twist 0 10 0 0",
+        "every 100 /turtle1/pose rclemel_on_tick",
+      ],
+      "\n",
+    )
+}
+
+@test
+fn the_echo_table() {
+  assert Driven.on_start(Main.driven_node, "echo")
+    == List.join(
+      [
+        "node emela_echo",
+        "subscription chatter std_msgs/msg/String 0 10 0 0 rclemel_on_message",
+        "publisher chatter_upper std_msgs/msg/String 0 10 0 0",
+      ],
+      "\n",
+    )
+}
+
+@test
+fn an_unknown_node_has_an_empty_table() {
+  assert Driven.on_start(Main.driven_node, "nosuch") == ""
+}
+
+@test
+fn the_tick_adapter_decodes_the_pose_and_encodes_the_command() {
+  p = pose(10.0, 5.5, 0.5)
+  assert Driven.on_tick(Main.driven_tick, p.encode()) == Driven.reply(Main.driven_tick(p))
+}
+
+@test
+fn asked_with_no_bytes_a_handler_names_the_type_it_takes() {
+  # 't', 23, "turtlesim_msgs/msg/Pose"
+  assert Driven.on_tick(Main.driven_tick, Bytes.empty())
+    == Bytes.append(Bytes.hex("7417000000"), Bytes.encode_utf8("turtlesim_msgs/msg/Pose"))
+  assert Bytes.slice(Driven.on_message(Main.driven_message, Bytes.empty()), 5, 100)
+    == Bytes.encode_utf8("std_msgs/msg/String")
+}
+
+@test
+fn a_sample_that_does_not_decode_becomes_an_error_record() {
+  reply = Driven.on_tick(Main.driven_tick, Bytes.hex("00010000"))
+  assert Bytes.slice(reply, 0, 1) == Bytes.encode_utf8("e")
+  assert Bytes.decode_utf8(Bytes.slice(reply, 5, Bytes.size(reply)))
+    == Some("cannot decode a turtlesim_msgs/msg/Pose")
+}
+
+@test
+fn a_reply_record_is_tag_then_length_prefixed_topic_and_cdr() {
+  to: Topic[StringMsg] = Topic(name: "/a")
+  # 'p', 2, "/a", 10, then the CDR of "x": header 00 01 00 00, length 2, 'x', NUL
+  assert Driven.reply([Driven.send(to, StringMsg(data: "x"))])
+    == Bytes.hex("70020000002f610a00000000010000020000007800")
+}
+
+@test
+fn an_empty_reply_publishes_nothing() {
+  assert Driven.reply([]) == Bytes.empty()
+}
