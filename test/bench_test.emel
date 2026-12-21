@@ -1,0 +1,45 @@
+# The benchmark's message agrees with what rclcpp puts on the wire for a UInt8MultiArray.
+
+import Bench.Stamped.{RawArray, Stamped}
+import Bench.Stamped
+import Rcl.Interface.{Message}
+import Std.Bytes.{Bytes}
+
+@test
+fn stamped_is_an_empty_layout_then_the_data() {
+  cdr = Message.encode(
+    Stamped(seq: Int64.from_int(258), sent_ns: Int64.from_int(-2), fill: Stamped.zeros(2)),
+  )
+  assert Bytes.to_hex(cdr) == "000100000000000000000000120000000201000000000000feffffffffffffff0000"
+}
+
+@test
+fn stamped_round_trips_at_a_megabyte() {
+  m = Stamped(
+    seq: Int64.from_int(7),
+    sent_ns: Int64.shift_left(Int64.from_int(1), 40),
+    fill: Stamped.zeros(1048576),
+  )
+  back: Stamped = Message.decode(Message.encode(m))
+  assert back == m
+}
+
+@test
+fn a_raw_array_is_its_cdr() {
+  cdr = Message.encode(
+    Stamped(seq: Int64.from_int(1), sent_ns: Int64.from_int(1), fill: Stamped.zeros(3)),
+  )
+  raw: RawArray = Message.decode(cdr)
+  assert Message.encode(raw) == cdr
+}
+
+@test
+fn stamps_with_the_low_word_at_or_above_two_to_the_31_round_trip() {
+  stamp = Int64.bit_or(
+    Int64.shift_left(Int64.from_int(1), 32),
+    Int64.shift_left(Int64.from_int(3), 30),
+  )
+  m = Stamped(seq: stamp, sent_ns: stamp + Int64.from_int(7), fill: Stamped.zeros(0))
+  back: Stamped = Message.decode(Message.encode(m))
+  assert back == m
+}
