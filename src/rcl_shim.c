@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include <rcl/graph.h>
+#include <rcl_yaml_param_parser/parser.h>
 #include <rcutils/error_handling.h>
 #include <rmw/rmw.h>
 #include <rmw/serialized_message.h>
@@ -711,6 +712,144 @@ void rclem_node_close(int64_t h) {
   close_children(s);
   ignore(rcl_node_fini(&s->rcl.node));
   slot_free(s);
+}
+
+/* ---- Parameter overrides, encoded for Params.decode (src/rcl/params.emel) ---- */
+
+/* CDR_LE as Rcl.Cdr writes it: alignment counts from the end of the 4-byte encapsulation header. */
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "values are copied as CDR_LE");
+
+typedef struct cdr_out {
+  uint8_t *data;
+  size_t len, cap;
+  bool failed;
+} cdr_out;
+
+static void cdr_put(cdr_out *o, const void *p, size_t n) {
+  if (o->failed || n == 0) return;
+  if (o->len + n > o->cap) {
+    size_t cap = o->cap ? o->cap * 2 : 256;
+    while (cap < o->len + n) cap *= 2;
+    uint8_t *d = realloc(o->data, cap);
+    if (!d) {
+      o->failed = true;
+      return;
+    }
+    o->data = d;
+    o->cap = cap;
+  }
+  memcpy(o->data + o->len, p, n);
+  o->len += n;
+}
+
+static void cdr_align(cdr_out *o, size_t n) {
+  static const uint8_t zeros[8] = {0};
+  size_t off = o->len - 4;
+  cdr_put(o, zeros, (n - off % n) % n);
+}
+
+static void cdr_bool(cdr_out *o, bool v) {
+  uint8_t b = v ? 1 : 0;
+  cdr_put(o, &b, 1);
+}
+
+static void cdr_i32(cdr_out *o, int32_t v) {
+  cdr_align(o, 4);
+  cdr_put(o, &v, sizeof v);
+}
+
+static void cdr_i64(cdr_out *o, int64_t v) {
+  cdr_align(o, 8);
+  cdr_put(o, &v, sizeof v);
+}
+
+static void cdr_f64(cdr_out *o, double v) {
+  cdr_align(o, 8);
+  cdr_put(o, &v, sizeof v);
+}
+
+static void cdr_string(cdr_out *o, const char *s) {
+  size_t n = strlen(s) + 1;
+  cdr_i32(o, (int32_t)n);
+  cdr_put(o, s, n);
+}
+
+/* The rcl_interfaces/msg/ParameterType number of a value; 0 for byte arrays, which rcl's YAML
+ * parser never produces and Params leaves out. */
+static int32_t param_kind(const rcl_variant_t *v) {
+  if (v->bool_value) return 1;
+  if (v->integer_value) return 2;
+  if (v->double_value) return 3;
+  if (v->string_value) return 4;
+  if (v->bool_array_value) return 6;
+  if (v->integer_array_value) return 7;
+  if (v->double_array_value) return 8;
+  if (v->string_array_value) return 9;
+  return 0;
+}
+
+static void cdr_param(cdr_out *o, const char *name, const rcl_variant_t *v) {
+  int32_t kind = param_kind(v);
+  cdr_string(o, name);
+  cdr_i32(o, kind);
+  switch (kind) {
+  case 1: cdr_bool(o, *v->bool_value); break;
+  case 2: cdr_i64(o, *v->integer_value); break;
+  case 3: cdr_f64(o, *v->double_value); break;
+  case 4: cdr_string(o, v->string_value); break;
+  case 6:
+    cdr_i32(o, (int32_t)v->bool_array_value->size);
+    for (size_t i = 0; i < v->bool_array_value->size; i++) cdr_bool(o, v->bool_array_value->values[i]);
+    break;
+  case 7:
+    cdr_i32(o, (int32_t)v->integer_array_value->size);
+    for (size_t i = 0; i < v->integer_array_value->size; i++)
+      cdr_i64(o, v->integer_array_value->values[i]);
+    break;
+  case 8:
+    cdr_i32(o, (int32_t)v->double_array_value->size);
+    for (size_t i = 0; i < v->double_array_value->size; i++)
+      cdr_f64(o, v->double_array_value->values[i]);
+    break;
+  case 9:
+    cdr_i32(o, (int32_t)v->string_array_value->size);
+    for (size_t i = 0; i < v->string_array_value->size; i++)
+      cdr_string(o, v->string_array_value->data[i]);
+    break;
+  default: break;
+  }
+}
+
+/* The node's fully qualified name (after __ns and __node remapping), then every section of the
+ * context's overrides with its node name as rcl keeps it. Matching is Params.resolve's. */
+em_bytes rclem_node_params(int64_t h) {
+  rclem_slot *s = lookup(h);
+  if (!s || atomic_load(&s->kind) != RCLEM_NODE) return no_bytes(fail_msg("stale node handle"));
+  rcl_params_t *params = NULL;
+  if (rcl_arguments_get_param_overrides(&s->ctx->rcl.global_arguments, &params) != RCL_RET_OK)
+    return no_bytes(fail_rcl("rcl_arguments_get_param_overrides"));
+  static const uint8_t header[4] = {0, 1, 0, 0};
+  cdr_out o = {0};
+  cdr_put(&o, header, sizeof header);
+  cdr_string(&o, rcl_node_get_fully_qualified_name(&s->rcl.node));
+  size_t nodes = params ? params->num_nodes : 0;
+  cdr_i32(&o, (int32_t)nodes);
+  for (size_t i = 0; i < nodes; i++) {
+    const rcl_node_params_t *np = &params->params[i];
+    int32_t n = 0;
+    for (size_t j = 0; j < np->num_params; j++) n += param_kind(&np->parameter_values[j]) != 0;
+    cdr_string(&o, params->node_names[i]);
+    cdr_i32(&o, n);
+    for (size_t j = 0; j < np->num_params; j++)
+      if (param_kind(&np->parameter_values[j]))
+        cdr_param(&o, np->parameter_names[j], &np->parameter_values[j]);
+  }
+  if (params) rcl_yaml_node_struct_fini(params);
+  if (o.failed) {
+    free(o.data);
+    return no_bytes(fail_msg("out of memory encoding parameter overrides"));
+  }
+  return (em_bytes){o.data, o.len}; /* ownership passes to the runtime */
 }
 
 /* ---- Type support by name: "pkg/msg/Name", "pkg/srv/Name" (as `ros2 topic` finds it) ---- */

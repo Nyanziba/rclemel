@@ -122,13 +122,19 @@ takes more than one call.
 Deliberately not done: callbacks; an rclemela message queue; a ROS executor object; per-entity
 priorities; multi-consumer subscriptions; parameters; ROS (sim) time.
 
-**Parameters: out of scope for phases 1+2.** rcl has no parameter API (parameters are a client
-library feature: six services per node over `rcl_interfaces` types, plus YAML/`-p` overrides that
-rcl only parses). They need generated `rcl_interfaces` messages (phase 4). Room left: overrides are
-already parsed by `rcl_init` from the `--ros-args` that `Rcl` passes; a later `Parameters` effect
-provided by `Node` (`node.Parameters` style, or a separate handler requiring `NodeScope`) reads
-`rcl_arguments_get_param_overrides` and serves the services with ordinary `Service` handlers. Sim
-time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady clock until then.
+**Parameters: out of scope for phases 1+2, then a `Parameters` effect.** rcl has no parameter API
+(parameters are a client library feature: six services per node over `rcl_interfaces` types, plus
+YAML/`-p` overrides that rcl only parses). With the generated `rcl_interfaces` types (#5) they are
+an effect: `Rcl.with_parameters` keeps a pure `Rcl.ParamStore` in `State` and provides `Parameters`
+through a handler, so `Rcl.param` and the service tasks change one store, and every operation is
+Immediate (a read and the set after it see no other task in between). The services are ordinary
+service slots served by tasks of its own group, as `Ros.on` serves a subscription. `Ros.run`
+opens it for its node, as rclcpp starts the services for every node. The first read declares a
+parameter, so a node that only reads its configuration shows it to `ros2 param` with no extra code,
+and reading again returns the current value instead of failing as a second rclcpp
+`declare_parameter` does. A check on a set is a pure function: it runs inside the Immediate set,
+and needs no effects of its own. Sim time (`use_sim_time`) is a parameter that rclemel does not
+declare yet; timers are on the steady clock until then.
 
 ## Synthesis decision
 

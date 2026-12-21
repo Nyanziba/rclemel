@@ -16,7 +16,8 @@
 # in `State[Graph]`: per topic one reader (`latest`, `last_received` and `publishers` drain it) and
 # one writer (`publish`, `subscribers`); per callback its own subscription or timer and the task
 # that waits on it. `close` and `cancel` close them early; everything left is closed when `Ros.run`
-# ends. `Ros.simulate` runs the same body on TestRos, without ROS.
+# ends. `Ros.param` reads the node's parameters given at launch (`--ros-args -p`, `--params-file`).
+# `Ros.simulate` runs the same body on TestRos, without ROS.
 
 import Std.Bytes.{Bytes}
 import Std.Clock.{Clock}
@@ -45,6 +46,8 @@ import Rcl.{
   Wait,
 }
 import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Params.{MissingParam, ParamRejected, ParamType, ParamTypeMismatch, ParamValue, Section, Verdict}
+import RclInterfaces.{ParameterDescriptor}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
 import Rcl.Sim.{World}
@@ -71,9 +74,10 @@ pub fn run[E, R](
     Port,
     Wait,
     NodeScope,
+    Rcl.Parameters,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -89,9 +93,10 @@ pub fn run_on[E, R](
     Port,
     Wait,
     NodeScope,
+    Rcl.Parameters,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -108,14 +113,35 @@ pub fn simulate[E, R](
     Port,
     Wait,
     NodeScope,
+    Rcl.Parameters,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
 ) -> World fails E | RclError uses { Async, R } {
-  (_, world) = Rcl.simulate(|| serve(name, body))
+  simulate_with(name, [], body)
+}
+
+## `simulate`, with the node's parameters given as `params`, as `--ros-args -p name:=value` would
+## give them: `Ros.simulate_with("emela_turtle", [("speed", DoubleParam(0.5))], body)`.
+pub fn simulate_with[E, R](
+  name: String,
+  params: List[(String, ParamValue)],
+  body: fn() -> () fails E uses {
+    Port,
+    Wait,
+    NodeScope,
+    Rcl.Parameters,
+    Rcl.Ros,
+    State[Graph],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
+    Clock,
+    R,
+  },
+) -> World fails E | RclError uses { Async, R } {
+  (_, world) = Rcl.simulate_with([Section(node: "/**", values: params)], || serve(name, body))
   world
 }
 
@@ -125,15 +151,53 @@ pub fn shutdown() -> () uses { Rcl.Ros } {
   ros.shutdown()
 }
 
+# ---- Parameters ----
+
+## The node's parameter `name` as a `T`. The first read declares it with the value given at launch
+## (`--ros-args -p`, `--params-file`), or else `default`; later reads return its current value, which
+## `set_param` and `ros2 param set` change. The default fixes the type: `Ros.param("speed", default:
+## 0.3)` is a double, and `-p speed:=1` (an integer) fails with ParamTypeMismatch.
+pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch | ParamRejected uses { Rcl.Parameters } {
+  Rcl.param(name, default:)
+}
+
+## `param`, declaring the parameter with `descriptor`: its description, `read_only`, a range.
+pub fn declare[T: ParamType](name: String, default: T, descriptor: ParameterDescriptor) -> T
+  fails ParamTypeMismatch | ParamRejected
+  uses { Rcl.Parameters } {
+  Rcl.declare(name, default:, descriptor:)
+}
+
+## The node's parameter `name` as a `T`, declared from the value given at launch; fails with
+## MissingParam if there is none. The expected type picks `T`: `robot: String = Ros.required_param("robot")`.
+pub fn required_param[T: ParamType](name: String) -> T
+  fails MissingParam | ParamTypeMismatch | ParamRejected
+  uses { Rcl.Parameters } {
+  Rcl.required_param(name)
+}
+
+## Sets the declared parameter `name`, as `ros2 param set` does: the descriptor and the checks of
+## `on_set_params` must accept the value.
+pub fn set_param[T: ParamType](name: String, value: T) -> () fails ParamRejected uses { Rcl.Parameters } {
+  Rcl.set_param(name, value)
+}
+
+## Adds a check that every later declaration and set must pass. It sees the values about to be set
+## and the current values; `Reject(reason:)` refuses them.
+pub fn on_set_params(check: fn(List[(String, ParamValue)], Map[String, ParamValue]) -> Verdict fails {} uses {}) -> () uses { Rcl.Parameters } {
+  Rcl.on_set_params(check)
+}
+
 fn serve[E, R](
   name: String,
   body: fn() -> () fails E uses {
     Port,
     Wait,
     NodeScope,
+    Rcl.Parameters,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Parameters, Rcl.Ros, State[Graph], Clock, R }],
     Clock,
     R,
   },
@@ -142,18 +206,20 @@ fn serve[E, R](
   # the task group has stopped, however the run ends. Shutdown before the node is open ends the run
   # like shutdown at any other time.
   with Node(name:) {
-    State.run(empty(), || {
-      ros <- Rcl.Ros
-      with Task.Group {
-        {
-          body()
-          ros.wait_for_shutdown()
-        } escape {
-          Shutdown -> ()
+    Rcl.with_parameters(|| {
+      State.run(empty(), || {
+        ros <- Rcl.Ros
+        with Task.Group {
+          {
+            body()
+            ros.wait_for_shutdown()
+          } escape {
+            Shutdown -> ()
+          }
         }
-      }
+      })
+      ()
     })
-    ()
   } escape {
     Shutdown -> ()
   }

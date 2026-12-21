@@ -11,6 +11,8 @@ import Std.Bytes.{Bytes}
 import Std.Map.{Map}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message}
+import Rcl.Params
+import Rcl.Params.{ParamValue, Section}
 
 ## Virtual milliseconds a waiter sleeps before it looks at the World again, when nothing it waits
 ## for has a due time. Delivery inside a test therefore takes at most this long in virtual time.
@@ -52,6 +54,7 @@ pub opaque type World(
   inbox: Map[Int, List[Sample]],
   sent: List[Sent],
   shutdown: Bool,
+  overrides: List[Section],
 )
 
 pub fn empty() -> World {
@@ -63,7 +66,20 @@ pub fn empty() -> World {
     inbox: Map.empty(),
     sent: [],
     shutdown: False,
+    overrides: [],
   )
+}
+
+## The world in which nodes see the parameter overrides `sections`, as if given at launch.
+pub fn with_overrides(w: World, sections: List[Section]) -> World {
+  World(overrides: sections, ..w)
+}
+
+## The fully qualified name of the node `id`, and the parameters it sees. A simulated node is named
+## `/name`, in no namespace.
+pub fn parameters(w: World, id: Int) -> (String, Map[String, ParamValue]) {
+  fqn = "/#{Option.or(Map.get(w.nodes, id), "")}"
+  (fqn, Params.resolve(w.overrides, fqn))
 }
 
 pub fn add_node(w: World, name: String) -> (World, Int) {

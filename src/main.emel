@@ -7,6 +7,8 @@ import Examples.EchoDriven
 import Examples.Fusion
 import Examples.LifecycleTalker
 import Examples.Listener
+import Examples.ParamEcho
+import Examples.ParamTune
 import Examples.Stress
 import Examples.Talker
 import Examples.Ticker
@@ -52,6 +54,8 @@ fn main() {
       Some("lifecycle_talker_ws") -> LifecycleTalker.main(WaitSet)
       Some("turtle") -> Turtle.main()
       Some("turtle_ros") -> TurtleRos.main()
+      Some("param_echo") -> ParamEcho.main()
+      Some("param_tune") -> ParamTune.main()
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
@@ -66,7 +70,7 @@ fn main() {
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|param_tune|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
       )
     }
   }
