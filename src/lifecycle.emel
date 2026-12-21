@@ -33,7 +33,18 @@ import LifecycleMsgs.{
   TransitionDescription,
   TransitionEvent,
 }
-import Rcl.{NodeScope, Port, Publish, Publisher, PublisherSpec, RclError, Ros, Service, Shutdown, Slot}
+import Rcl.{
+  NodeScope,
+  Port,
+  Publish,
+  Publisher,
+  PublisherSpec,
+  RclError,
+  Ros,
+  Service,
+  Shutdown,
+  Slot,
+}
 import Rcl.Interface.{Message, TypeName}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
@@ -49,7 +60,7 @@ pub enum NodeState {
   Active
   Finalized
 }
-derive Eq, Show
+  derive Eq, Show
 
 ## A step of a transition, in which the node's code runs: the transition states of the lifecycle.
 pub enum Step {
@@ -62,7 +73,7 @@ pub enum Step {
   ## An earlier step returned `Error`; `from` is the state its transition started in.
   ErrorProcessing(from: NodeState)
 }
-derive Eq, Show
+  derive Eq, Show
 
 ## How a step ended. `Failure` goes back to the state the transition started in; `Error` goes to
 ## `ErrorProcessing`, whose success leads to unconfigured and anything else to finalized.
@@ -71,7 +82,7 @@ pub enum Outcome {
   Failure
   Error
 }
-derive Eq, Show
+  derive Eq, Show
 
 ## Where the node is in the lifecycle: a state id of `STATES`. Opaque: read it with `is_active`.
 pub opaque type Machine(current: Int)
@@ -87,17 +98,66 @@ pub fn run[E, R](
   on_transition: fn(Step) -> Outcome uses { R },
   body: fn() -> () fails E uses { State[Machine], R },
 ) {
-  with events = Publisher[TransitionEvent](topic: "~/transition_event", qos: Qos.keep_last(10)), change = Service[ChangeStateRequest, ChangeStateResponse](name: "~/change_state", qos: Qos.services()) {
-    with get = Service[GetStateRequest, GetStateResponse](name: "~/get_state", qos: Qos.services()), states = Service[GetAvailableStatesRequest, GetAvailableStatesResponse](name: "~/get_available_states", qos: Qos.services()) {
-      with available = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_available_transitions", qos: Qos.services()), graph = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_transition_graph", qos: Qos.services()) {
+  with (
+    events = Publisher[TransitionEvent](topic: "~/transition_event", qos: Qos.keep_last(10)),
+    change = Service[ChangeStateRequest, ChangeStateResponse](
+      name: "~/change_state",
+      qos: Qos.services(),
+    ),
+  ) {
+    with (
+      get = Service[GetStateRequest, GetStateResponse](name: "~/get_state", qos: Qos.services()),
+      states = Service[GetAvailableStatesRequest, GetAvailableStatesResponse](
+        name: "~/get_available_states",
+        qos: Qos.services(),
+      ),
+    ) {
+      with (
+        available = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](
+          name: "~/get_available_transitions",
+          qos: Qos.services(),
+        ),
+        graph = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](
+          name: "~/get_transition_graph",
+          qos: Qos.services(),
+        ),
+      ) {
         State.run(Machine(current: UNCONFIGURED), || {
           ros <- Ros
           with tasks = Task.Group {
-            tasks.start(|| Rcl.serve(change, |req| ChangeStateResponse(success: change_state(events, req.transition, on_transition))))
-            tasks.start(|| Rcl.serve(get, |_| GetStateResponse(current_state: state_msg(current()))))
-            tasks.start(|| Rcl.serve(states, |_| GetAvailableStatesResponse(available_states: List.map(STATES, |(id, _)| state_msg(id)))))
-            tasks.start(|| Rcl.serve(available, |_| GetAvailableTransitionsResponse(available_transitions: edges_from(current()))))
-            tasks.start(|| Rcl.serve(graph, |_| GetAvailableTransitionsResponse(available_transitions: List.map(GRAPH, describe))))
+            tasks.start(
+              || Rcl.serve(
+                change,
+                |req| ChangeStateResponse(
+                  success: change_state(events, req.transition, on_transition),
+                ),
+              ),
+            )
+            tasks.start(
+              || Rcl.serve(get, |_| GetStateResponse(current_state: state_msg(current()))),
+            )
+            tasks.start(
+              || Rcl.serve(
+                states,
+                |_| GetAvailableStatesResponse(
+                  available_states: List.map(STATES, |(id, _)| state_msg(id)),
+                ),
+              ),
+            )
+            tasks.start(
+              || Rcl.serve(
+                available,
+                |_| GetAvailableTransitionsResponse(available_transitions: edges_from(current())),
+              ),
+            )
+            tasks.start(
+              || Rcl.serve(
+                graph,
+                |_| GetAvailableTransitionsResponse(
+                  available_transitions: List.map(GRAPH, describe),
+                ),
+              ),
+            )
             tasks.start(body)
             ros.wait_for_shutdown()
           }
@@ -214,9 +274,11 @@ fn edges_from(state: Int) -> List[TransitionDescription] {
 ## the label is empty (as rclpy and rclcpp_lifecycle read the request).
 fn requested(state: Int, wanted: LifecycleMsgs.Transition) -> Option[Edge] {
   GRAPH
-  |> List.find(|e| {
-    e.start == state && e.id < 10 && (if wanted.label == "" { e.id == wanted.id } else { e.label == wanted.label })
-  })
+    |> List.find(|e| {
+      e.start == state
+        && e.id < 10
+        && (if wanted.label == "" { e.id == wanted.id } else { e.label == wanted.label })
+    })
 }
 
 ## The transition that leaves the step `state` with `outcome`.
@@ -224,11 +286,11 @@ fn leaving(state: Int, outcome: Outcome) -> Edge {
   label = outcome match {
     Success -> "transition_success"
     Failure -> "transition_failure"
-    Error -> "transition_error"
+    Error   -> "transition_error"
   }
   List.find(GRAPH, |e| e.start == state && e.label == label) match {
     Some(e) -> e
-    None -> panic("no #{label} from state #{state}")
+    None    -> panic("no #{label} from state #{state}")
   }
 }
 
@@ -249,7 +311,7 @@ fn step(state: Int, from: Int) -> Step {
     12 -> ShuttingDown(from: primary(from))
     13 -> Activating
     14 -> Deactivating
-    _ -> ErrorProcessing(from: primary(from))
+    _  -> ErrorProcessing(from: primary(from))
   }
 }
 
@@ -270,7 +332,10 @@ fn change_state(
       out = leaving(into.goal, outcome)
       move(events, out)
       if out.goal == ERROR_PROCESSING {
-        move(events, leaving(ERROR_PROCESSING, on_transition(ErrorProcessing(from: primary(start)))))
+        move(
+          events,
+          leaving(ERROR_PROCESSING, on_transition(ErrorProcessing(from: primary(start)))),
+        )
       }
       outcome == Success
     }
@@ -284,7 +349,10 @@ fn move(events: use Publish[TransitionEvent], e: Edge) -> () fails Shutdown | Rc
   ms = Instant.to_unix_milliseconds(clock.now())
   events.publish(
     TransitionEvent(
-      stamp: BuiltinInterfaces.Time(sec: Int64.to_int(ms / 1000), nanosec: Int64.to_int(ms % 1000) * 1000000),
+      stamp: BuiltinInterfaces.Time(
+        sec: Int64.to_int(ms / 1000),
+        nanosec: Int64.to_int(ms % 1000) * 1000000,
+      ),
       transition: LifecycleMsgs.Transition(id: e.id, label: e.label),
       start_state: state_msg(e.start),
       goal_state: state_msg(e.goal),

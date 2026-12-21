@@ -53,7 +53,7 @@ impl Bool: ParamType {
   fn from_param(name, value) {
     value match {
       BoolParam(b) -> b
-      _ -> fail ParamTypeMismatch(name:, expected: "bool", actual: value)
+      _            -> fail ParamTypeMismatch(name:, expected: "bool", actual: value)
     }
   }
 }
@@ -71,7 +71,7 @@ impl Int64: ParamType {
   fn from_param(name, value) {
     value match {
       IntegerParam(n) -> n
-      _ -> fail ParamTypeMismatch(name:, expected: "integer", actual: value)
+      _               -> fail ParamTypeMismatch(name:, expected: "integer", actual: value)
     }
   }
 }
@@ -80,7 +80,7 @@ impl Float: ParamType {
   fn from_param(name, value) {
     value match {
       DoubleParam(x) -> x
-      _ -> fail ParamTypeMismatch(name:, expected: "double", actual: value)
+      _              -> fail ParamTypeMismatch(name:, expected: "double", actual: value)
     }
   }
 }
@@ -89,7 +89,7 @@ impl String: ParamType {
   fn from_param(name, value) {
     value match {
       StringParam(s) -> s
-      _ -> fail ParamTypeMismatch(name:, expected: "string", actual: value)
+      _              -> fail ParamTypeMismatch(name:, expected: "string", actual: value)
     }
   }
 }
@@ -102,7 +102,7 @@ impl Bool: ParamItem {
   fn from_array_param(name, value) {
     value match {
       BoolArrayParam(bs) -> bs
-      _ -> fail ParamTypeMismatch(name:, expected: "bool array", actual: value)
+      _                  -> fail ParamTypeMismatch(name:, expected: "bool array", actual: value)
     }
   }
 }
@@ -134,7 +134,7 @@ impl Float: ParamItem {
   fn from_array_param(name, value) {
     value match {
       DoubleArrayParam(xs) -> xs
-      _ -> fail ParamTypeMismatch(name:, expected: "double array", actual: value)
+      _                    -> fail ParamTypeMismatch(name:, expected: "double array", actual: value)
     }
   }
 }
@@ -143,7 +143,7 @@ impl String: ParamItem {
   fn from_array_param(name, value) {
     value match {
       StringArrayParam(ss) -> ss
-      _ -> fail ParamTypeMismatch(name:, expected: "string array", actual: value)
+      _                    -> fail ParamTypeMismatch(name:, expected: "string array", actual: value)
     }
   }
 }
@@ -173,15 +173,18 @@ fn segments_match(pattern: List[String], node: List[String]) -> Bool {
   pattern match {
     [] -> List.is_empty(node)
     ["**", ..rest] -> {
-      segments_match(rest, node) || (node match {
-        [_, ..more] -> segments_match(pattern, more)
-        [] -> False
-      })
+      (
+        segments_match(rest, node)
+          || (node match {
+            [_, ..more] -> segments_match(pattern, more)
+            []          -> False
+          })
+      )
     }
     [p, ..rest] -> {
       node match {
         [n, ..more] -> (p == "*" || p == n) && segments_match(rest, more)
-        [] -> False
+        []          -> False
       }
     }
   }
@@ -230,7 +233,12 @@ fn read_list[A](r: Reader, item: fn(Reader) -> (A, Reader) fails CdrError) -> (L
   read_n(r2, n, item, [])
 }
 
-fn read_n[A](r: Reader, n: Int, item: fn(Reader) -> (A, Reader) fails CdrError, acc: List[A]) -> (List[A], Reader)
+fn read_n[A](
+  r: Reader,
+  n: Int,
+  item: fn(Reader) -> (A, Reader) fails CdrError,
+  acc: List[A],
+) -> (List[A], Reader)
   fails CdrError {
   if n <= 0 {
     (List.reverse(acc), r)

@@ -261,21 +261,25 @@ pub handler Node(id: NodeId, node_name: String, params: Map[String, ParamValue])
 
 ## The parameter `name` of the current node as a `T`, or `default` if it was not given. The
 ## default fixes the type: `Rcl.param("speed", default: 0.3)` reads a double.
-pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch uses { NodeScope } {
+pub fn param[T: ParamType](name: String, default: T) -> T
+  fails ParamTypeMismatch
+  uses { NodeScope } {
   node <- NodeScope
   node.parameter(name) match {
     Some(v) -> ParamType.from_param(name, v)
-    None -> default
+    None    -> default
   }
 }
 
 ## The parameter `name` of the current node as a `T`; fails if it was not given. The expected
 ## type picks `T`: `robot: String = Rcl.required_param("robot")`.
-pub fn required_param[T: ParamType](name: String) -> T fails MissingParam | ParamTypeMismatch uses { NodeScope } {
+pub fn required_param[T: ParamType](name: String) -> T
+  fails MissingParam | ParamTypeMismatch
+  uses { NodeScope } {
   node <- NodeScope
   node.parameter(name) match {
     Some(v) -> ParamType.from_param(name, v)
-    None -> fail MissingParam(name:)
+    None    -> fail MissingParam(name:)
   }
 }
 
@@ -334,7 +338,7 @@ pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
     port <- Port
     port.take(self.slot, False) match {
       Some(b) -> Some(Message.decode(b))
-      None -> None
+      None    -> None
     }
   }
 }
@@ -347,7 +351,12 @@ pub handler FilteredSubscription[M: Message](slot: Slot): Subscribe[M] + Filtere
     port <- Port
     node <- NodeScope
     t: TypeName[M] = Message.type_name()
-    Self(slot: port.open(node.id(), FilteredSubscriptionSpec(topic:, type_name: t.name, qos:, filter:)))
+    Self(
+      slot: port.open(
+        node.id(),
+        FilteredSubscriptionSpec(topic:, type_name: t.name, qos:, filter:),
+      ),
+    )
   }
 
   release {
@@ -375,7 +384,7 @@ pub handler FilteredSubscription[M: Message](slot: Slot): Subscribe[M] + Filtere
     port <- Port
     port.take(self.slot, False) match {
       Some(b) -> Some(Message.decode(b))
-      None -> None
+      None    -> None
     }
   }
 
@@ -540,7 +549,9 @@ pub handler Client[Q: Message, A: Message](slot: Slot): Call[Q, A] {
 fn service_type[Q, A](q: TypeName[Q], a: TypeName[A]) -> String fails RclError {
   Interface.service_type_name(q, a) match {
     Some(s) -> s
-    None -> fail RclError(message: "#{q.name} and #{a.name} are not the request and response of one service")
+    None -> fail RclError(
+      message: "#{q.name} and #{a.name} are not the request and response of one service",
+    )
   }
 }
 
@@ -644,10 +655,26 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
   fn open(node, spec) {
     raw = spec match {
       PublisherSpec(topic:, type_name:, qos:) -> {
-        publisher_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        publisher_open(
+          node.raw,
+          topic,
+          type_name,
+          history(qos),
+          Qos.depth(qos),
+          reliability(qos),
+          durability(qos),
+        )
       }
       SubscriptionSpec(topic:, type_name:, qos:) -> {
-        subscription_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        subscription_open(
+          node.raw,
+          topic,
+          type_name,
+          history(qos),
+          Qos.depth(qos),
+          reliability(qos),
+          durability(qos),
+        )
       }
       FilteredSubscriptionSpec(topic:, type_name:, qos:, filter:) -> {
         filtered_subscription_open(
@@ -663,13 +690,29 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
         )
       }
       ServiceSpec(name:, type_name:, qos:) -> {
-        service_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        service_open(
+          node.raw,
+          name,
+          type_name,
+          history(qos),
+          Qos.depth(qos),
+          reliability(qos),
+          durability(qos),
+        )
       }
       ClientSpec(name:, type_name:, qos:) -> {
-        client_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        client_open(
+          node.raw,
+          name,
+          type_name,
+          history(qos),
+          Qos.depth(qos),
+          reliability(qos),
+          durability(qos),
+        )
       }
       TimerSpec(period_ms:) -> timer_open(node.raw, period_ms)
-      GuardSpec -> guard_open(node.raw)
+      GuardSpec             -> guard_open(node.raw)
     }
     if raw == 0 { raise(last_status()) }
     Slot(raw:)
@@ -696,7 +739,12 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
   fn fire(slot) {
     status = slot_timer_fire(slot.raw)
     if status == FIRED {
-      Some(TimerEvent(expected_ns: slot_timer_expected(slot.raw), actual_ns: slot_timer_actual(slot.raw)))
+      Some(
+        TimerEvent(
+          expected_ns: slot_timer_expected(slot.raw),
+          actual_ns: slot_timer_actual(slot.raw),
+        ),
+      )
     } else {
       check(status)
       None
@@ -748,7 +796,7 @@ const FIRED: Int = 5
 
 fn executor_code(e: Executor) -> Int {
   e match {
-    Events -> 0
+    Events  -> 0
     WaitSet -> 1
   }
 }
@@ -780,7 +828,9 @@ fn taken(b: Bytes) -> Option[Bytes] fails Shutdown | RclError {
 
 ## The strings one after another, each ending in a 0 byte, for C.
 fn nul_terminated(strings: List[String]) -> Bytes {
-  Bytes.concat(List.map(strings, |x| Bytes.concat([Bytes.encode_utf8(x), Bytes.encode_utf8("\u{0}")])))
+  Bytes.concat(
+    List.map(strings, |x| Bytes.concat([Bytes.encode_utf8(x), Bytes.encode_utf8("\u{0}")])),
+  )
 }
 
 ## A request from C is `[n][n bytes of header][CDR]`; the header is opaque here.
@@ -1033,13 +1083,31 @@ pub handler TestRos: Ros + Port + Wait {
     now = Instant.to_unix_milliseconds(clock.now())
     w = live()
     (kind, name, type_name, depth, period) = spec match {
-      PublisherSpec(topic:, type_name:, qos:) -> (PublisherKind, topic, type_name, Qos.depth(qos), 0)
-      SubscriptionSpec(topic:, type_name:, qos:) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
-      FilteredSubscriptionSpec(topic:, type_name:, qos:, ..) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
+      PublisherSpec(topic:, type_name:, qos:) -> (
+        PublisherKind,
+        topic,
+        type_name,
+        Qos.depth(qos),
+        0,
+      )
+      SubscriptionSpec(topic:, type_name:, qos:) -> (
+        SubscriptionKind,
+        topic,
+        type_name,
+        Qos.depth(qos),
+        0,
+      )
+      FilteredSubscriptionSpec(topic:, type_name:, qos:, ..) -> (
+        SubscriptionKind,
+        topic,
+        type_name,
+        Qos.depth(qos),
+        0,
+      )
       ServiceSpec(name:, type_name:, qos:) -> (ServiceKind, name, type_name, Qos.depth(qos), 0)
-      ClientSpec(name:, type_name:, qos:) -> (ClientKind, name, type_name, Qos.depth(qos), 0)
-      TimerSpec(period_ms:) -> (TimerKind, "", "", 0, period_ms)
-      GuardSpec -> (GuardKind, "", "", 1, 0)
+      ClientSpec(name:, type_name:, qos:)  -> (ClientKind, name, type_name, Qos.depth(qos), 0)
+      TimerSpec(period_ms:)                -> (TimerKind, "", "", 0, period_ms)
+      GuardSpec                            -> (GuardKind, "", "", 1, 0)
     }
     (w2, id) = Sim.add_entity(w, Int64.to_int(node.raw), kind, name, type_name, depth, period, now)
     store(w2)
@@ -1090,7 +1158,13 @@ pub handler TestRos: Ros + Port + Wait {
     now = Instant.to_unix_milliseconds(clock.now())
     (w, got) = Sim.fire_timer(open_world(slot), Int64.to_int(slot.raw), now)
     store(w)
-    got |> Option.map(|(expected, actual)| TimerEvent(expected_ns: expected * 1000000, actual_ns: actual * 1000000))
+    got
+      |> Option.map(
+        |(expected, actual)| TimerEvent(
+          expected_ns: expected * 1000000,
+          actual_ns: actual * 1000000,
+        ),
+      )
   }
 
   fn cancel_timer(slot) {

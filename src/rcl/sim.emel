@@ -145,7 +145,7 @@ pub fn take(w: World, id: Int) -> (World, Option[Bytes]) {
   (w2, got) = pop(w, id, |_| True)
   got match {
     Some(s) -> (with_entity(w2, id, |e| Entity(taken_at_ms: Some(s.at_ms), ..e)), Some(s.cdr))
-    None -> (w2, None)
+    None    -> (w2, None)
   }
 }
 
@@ -187,7 +187,10 @@ pub fn send_response(w: World, id: Int, header: Bytes, cdr: Bytes) -> World {
   }
   route match {
     Some((client, seq)) where Map.contains(w.entities, client) -> {
-      World(inbox: push(w.inbox, client, Sample(seq:, header: Bytes.empty(), cdr:, at_ms: 0), 0), ..w)
+      World(
+        inbox: push(w.inbox, client, Sample(seq:, header: Bytes.empty(), cdr:, at_ms: 0), 0),
+        ..w,
+      )
     }
     _ -> w
   }
@@ -216,7 +219,15 @@ pub fn fire_timer(w: World, id: Int, now: Int64) -> (World, Option[(Int64, Int64
 ## Triggers guard `id`. Its inbox keeps one sample (depth 1), so triggers before a take count as one.
 pub fn trigger(w: World, id: Int) -> World {
   Map.get(w.entities, id) match {
-    Some(g) -> World(inbox: push(w.inbox, id, Sample(seq: 0, header: Bytes.empty(), cdr: Bytes.empty(), at_ms: 0), g.depth), ..w)
+    Some(g) -> World(
+      inbox: push(
+        w.inbox,
+        id,
+        Sample(seq: 0, header: Bytes.empty(), cdr: Bytes.empty(), at_ms: 0),
+        g.depth,
+      ),
+      ..w,
+    )
     None -> w
   }
 }
@@ -254,8 +265,8 @@ pub fn is_open(w: World, id: Int) -> Bool {
 pub fn matched(w: World, id: Int) -> Int {
   Map.get(w.entities, id) match {
     Some(e) where e.kind == SubscriptionKind -> count(w, PublisherKind, e.name, e.type_name)
-    Some(e) where e.kind == PublisherKind -> count(w, SubscriptionKind, e.name, e.type_name)
-    _ -> 0
+    Some(e) where e.kind == PublisherKind    -> count(w, SubscriptionKind, e.name, e.type_name)
+    _                                        -> 0
   }
 }
 
@@ -265,9 +276,9 @@ pub fn ready(w: World, id: Int, key: Int64, now: Int64) -> Bool {
     None -> False
     Some(e) -> {
       e.kind match {
-        TimerKind -> e.active && e.next_due_ms <= now
+        TimerKind  -> e.active && e.next_due_ms <= now
         ClientKind -> List.any(inbox_of(w, id), |s| s.seq == key)
-        _ -> !List.is_empty(inbox_of(w, id))
+        _          -> !List.is_empty(inbox_of(w, id))
       }
     }
   }
@@ -277,7 +288,7 @@ pub fn ready(w: World, id: Int, key: Int64, now: Int64) -> Bool {
 pub fn sleep_ms(w: World, id: Int, now: Int64) -> Int {
   Map.get(w.entities, id) match {
     Some(e) where e.kind == TimerKind && e.active -> Int.max(1, Int64.to_int(e.next_due_ms - now))
-    _ -> POLL_MS
+    _                                             -> POLL_MS
   }
 }
 
@@ -325,7 +336,9 @@ fn pop(w: World, id: Int, f: fn(Sample) -> Bool) -> (World, Option[Sample]) {
 }
 
 fn count(w: World, kind: Kind, name: String, type_name: String) -> Int {
-  Map.size(Map.filter(w.entities, |_, e| e.kind == kind && e.name == name && e.type_name == type_name))
+  Map.size(
+    Map.filter(w.entities, |_, e| e.kind == kind && e.name == name && e.type_name == type_name),
+  )
 }
 
 fn find_server(w: World, name: String) -> Option[Int] {
@@ -337,6 +350,6 @@ fn find_server(w: World, name: String) -> Option[Int] {
 fn with_entity(w: World, id: Int, f: fn(Entity) -> Entity) -> World {
   Map.get(w.entities, id) match {
     Some(e) -> World(entities: Map.insert(w.entities, id, f(e)), ..w)
-    None -> w
+    None    -> w
   }
 }

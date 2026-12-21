@@ -71,7 +71,10 @@ fn main() {
       Some("add_server_ws") -> add_server_on_wait_set()
       Some("guard") -> guard_demo(executor_named(args.get(1)))
       Some("numbers") -> numbers()
-      Some("numbers_above") -> numbers_above(executor_named(args.get(1)), Option.or(args.get(2), "5"))
+      Some("numbers_above") -> numbers_above(
+        executor_named(args.get(1)),
+        Option.or(args.get(2), "5"),
+      )
       Some("wait_one") -> wait_one(executor_named(args.get(1)))
       Some("stress_pub") -> Stress.flood(executor_named(args.get(1)))
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
@@ -107,7 +110,10 @@ fn listener_on_wait_set() {
 
 fn ticker_on_wait_set() {
   with Process, Rcl(executor: WaitSet), Node(name: "ticker") {
-    with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
+    with (
+      chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)),
+      tick = Timer(period: Duration.milliseconds(500)),
+    ) {
       Ticker.tick_talk(chatter, tick)
     }
   }
@@ -115,7 +121,10 @@ fn ticker_on_wait_set() {
 
 fn add_server_on_wait_set() {
   with Process, Rcl(executor: WaitSet), Node(name: "add_two_ints_server") {
-    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](
+      name: "add_two_ints",
+      qos: Qos.services(),
+    ) {
       AddTwoInts.serve_adds(add)
     }
   }
@@ -125,7 +134,10 @@ fn add_server_on_wait_set() {
 fn client_waiting_forever() {
   with Process, Rcl(executor: Events), Node(name: "patient_client") {
     console <- Console
-    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "nobody_serves_this", qos: Qos.services()) {
+    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](
+      name: "nobody_serves_this",
+      qos: Qos.services(),
+    ) {
       add.wait_for_service() escape {
         Shutdown -> console.print_line("shut down while waiting for the service")
       }

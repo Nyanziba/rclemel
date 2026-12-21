@@ -33,7 +33,9 @@ fn a_lone_surrogate_fails_to_decode() {
 
 @test
 fn bounded_wstring_counts_utf16_units() {
-  (s, _) = reader_of("020000006800000069000000").read_wstring_at_most(2) escape { _ -> panic("decode") }
+  (s, _) = reader_of("020000006800000069000000").read_wstring_at_most(2) escape {
+    _ -> panic("decode")
+  }
   assert s == "hi"
   assert rejects(|| reader_of("020000006800000069000000").read_wstring_at_most(1))
 }
@@ -49,10 +51,15 @@ fn bounded_string_fails_past_its_bound() {
 
 @test
 fn lists_write_a_count_unless_their_size_is_fixed() {
-  assert body_of(Cdr.writer().write_list([1, 2], Cdr.Unbounded, Cdr.write_i32)) == "020000000100000002000000"
-  assert body_of(Cdr.writer().write_list([1, 2], Cdr.AtMost(2), Cdr.write_i32)) == "020000000100000002000000"
-  assert body_of(Cdr.writer().write_list([1, 2], Cdr.Exactly(2), Cdr.write_i32)) == "0100000002000000"
-  (xs, _) = reader_of("0100000002000000").read_list(Cdr.Exactly(2), Cdr.read_i32) escape { _ -> panic("decode") }
+  assert body_of(Cdr.writer().write_list([1, 2], Cdr.Unbounded, Cdr.write_i32))
+    == "020000000100000002000000"
+  assert body_of(Cdr.writer().write_list([1, 2], Cdr.AtMost(2), Cdr.write_i32))
+    == "020000000100000002000000"
+  assert body_of(Cdr.writer().write_list([1, 2], Cdr.Exactly(2), Cdr.write_i32))
+    == "0100000002000000"
+  (xs, _) = reader_of("0100000002000000").read_list(Cdr.Exactly(2), Cdr.read_i32) escape {
+    _ -> panic("decode")
+  }
   assert xs == [1, 2]
 }
 

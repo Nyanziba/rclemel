@@ -1,7 +1,15 @@
 target/
-build/
+# colcon workspace dirs; keep the Cidery PoC under build/ tracked
+# (gitignore cannot re-include files under an ignored directory, so ignore
+# children of build/ instead of the directory itself)
+/build/*
+!/build/Pome.toml
+!/build/Pome.lock
+!/build/src/
+!/build/src/**
 install/
 log/
+.cidery/
 *.log
 ._*
 __pycache__/

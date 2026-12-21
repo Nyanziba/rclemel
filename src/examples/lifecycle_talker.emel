@@ -35,7 +35,10 @@ pub fn talk(chatter: use Publish[StringMsg], tick: use Tick) {
 pub fn main(executor: Executor) {
   with Process, Rcl(executor:), Node(name: "lc_talker") {
     Lifecycle.run(on_transition, || {
-      with chatter = LifecyclePublisher[StringMsg](topic: "lifecycle_chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(1000)) {
+      with (
+        chatter = LifecyclePublisher[StringMsg](topic: "lifecycle_chatter", qos: Qos.keep_last(10)),
+        tick = Timer(period: Duration.milliseconds(1000)),
+      ) {
         talk(chatter, tick)
       }
     })

@@ -43,14 +43,17 @@ fn a_node_reads_the_values_given_and_the_defaults_for_the_rest() {
       },
     )
   })
-  assert got == Some(Settings(
-    robot: "r1",
-    speed: 0.5,
-    enabled: True,
-    waypoints: [1, 2, 3],
-    gains: [1.0, 0.0, 0.1],
-    frames: ["odom"],
-  ))
+  assert got
+    == Some(
+      Settings(
+        robot: "r1",
+        speed: 0.5,
+        enabled: True,
+        waypoints: [1, 2, 3],
+        gains: [1.0, 0.0, 0.1],
+        frames: ["odom"],
+      ),
+    )
 }
 
 @test
@@ -70,10 +73,14 @@ fn a_missing_required_parameter_fails_with_its_name() {
 @test
 fn an_integer_is_not_read_as_a_double() {
   mismatch = {
-    Ros.simulate_with("emela_params", [("robot", StringParam("r1")), ("speed", IntegerParam(1))], || {
-      ParamEcho.settings()
-      Ros.shutdown()
-    })
+    Ros.simulate_with(
+      "emela_params",
+      [("robot", StringParam("r1")), ("speed", IntegerParam(1))],
+      || {
+        ParamEcho.settings()
+        Ros.shutdown()
+      },
+    )
     None
   } escape {
     ParamTypeMismatch(name:, expected:, actual:) -> Some((name, expected, actual))
@@ -81,7 +88,9 @@ fn an_integer_is_not_read_as_a_double() {
   assert mismatch == Some(("speed", "double", IntegerParam(1)))
 }
 
-fn note_speed(node: String) -> () fails ParamTypeMismatch uses { State[List[(String, Float)]], NodeScope } {
+fn note_speed(node: String) -> ()
+  fails ParamTypeMismatch
+  uses { State[List[(String, Float)]], NodeScope } {
   st <- State[List[(String, Float)]]
   speed = Rcl.param("speed", default: 0.0)
   st.update(|l| List.append(l, [(node, speed)]))

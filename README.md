@@ -83,7 +83,7 @@ latest samples, with no state in Emela. See
 
 ## Build, run, test
 
-Needs Linux, ROS 2 Lyrical in `/opt/ros/lyrical` (`setup/install_ros2_lyrical.sh`) and Emela 0.29.1
+Needs Linux, ROS 2 Lyrical in `/opt/ros/lyrical` (`setup/install_ros2_lyrical.sh`) and Emela 0.29.2
 in `~/.emela/bin/emela`.
 
 ```sh

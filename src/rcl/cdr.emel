@@ -29,7 +29,7 @@ pub fn writer() -> Writer {
 pub fn finish(w: Writer) -> Bytes {
   last = bytes_of(List.reverse(w.tail))
   w.parts match {
-    [] -> last
+    []    -> last
     parts -> Bytes.concat(List.reverse([last, ..parts]))
   }
 }
@@ -81,7 +81,7 @@ pub fn write_bytes(w: Writer, b: Bytes) -> Writer {
 pub fn reader(cdr: Bytes) -> Reader fails CdrError {
   Bytes.to_list(Bytes.slice(cdr, 0, 4)) match {
     [0, 1, _, _] -> Reader(body: Bytes.slice(cdr, 4, Bytes.size(cdr)), pos: 0)
-    _ -> fail CdrError(reason: "not a little-endian CDR encapsulation")
+    _            -> fail CdrError(reason: "not a little-endian CDR encapsulation")
   }
 }
 
@@ -144,7 +144,7 @@ pub fn read_string(r: Reader) -> (String, Reader) fails CdrError {
   (b, r3) = take(r2, n)
   Bytes.decode_utf8(Bytes.slice(b, 0, n - 1)) match {
     Some(s) -> (s, r3)
-    None -> fail CdrError(reason: "string is not UTF-8")
+    None    -> fail CdrError(reason: "string is not UTF-8")
   }
 }
 
@@ -179,7 +179,7 @@ fn push_le32(w: Writer, n: Int) -> Writer {
 ## Appends a chunk: the bytes in `tail` become a chunk first, so `parts` stays in order.
 fn put(w: Writer, b: Bytes) -> Writer {
   parts = w.tail match {
-    [] -> [b, ..w.parts]
+    []   -> [b, ..w.parts]
     tail -> [b, bytes_of(List.reverse(tail)), ..w.parts]
   }
   Writer(parts:, tail: [], offset: w.offset + Bytes.size(b))
@@ -202,13 +202,17 @@ fn take(r: Reader, n: Int) -> (Bytes, Reader) fails CdrError {
 }
 
 fn from_le32(b: Bytes) -> Int {
-  List.fold(List.reverse(Bytes.to_list(b)), from: 0, f: |acc, x| Int.bit_or(Int.shift_left(acc, 8), x))
+  List.fold(
+    List.reverse(Bytes.to_list(b)),
+    from: 0,
+    f: |acc, x| Int.bit_or(Int.shift_left(acc, 8), x),
+  )
 }
 
 fn bytes_of(xs: List[Int]) -> Bytes {
   Bytes.from_list(xs) match {
     Some(b) -> b
-    None -> panic("a byte out of range")
+    None    -> panic("a byte out of range")
   }
 }
 
@@ -257,7 +261,11 @@ pub fn write_list[A](w: Writer, xs: List[A], extent: Extent, f: fn(Writer, A) ->
 
 # A fold over List.range rather than a `loop`: 0.29.1 cannot compile a trait method on a type
 # parameter inside a loop for the native target.
-pub fn read_list[A](r: Reader, extent: Extent, f: fn(Reader) -> (A, Reader) fails CdrError) -> (List[A], Reader) fails CdrError {
+pub fn read_list[A](
+  r: Reader,
+  extent: Extent,
+  f: fn(Reader) -> (A, Reader) fails CdrError,
+) -> (List[A], Reader) fails CdrError {
   (n, r1) = read_count(r, extent)
   (acc, r2) = List.fold(List.range(0, n), from: ([], r1), f: |(acc, cur), _| {
     (x, next) = f(cur)
@@ -316,11 +324,11 @@ pub fn read_wstring_at_most(r: Reader, max: Int) -> (String, Reader) fails CdrEr
 
 fn write_count(w: Writer, n: Int, extent: Extent) -> Writer {
   extent match {
-    Unbounded -> write_i32(w, n)
-    AtMost(max) where n <= max -> write_i32(w, n)
-    AtMost(max) -> panic("#{n} elements, at most #{max} allowed")
+    Unbounded                     -> write_i32(w, n)
+    AtMost(max) where n <= max    -> write_i32(w, n)
+    AtMost(max)                   -> panic("#{n} elements, at most #{max} allowed")
     Exactly(size) where n == size -> w
-    Exactly(size) -> panic("#{n} elements, exactly #{size} required")
+    Exactly(size)                 -> panic("#{n} elements, exactly #{size} required")
   }
 }
 
@@ -329,13 +337,13 @@ fn write_count(w: Writer, n: Int, extent: Extent) -> Writer {
 fn read_count(r: Reader, extent: Extent) -> (Int, Reader) fails CdrError {
   (n, r1) = extent match {
     Exactly(size) -> (size, r)
-    _ -> read_i32(r)
+    _             -> read_i32(r)
   }
   left = Bytes.size(r1.body) - r1.pos
   extent match {
     AtMost(max) where n > max -> fail CdrError(reason: "#{n} elements, at most #{max} allowed")
     _ where n < 0 || n > left -> fail CdrError(reason: "#{n} elements in #{left} bytes")
-    _ -> (n, r1)
+    _                         -> (n, r1)
   }
 }
 
@@ -352,7 +360,7 @@ fn utf16(s: String) -> List[Int] {
 
 fn from_utf16(units: List[Int], acc: List[String]) -> String fails CdrError {
   units match {
-    [] -> String.concat(List.reverse(acc))
+    []      -> String.concat(List.reverse(acc))
     [hi, lo, ..rest] where is_high_surrogate(hi) && is_low_surrogate(lo) -> {
       c = 65536 + Int.shift_left(hi - 55296, 10) + (lo - 56320)
       from_utf16(rest, [code_point(c), ..acc])
@@ -375,6 +383,6 @@ fn is_low_surrogate(u: Int) -> Bool {
 fn code_point(c: Int) -> String {
   String.from_code_point(c) match {
     Some(s) -> s
-    None -> panic("code point #{c} out of range")
+    None    -> panic("code point #{c} out of range")
   }
 }

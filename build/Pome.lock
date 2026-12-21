@@ -1,0 +1,17 @@
+# Written by `emela pome`. Do not edit.
+version = 1
+
+[[pome]]
+path = "github.com/emela-lang/blush"
+version = "v0.1.0"
+commit = "fc1191430a08539e1fb400fbd4ea7ec4c5816555"
+hash = "h1:bgVhG3Z1uJVvAtsfYSfe2tPxxrjdcY03Z6Vtn6sEYSU="
+manifest = "h1:Z7uvUf+7nycO3HvlyWsIPeWsqPM10a7CsDLdX8jiT58="
+
+[[pome]]
+path = "github.com/emela-lang/cidery"
+version = "v0.1.0"
+commit = "2ead3f865a9fdcdd681b8d769b52663e1bbce9a3"
+hash = "h1:h6qo6eP+z5YynaiYX44TzO4wpwMvdPohi96EI/bQc3E="
+manifest = "h1:tH5ghRuVF2V4woX6fXAKdaHjsE1+pJ2I96HOXXXlHFE="
+external = ["cli/src/handover.emel", "src/core/command.emel", "src/core/machine.emel", "src/core/terminal.emel"]

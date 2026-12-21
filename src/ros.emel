@@ -152,13 +152,17 @@ pub fn shutdown() -> () uses { Rcl.Ros } {
 ## The node's parameter `name` as a `T`, or `default` if it was not given at launch. The default
 ## fixes the type: `Ros.param("speed", default: 0.3)` reads a double, and `-p speed:=1` (an
 ## integer) fails with ParamTypeMismatch.
-pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch uses { NodeScope } {
+pub fn param[T: ParamType](name: String, default: T) -> T
+  fails ParamTypeMismatch
+  uses { NodeScope } {
   Rcl.param(name, default:)
 }
 
 ## The node's parameter `name` as a `T`; fails with MissingParam if it was not given. The expected
 ## type picks `T`: `robot: String = Ros.required_param("robot")`.
-pub fn required_param[T: ParamType](name: String) -> T fails MissingParam | ParamTypeMismatch uses { NodeScope } {
+pub fn required_param[T: ParamType](name: String) -> T
+  fails MissingParam | ParamTypeMismatch
+  uses { NodeScope } {
   Rcl.required_param(name)
 }
 
@@ -436,10 +440,9 @@ fn reader[M: Message](topic: Topic[M]) -> Slot fails Shutdown | RclError {
 ## no `close` comes between finding the reader and taking from it. Never waits, and starts no task
 ## (a task that starts tasks of its own group from inside a callback does not type-check in emela
 ## 0.29.1).
-fn drain[M: Message](
-  topic: Topic[M],
-  now: Instant,
-) -> Option[Received] fails Shutdown | RclError uses { Port, NodeScope, State[Graph] } {
+fn drain[M: Message](topic: Topic[M], now: Instant) -> Option[Received]
+  fails Shutdown | RclError
+  uses { Port, NodeScope, State[Graph] } {
   port <- Port
   slot = reader(topic)
   k = key(topic)
