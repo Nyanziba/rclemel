@@ -10,10 +10,12 @@
 #   main bench publish_cost <size> <iters>                      publish and encode in alternating rounds
 #   main bench micro v0|v1|v2|v3 <batches> <batch>              publish through null ports (#48)
 #   main bench fifo <tasks> <rounds>                            wake order of equal sleeps (#48)
+#   main bench cost <case> <n> <iters>                          one case of docs/design/perf.md, no ROS (#31)
 #   main driven bench_echo | bench_echo_raw                     the echo in C-driven mode (see `driven_table`)
 
 import Bench.Stamped.{RawArray, STAMP, Stamped}
 import Bench.Stamped
+import Bench.Cost
 import Bench.Suspend.{
   FnPublish,
   FnPublisher,
@@ -65,7 +67,7 @@ pub fn qos() -> Qos { Qos.keep_last(16) }
 ## Time for discovery before a publisher starts, and for the last samples to arrive before it ends.
 const SETTLE_MS: Int = 2000
 
-const USAGE: String = "usage: main bench echo|pub|pub_v1|sub events|ws <numbers> | codec|publish_cost <size> <iters> | micro v0|v1|v2|v3 <batches> <batch> | fifo <tasks> <rounds>"
+const USAGE: String = "usage: main bench echo|pub|pub_v1|sub events|ws <numbers> | codec|publish_cost <size> <iters> | micro v0|v1|v2|v3 <batches> <batch> | fifo <tasks> <rounds> | cost <case> <n> <iters>"
 
 pub fn main() {
   with Process, Probes {
@@ -109,6 +111,7 @@ pub fn main() {
         (Some("fifo"), [tasks, rounds, ..]) where tasks > 0 && rounds > 0 -> console.print_line(
           fifo(tasks, rounds),
         )
+        (Some("cost"), [_, n, iters, ..]) -> console.print_line(Cost.run(args.get(2), n, iters))
         _ -> console.print_error_line(USAGE)
       }
     }
