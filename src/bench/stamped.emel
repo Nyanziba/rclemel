@@ -1,0 +1,98 @@
+# The benchmark's messages (bench/README.md). Both are std_msgs/msg/UInt8MultiArray with an empty
+# layout, the type that rclcpp, rclpy and rclemel all have, so every program in the benchmark talks
+# to every other. The first 16 bytes of `data` carry a sequence number and the send time.
+
+import Std.Bytes.{Bytes}
+import Rcl.Interface.{CdrError, Message, TypeName}
+
+## A UInt8MultiArray whose data is `seq` (int64 LE), `sent_ns` (int64 LE, CLOCK_MONOTONIC) and then
+## `fill`. Encoding copies `fill` once, as rclcpp's serializer copies its vector once.
+pub type Stamped(seq: Int64, sent_ns: Int64, fill: Bytes) derive Eq, Show
+
+## A UInt8MultiArray kept as its CDR: decoding and encoding are the identity, so an echo of it
+## measures everything but the codec.
+pub type RawArray(cdr: Bytes) derive Eq, Show
+
+const TYPE: String = "std_msgs/msg/UInt8MultiArray"
+
+## The encapsulation header, an empty `layout.dim`, `layout.data_offset` 0: then `data`'s length.
+const HEAD: List[Int] = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+## The bytes before `data`: encapsulation header, layout, data length.
+pub const PREFIX: Int = 16
+
+## The bytes of `data` before `fill`.
+pub const STAMP: Int = 16
+
+impl Stamped: Message {
+  fn type_name() { TypeName(name: TYPE) }
+
+  fn encode(self) {
+    lead = List.flatten(
+      [HEAD, le32(STAMP + Bytes.size(self.fill)), le64(self.seq), le64(self.sent_ns)],
+    )
+    Bytes.append(bytes(lead), self.fill)
+  }
+
+  fn decode(cdr) {
+    if Bytes.size(cdr) < PREFIX + STAMP || u8(cdr, 0) != 0 || u8(cdr, 1) != 1 {
+      fail CdrError(reason: "not a little-endian CDR encapsulation of a UInt8MultiArray")
+    }
+    if u32(cdr, 4) != 0 { fail CdrError(reason: "the benchmark sends an empty layout") }
+    n = u32(cdr, 12)
+    if n < STAMP || PREFIX + n > Bytes.size(cdr) {
+      fail CdrError(reason: "data length #{n} in #{Bytes.size(cdr)} bytes")
+    }
+    Stamped(
+      seq: u64(cdr, PREFIX),
+      sent_ns: u64(cdr, PREFIX + 8),
+      fill: Bytes.slice(cdr, PREFIX + STAMP, PREFIX + n),
+    )
+  }
+}
+
+impl RawArray: Message {
+  fn type_name() { TypeName(name: TYPE) }
+
+  fn encode(self) { self.cdr }
+
+  fn decode(cdr) { RawArray(cdr:) }
+}
+
+## `n` zero bytes, built by doubling.
+pub fn zeros(n: Int) -> Bytes {
+  loop grow(b: bytes([0])) {
+    if Bytes.size(b) >= n { Bytes.slice(b, 0, n) } else { grow(b: Bytes.append(b, b)) }
+  }
+}
+
+fn bytes(xs: List[Int]) -> Bytes {
+  Bytes.from_list(xs) match {
+    Some(b) -> b
+    None    -> panic("a byte out of range")
+  }
+}
+
+fn le32(n: Int) -> List[Int] {
+  List.map([0, 8, 16, 24], |s| Int.bit_and(Int.shift_right(n, s), 255))
+}
+
+fn le64(n: Int64) -> List[Int] {
+  List.append(le32(Int64.to_int(n)), le32(Int64.to_int(Int64.shift_right(n, 32))))
+}
+
+fn u8(b: Bytes, i: Int) -> Int {
+  Bytes.get(b, i) match {
+    Some(x) -> x
+    None    -> -1
+  }
+}
+
+fn u32(b: Bytes, i: Int) -> Int {
+  List.fold([3, 2, 1, 0], from: 0, f: |acc, k| Int.bit_or(Int.shift_left(acc, 8), u8(b, i + k)))
+}
+
+fn u64(b: Bytes, i: Int) -> Int64 {
+  lo = Int64.bit_and(Int64.from_int(u32(b, i)), 4294967295)
+  Int64.bit_or(Int64.shift_left(Int64.from_int(u32(b, i + 4)), 32), lo)
+}

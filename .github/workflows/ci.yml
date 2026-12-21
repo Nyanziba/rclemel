@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  EMELA_VERSION: 0.29.1
+  EMELA_SHA256: 9d4c20b84dd4e01b00a3267405bf18d1ca4910278b7b9070385fda347e86c2ad
+  ROS_DOMAIN_ID: 42
+
+jobs:
+  integration:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container:
+      image: ros:lyrical-ros-base
+      options: --shm-size=1g
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: verify.sh
+        run: ./verify.sh
+      - name: stress.sh
+        if: ${{ !cancelled() }}
+        run: ./stress.sh
+      - name: faults.sh
+        if: ${{ !cancelled() }}
+        run: ./faults.sh
+      - name: driven_smoke.sh
+        if: ${{ !cancelled() && hashFiles('driven_smoke.sh') != '' }}
+        run: ./driven_smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: integration-logs
+          path: |
+            *.log
+            /tmp/rclemel-driven-smoke/
+          if-no-files-found: ignore
+
+  tsan-stress:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: ros:lyrical-ros-base
+      options: --shm-size=1g
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: TSan build
+        run: EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build
+      - name: stress.sh on the TSan build
+        env:
+          TSAN_OPTIONS: log_path=/tmp/tsan/report suppressions=tools/tsan.supp
+        run: |
+          mkdir -p /tmp/tsan
+          ./stress.sh || echo "stress.sh failed; under TSan its STARVED and HANG verdicts come from the slowdown (#73)"
+          ! grep -l 'WARNING: ThreadSanitizer' /tmp/tsan/report.* 2>/dev/null
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: tsan-reports
+          path: /tmp/tsan/
+          if-no-files-found: ignore

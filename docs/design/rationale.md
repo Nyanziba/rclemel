@@ -70,13 +70,16 @@ Three layers, each owning one decision.
    `serve`. Node logic is written against these capabilities and nothing else.
 2. **Entity handlers, one implementation for every context**: `Node`, `Publisher[M: Message]`,
    `Subscription[M]`, `Timer`, `Service[Q, A]`, `Client[Q, A]`. Pure Emela, generic over the message
-   trait; each requires the private `Port` and `NodeScope` *by name*, so it binds statically to the
+   trait; each requires `Port`, `Wait` and `NodeScope` *by name*, so it binds statically to the
    innermost context and node of the `with` it is opened in. init opens, release closes; the
    capability cannot leave its `with` (E4405), so use-after-close cannot be written.
-3. **The middleware port** (private effect `Port`): a synchronous data plane (`take`, `publish`,
-   `take_request`, `send_request`, `take_response`, `fire`, ...) plus exactly one suspension point,
-   `wait(slot, key)`. Two handlers implement it: `Rcl` (C) and `TestRos` (Emela over the pure
-   `Rcl.Sim` world). `Rcl` also implements `Ros`, so the context handler *is* the executor.
+3. **The middleware port**: the effect `Port`, a synchronous data plane (`take`, `publish`,
+   `take_request`, `send_request`, `take_response`, `fire`, ...), and the effect `Wait`, exactly one
+   suspension point, `wait(slot, key)`. `Port` has no suspending operation, so it is Immediate: a
+   function that uses only it runs with no task switch. Two handlers implement both: `Rcl` (C) and
+   `TestRos` (Emela over the pure `Rcl.Sim` world). `Rcl` also implements `Ros`, so the context
+   handler *is* the executor. Both effects are public, with `Slot` opaque, for layers built on `Rcl`
+   (the `Ros` module, ros-api.md).
 
 Data structures first. Emela side: `Slot(raw: Int64)` and `NodeId(raw: Int64)` are
 generation-tagged indices into a process-wide C slot table (never pointers); `World` is an immutable
@@ -105,10 +108,10 @@ Load-bearing decisions:
 
 Invariants in types: entity lifetime and destruction order (with nesting, E4405); a request can
 only be answered by the service that received it (`Incoming[Q]` is capability-bound to `Serve`);
-message type of every entity (`Publisher[StringMsg]`); QoS is explicit on every entity; the port and
-`Slot` are unreachable from outside `Rcl` (verified: a pub handler of a private effect compiles and
-user modules cannot name the effect). Runtime checks: stale handle (generation), second concurrent
-waiter on one entity (defect), mismatched request/response pair (`RclError` at open).
+message type of every entity (`Publisher[StringMsg]`); QoS is explicit on every entity; `Slot` is
+opaque outside `Rcl`. Runtime checks: stale handle (generation; a wait on one means the entity was
+closed and fails with `Shutdown`), second concurrent waiter on one entity (defect), mismatched
+request/response pair (`RclError` at open).
 
 Interface depth: the public surface is 7 effects, 7 handlers, 3 loops, 3 errors, `Qos`, the
 `Message` trait and `simulate`. Behind it: rcl/rmw lifetimes, type support lookup by name (dlopen),
@@ -143,8 +146,8 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
    callbacks (`timer_ready_cb`, `server_poll_cb`, `keepalive_cb`).
 4. Keepalive: every park registers `em_after(2^40 ms)` before publication; completion removes it.
 5. One external call and task per wait; and no wait at all while data is there.
-6. rmw callbacks only signal: `on_rmw_event` = lock-free lookup + `notify` (clients: pick one parked
-   call under `calls_lock`). No take, no setter, no user code.
+6. rmw callbacks only signal: `on_rmw_event` = lock-free lookup + `notify` (clients: wake every
+   parked call under `calls_lock`). No take, no setter, no user code.
 7. Callback state outlives the entity: the slot is complete before the setter (which may fire on
    the spot and only sets `pending`); `user_data` is a handle; chunks are never freed; close clears
    the callback first and bumps the generation.
@@ -196,8 +199,9 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
    lacks).
 9. Service serialization: in the C shim, introspection-allocated structs + `rmw_serialize` /
    `rmw_deserialize` (one extra copy). Server: the request header round-trips through Emela as
-   opaque bytes (no C table). Client: correlation by sequence number in C; one parked call is woken
-   and drains for all; cancelled calls are freed and their late responses dropped.
+   opaque bytes (no C table). Client: correlation by sequence number in C; every parked call is
+   woken and the first to run drains for all (a lone woken call can be interrupted before it runs,
+   which would strand the others); cancelled calls are freed and their late responses dropped.
 10. Build/generator: consumer-side generation from the `rosidl_interfaces` ament index into pure
     Emela Pomes (works with binary distro packages); colcon-emela writes `[replace]` paths; details
     below.
@@ -262,14 +266,7 @@ does); codecs in Emela so generated types run under `emela test` on js.
   shim's locks (TSan under stress.sh, and `em_inbox_lock` is a leaf). rmw_fastrtps has a lock-order
   cycle of its own (reader mutex and `on_new_message_m_`) whenever an on-new-data callback is
   registered; it has not hung a run without TSan (PR #1).
-- `simulate` writes the private `Port` in a pub signature; 0.29.1 accepts it. If a later compiler
-  rejects private effects in public signatures, `Port` becomes pub and documented as an SPI.
 - Is a single consumer per subscription acceptable, or should `take` serialize concurrent takers?
-
-## Next implementation step
-
-Add a native integration target that runs `verify.sh`'s smoke pairs, `stress.sh` and `faults.sh`
-under `ROS_DOMAIN_ID` isolation in CI.
 
 ## Verification
 
@@ -292,5 +289,14 @@ Ran on the WSL machine (ROS 2 Lyrical, emela 0.29.1+2ab6892) in `/tmp/arena-rcle
   protocol (cancels racing completions, SIGINT mid-stream, a backlog beside a timer) and found the
   `ws_leave` hang; a TSan build under it reports no lock cycle through the shim; `faults.sh` drives
   the `rcl_wait` failure and the `context_start` unwind by fault injection.
-- Not verified: the rmw-UNSUPPORTED fallback path (Fast DDS supports every setter), leak check
-  (`EMELA_LEAK_CHECK`).
+- Since then (#20): `faults.sh` makes the setters return `RCL_RET_UNSUPPORTED` by fault injection
+  (Fast DDS supports every setter, and it is the only RMW installed). Events then serves
+  subscriptions, services and clients from the wait thread: a listener hears a talker, a call is
+  answered, reopening subscribers keep taking, and the wait thread is finalized at the end.
+  `leaks.sh` found no leak at exit (`EMELA_LEAK_CHECK`, LeakSanitizer) over open/close cycles on
+  Events, WaitSet and the fallback. memcheck is not in it: on this WSL a busy process under valgrind
+  often never takes SIGINT (and vgdb cannot attach), so its runs end killed; the runs that did end
+  reported only two blocks lost once inside the first `rcl_node_init` (rmw_fastrtps). `leaks.sh`'s
+  growth check found that a call cut by its timeout was freed only when its response arrived, so a
+  client calling a missing server grew without bound (`sweep_calls`, from the pre-merge review of
+  #3, fixed the same thing; the growth check now guards it).

@@ -11,6 +11,8 @@ import Std.Bytes.{Bytes}
 import Std.Map.{Map}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message}
+import Rcl.Params
+import Rcl.Params.{ParamValue, Section}
 
 ## Virtual milliseconds a waiter sleeps before it looks at the World again, when nothing it waits
 ## for has a due time. Delivery inside a test therefore takes at most this long in virtual time.
@@ -22,6 +24,7 @@ pub enum Kind {
   ServiceKind
   ClientKind
   TimerKind
+  GuardKind
 }
   derive Eq
 
@@ -34,11 +37,12 @@ type Entity(
   period_ms: Int64,
   next_due_ms: Int64,
   active: Bool,
+  taken_at_ms: Option[Int64],
 )
 
-## A sample waiting for an entity: a message, a request (with the header that routes its response),
-## or a response (with the sequence number of its request).
-type Sample(seq: Int64, header: Bytes, cdr: Bytes)
+## A sample waiting for an entity: a message (with the time it was published), a request (with the
+## header that routes its response), or a response (with the sequence number of its request).
+type Sample(seq: Int64, header: Bytes, cdr: Bytes, at_ms: Int64)
 
 ## One publication, as a test sees it afterwards.
 pub type Sent(topic: String, type_name: String, cdr: Bytes, at_ms: Int64) derive Eq, Show
@@ -51,6 +55,7 @@ pub opaque type World(
   inbox: Map[Int, List[Sample]],
   sent: List[Sent],
   shutdown: Bool,
+  overrides: List[Section],
 )
 
 pub fn empty() -> World {
@@ -62,7 +67,19 @@ pub fn empty() -> World {
     inbox: Map.empty(),
     sent: [],
     shutdown: False,
+    overrides: [],
   )
+}
+
+## The world in which nodes see the parameter overrides `sections`, as if given at launch.
+pub fn with_overrides(w: World, sections: List[Section]) -> World {
+  World(overrides: sections, ..w)
+}
+
+## The parameters the node `id` sees. A simulated node is named `/name`, in no namespace.
+pub fn parameters(w: World, id: Int) -> Map[String, ParamValue] {
+  name = Option.or(Map.get(w.nodes, id), "")
+  Params.resolve(w.overrides, "/#{name}")
 }
 
 pub fn add_node(w: World, name: String) -> (World, Int) {
@@ -70,8 +87,11 @@ pub fn add_node(w: World, name: String) -> (World, Int) {
   (World(next_id: id + 1, nodes: Map.insert(w.nodes, id, name), ..w), id)
 }
 
+## Removes the node and the entities still open in it, as C does.
 pub fn remove_node(w: World, id: Int) -> World {
-  World(nodes: Map.remove(w.nodes, id), ..w)
+  left = Map.filter(w.entities, |_, e| e.node == id) |> Map.keys
+  closed = List.fold(left, from: w, f: |acc, eid| remove_entity(acc, eid))
+  World(nodes: Map.remove(closed.nodes, id), ..closed)
 }
 
 pub fn add_entity(
@@ -94,6 +114,7 @@ pub fn add_entity(
     period_ms:,
     next_due_ms: now + period_ms,
     active: True,
+    taken_at_ms: None,
   )
   (World(next_id: id + 1, entities: Map.insert(w.entities, id, e), ..w), id)
 }
@@ -111,7 +132,7 @@ pub fn publish(w: World, id: Int, cdr: Bytes, now: Int64) -> World {
         e.kind == SubscriptionKind && e.name == p.name && e.type_name == p.type_name
       })
       inbox = Map.fold(readers, from: w.inbox, f: |acc, rid, e| {
-        push(acc, rid, Sample(seq: 0, header: Bytes.empty(), cdr:), e.depth)
+        push(acc, rid, Sample(seq: 0, header: Bytes.empty(), cdr:, at_ms: now), e.depth)
       })
       sent = [Sent(topic: p.name, type_name: p.type_name, cdr:, at_ms: now), ..w.sent]
       World(inbox:, sent:, ..w)
@@ -119,9 +140,18 @@ pub fn publish(w: World, id: Int, cdr: Bytes, now: Int64) -> World {
   }
 }
 
+## The oldest message waiting for subscription `id`; remembers when it was published (`taken_at`).
 pub fn take(w: World, id: Int) -> (World, Option[Bytes]) {
   (w2, got) = pop(w, id, |_| True)
-  (w2, Option.map(got, |s| s.cdr))
+  got match {
+    Some(s) -> (with_entity(w2, id, |e| Entity(taken_at_ms: Some(s.at_ms), ..e)), Some(s.cdr))
+    None -> (w2, None)
+  }
+}
+
+## When the message that the last `take` of `id` returned was published (None before the first).
+pub fn taken_at(w: World, id: Int) -> Option[Int64] {
+  Map.get(w.entities, id) |> Option.and_then(|e| e.taken_at_ms)
 }
 
 ## Sends a request to the server of the same name, if there is one (as in DDS, a request sent before a
@@ -134,7 +164,7 @@ pub fn send_request(w: World, id: Int, cdr: Bytes) -> (World, Int64) {
     None -> (w2, seq)
     Some(sid) -> {
       header = Cdr.writer().write_i32(id).write_i64(seq).finish()
-      (World(inbox: push(w2.inbox, sid, Sample(seq:, header:, cdr:), 0), ..w2), seq)
+      (World(inbox: push(w2.inbox, sid, Sample(seq:, header:, cdr:, at_ms: 0), 0), ..w2), seq)
     }
   }
 }
@@ -157,7 +187,7 @@ pub fn send_response(w: World, id: Int, header: Bytes, cdr: Bytes) -> World {
   }
   route match {
     Some((client, seq)) where Map.contains(w.entities, client) -> {
-      World(inbox: push(w.inbox, client, Sample(seq:, header: Bytes.empty(), cdr:), 0), ..w)
+      World(inbox: push(w.inbox, client, Sample(seq:, header: Bytes.empty(), cdr:, at_ms: 0), 0), ..w)
     }
     _ -> w
   }
@@ -183,6 +213,20 @@ pub fn fire_timer(w: World, id: Int, now: Int64) -> (World, Option[(Int64, Int64
   }
 }
 
+## Triggers guard `id`. Its inbox keeps one sample (depth 1), so triggers before a take count as one.
+pub fn trigger(w: World, id: Int) -> World {
+  Map.get(w.entities, id) match {
+    Some(g) -> World(inbox: push(w.inbox, id, Sample(seq: 0, header: Bytes.empty(), cdr: Bytes.empty(), at_ms: 0), g.depth), ..w)
+    None -> w
+  }
+}
+
+## Clears the trigger of guard `id`; whether it was set.
+pub fn take_trigger(w: World, id: Int) -> (World, Bool) {
+  (w2, got) = pop(w, id, |_| True)
+  (w2, Option.is_some(got))
+}
+
 pub fn cancel_timer(w: World, id: Int) -> World {
   with_entity(w, id, |t| Entity(active: False, ..t))
 }
@@ -193,6 +237,26 @@ pub fn reset_timer(w: World, id: Int, now: Int64) -> World {
 
 pub fn server_ready(w: World, id: Int) -> Bool {
   Map.get(w.entities, id) |> Option.and_then(|c| find_server(w, c.name)) |> Option.is_some
+}
+
+## How many entities are open: publishers, subscriptions, services, clients and timers.
+pub fn open_entities(w: World) -> Int {
+  Map.size(w.entities)
+}
+
+## Whether entity `id` exists (it was opened and not closed).
+pub fn is_open(w: World, id: Int) -> Bool {
+  Map.contains(w.entities, id)
+}
+
+## How many peers entity `id` is matched with: publishers on the topic of a subscription, or
+## subscriptions on the topic of a publisher, of the same type, in any node.
+pub fn matched(w: World, id: Int) -> Int {
+  Map.get(w.entities, id) match {
+    Some(e) where e.kind == SubscriptionKind -> count(w, PublisherKind, e.name, e.type_name)
+    Some(e) where e.kind == PublisherKind -> count(w, SubscriptionKind, e.name, e.type_name)
+    _ -> 0
+  }
 }
 
 ## Whether a waiter on `id` (with `key`, the sequence number for a client) would find something now.
@@ -258,6 +322,10 @@ fn pop(w: World, id: Int, f: fn(Sample) -> Bool) -> (World, Option[Sample]) {
       (World(inbox: Map.insert(w.inbox, id, rest), ..w), List.get(q, i))
     }
   }
+}
+
+fn count(w: World, kind: Kind, name: String, type_name: String) -> Int {
+  Map.size(Map.filter(w.entities, |_, e| e.kind == kind && e.name == name && e.type_name == type_name))
 }
 
 fn find_server(w: World, name: String) -> Option[Int] {

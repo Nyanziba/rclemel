@@ -1,0 +1,80 @@
+# The browser entry: the talker, listener and add_two_ints nodes of the root Pome's `main.emel`, the
+# same node code, on `Rosbridge` instead of `Rcl`. A Pome of its own because its exports need an entry
+# module for the js target. `emela build` here writes `target/emela/js/main.mjs`, which `index.html`
+# loads in a browser and `run.mjs` runs on Node.
+
+import Rclemela.Examples.AddTwoInts
+import Rclemela.Examples.Listener
+import Rclemela.Examples.Talker
+import Rclemela.ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rclemela.JsonCodecs
+import Rclemela.Rcl.{Client, Node, Publisher, RclError, Rosbridge, Service, Shutdown, Subscription}
+import Rclemela.Rcl.Interface.{CdrError}
+import Rclemela.Rcl.Qos
+import Rclemela.StdMsgs.{StringMsg}
+import Std.Console.{Console}
+import Std.Platform.{Platform}
+
+## Prints every message on /chatter until shutdown; returns what ended it.
+@export(js, "listener")
+pub fn listener(url: String) -> String {
+  ended(|| {
+    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "listener") {
+      with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+        Listener.listen(chatter)
+      }
+    }
+  })
+}
+
+## Publishes ten messages on /chatter, one every 500 ms.
+@export(js, "talker")
+pub fn talker(url: String) -> String {
+  ended(|| {
+    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "talker") {
+      with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+        Talker.talk(chatter)
+      }
+    }
+  })
+}
+
+## Serves /add_two_ints until shutdown.
+@export(js, "add_server")
+pub fn add_server(url: String) -> String {
+  ended(|| {
+    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "add_two_ints_server") {
+      with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+        AddTwoInts.serve_adds(add)
+      }
+    }
+  })
+}
+
+## Calls /add_two_ints with `a` and `b`.
+@export(js, "add_client")
+pub fn add_client(url: String, a: Int, b: Int) -> String {
+  ended(|| {
+    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "add_two_ints_client") {
+      console <- Console
+      with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+        AddTwoInts.ask(add, Int64.from_int(a), Int64.from_int(b)) match {
+          Some(sum) -> console.print_line("Result of add_two_ints: #{sum}")
+          None -> console.print_error_line("add_two_ints did not answer in time")
+        }
+      }
+    }
+  })
+}
+
+## How a node ended, for the page: the exports cannot fail.
+fn ended(node: fn() -> () fails Shutdown | CdrError | RclError uses { Async }) -> String uses { Async } {
+  {
+    node()
+    "ended"
+  } escape {
+    Shutdown -> "shut down"
+    CdrError(reason:) -> "CdrError: #{reason}"
+    RclError(message:) -> "RclError: #{message}"
+  }
+}

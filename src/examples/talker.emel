@@ -1,23 +1,28 @@
 # talker: publishes ten messages, one every 500 ms, then ends (the program, not the graph, decides).
 
-import Rcl.{Events, Node, Publisher, Rcl}
+import Rcl.{Events, Node, Publish, Publisher, Rcl}
 import Rcl.Qos
 import StdMsgs.{StringMsg}
 import Std.Clock.{Clock}
 import Std.Console.{Console}
 import Std.Process.{Process}
 
+## The node logic, against the effect: `Web.talker` runs it in a browser.
+pub fn talk(chatter: use Publish[StringMsg]) {
+  console <- Console
+  clock <- Clock
+  List.each(List.range(1, 11), |n| {
+    msg = StringMsg(data: "Hello World: #{n}")
+    console.print_line("Publishing: '#{msg.data}'")
+    chatter.publish(msg)
+    clock.sleep(500)
+  })
+}
+
 pub fn main() {
   with Process, Rcl(executor: Events), Node(name: "talker") {
-    console <- Console
-    clock <- Clock
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
-      List.each(List.range(1, 11), |n| {
-        msg = StringMsg(data: "Hello World: #{n}")
-        console.print_line("Publishing: '#{msg.data}'")
-        chatter.publish(msg)
-        clock.sleep(500)
-      })
+      talk(chatter)
     }
   }
 }
