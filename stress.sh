@@ -5,7 +5,8 @@
 # Each round SIGINTs a process mid-stream at a random time and expects exit 0 within 10 s; a process
 # still alive then is reported as a hang with its threads' kernel wait channels, and killed. The
 # subscriber process also runs a 10 ms timer: fewer than half the ticks its lifetime allows is
-# reported as starved (a stalled executor that SIGINT later unblocks still exits 0).
+# reported as starved (a stalled executor that SIGINT later unblocks still exits 0). The lost wake-up
+# scenarios run each client to its end instead and expect its call A to be answered.
 cd "$(dirname "$0")" || exit 1
 source /opt/ros/lyrical/setup.bash
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM
@@ -94,12 +95,30 @@ together() {
   done
 }
 
+# One server for all rounds; each round runs the load to its end and wants "A answered".
+lost() {
+  local title=$1 server=$2 load=$3
+  [[ $title =~ ${ONLY:-.} ]] || return 0
+  echo "=== $title ($ROUNDS rounds)"
+  $M $server > srv.log 2>&1 & S=$!
+  for i in $(seq "$ROUNDS"); do
+    $M $load > load.log 2>&1 & L=$!
+    await_exit "$load" "$L"; l=$?
+    tail -1 load.log | grep -q "A answered" || { echo "  LOST WAKE-UP $load"; fails=$((fails + 1)); }
+    echo "  round $i: load exit $l [$(tail -1 load.log)]"
+  done
+  stop "$server" "$S"; s=$?
+  echo "  server exit $s [$(tail -1 srv.log)]"
+}
+
 scenario "Events subscribers: 1 ms cancels, reopen per round, SIGINT mid-stream" "stress_pub" "stress_sub"
 scenario "WaitSet subscribers under an Events flood" "stress_pub" "stress_sub ws"
 scenario "Events subscriber draining a flood beside a 10 ms timer" "stress_pub" "stress_drain"
 scenario "WaitSet subscriber draining a flood beside a 10 ms timer" "stress_pub" "stress_drain ws"
 scenario "Events client: 8 callers, 1 ms cancels, SIGINT mid-call" "add_server" "stress_call"
 scenario "WaitSet client against a WaitSet server" "add_server_ws" "stress_call ws"
+lost "Events client: the call a response wakes is interrupted before it runs" "stress_slow_adds" "stress_lost_wakeup"
+lost "WaitSet client: the call a response wakes is interrupted before it runs" "stress_slow_adds ws" "stress_lost_wakeup ws"
 together "SIGINT to publisher and subscribers at once (Events)" "stress_pub" "stress_sub"
 rm -f srv.log load.log a.log b.log
 echo "=== failures: $fails"

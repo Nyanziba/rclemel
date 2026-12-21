@@ -1,13 +1,17 @@
 # The examples of usage.md as one program: `./run.sh run -- talker` and so on. The `_ws` entries run
-# the same node code on `Rcl(executor: WaitSet)`: only the `with` item differs.
+# the same node code on `Rcl(executor: WaitSet)`: only the `with` item differs. `main driven <node>`
+# never reaches `main`: the C driver takes it and calls the `@entry` fns at the end of this file.
 
 import Examples.AddTwoInts
+import Examples.EchoDriven
 import Examples.Fusion
+import Examples.LifecycleTalker
 import Examples.Listener
 import Examples.Stress
 import Examples.Talker
 import Examples.Ticker
 import Examples.Turtle
+import Examples.TurtleDriven
 import Examples.TurtleRos
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import Rcl.{
@@ -23,8 +27,11 @@ import Rcl.{
   Timer,
   WaitSet,
 }
+import Rcl.Driven
+import Rcl.Driven.{Out, Table}
 import Rcl.Qos
 import StdMsgs.{StringMsg}
+import TurtlesimMsgs.{Pose}
 import Std.Console.{Console}
 import Std.Duration
 import Std.Process.{Args, Process}
@@ -41,6 +48,8 @@ fn main() {
       Some("add_client") -> AddTwoInts.client_main()
       Some("add_client_forever") -> client_waiting_forever()
       Some("fusion") -> Fusion.main()
+      Some("lifecycle_talker") -> LifecycleTalker.main(Events)
+      Some("lifecycle_talker_ws") -> LifecycleTalker.main(WaitSet)
       Some("turtle") -> Turtle.main()
       Some("turtle_ros") -> TurtleRos.main()
       Some("listener_ws") -> listener_on_wait_set()
@@ -50,8 +59,14 @@ fn main() {
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
+      Some("stress_reopen") -> Stress.reopen(executor_named(args.get(1)))
+      Some("stress_slow_adds") -> Stress.slow_adds(executor_named(args.get(1)))
+      Some("stress_lost_wakeup") -> Stress.lost_wakeup(executor_named(args.get(1)))
+      Some("driven") -> console.print_error_line(
+        "this binary has no C driver: build it with ./run.sh build",
+      )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call} [ws]",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
       )
     }
   }
@@ -99,3 +114,21 @@ fn client_waiting_forever() {
     }
   }
 }
+
+# ---- C-driven nodes (docs/design/c-driven.md): C calls these through Rcl.Driven's entry adapters,
+# one launch per call ----
+
+@entry(Driven.on_start)
+pub fn driven_node(name: String) -> Option[Table] {
+  name match {
+    "echo"   -> Some(EchoDriven.table())
+    "turtle" -> Some(TurtleDriven.table())
+    _        -> None
+  }
+}
+
+@entry(Driven.on_message)
+pub fn driven_message(m: StringMsg) -> List[Out] { EchoDriven.upper(m) }
+
+@entry(Driven.on_tick)
+pub fn driven_tick(pose: Pose) -> List[Out] { TurtleDriven.tick(pose) }

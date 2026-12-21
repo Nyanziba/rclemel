@@ -12,16 +12,18 @@ step "emela test --target js (no ROS, no C)"; $E test --target js > test.log 2>&
 check "js tests" "[ $c = 0 ]"
 step "emela test --target native (no ROS headers or libraries)"; env -u EMELA_CC_ARGS $E test --target native > test.log 2>&1; c=$?; tail -3 test.log
 check "native tests" "[ $c = 0 ]"
+step "./run.sh test"; ./run.sh test > test.log 2>&1; c=$?; tail -3 test.log; echo "exit $c"
+check "./run.sh test" "[ $c = 0 ]"
 step "native build with rcl"; ./run.sh build > build.log 2>&1; c=$?; echo "exit $c"
 grep -E "error|rcl_shim\.c" build.log | head -30
 ls -la target/emela/native/main 2>&1
 check "native build" "[ $c = 0 ] && [ -x target/emela/native/main ]"
-step "gcc -fsyntax-only -Wall -Wextra on the shim"
+step "gcc -fsyntax-only -Wall -Wextra on the shim and the C driver"
 INC=""; for d in /opt/ros/lyrical/include/*/; do INC+=" -I$d"; done
-gcc -std=c11 -fsyntax-only -Wall -Wextra $INC -Itarget/emela/native src/rcl_shim.c > gcc.log 2>&1; c=$?
+gcc -std=c11 -fsyntax-only -Wall -Wextra $INC -Itarget/emela/native src/rcl_shim.c src/driven/rclemel_driven.c > gcc.log 2>&1; c=$?
 head -40 gcc.log
 echo "exit $c"
-check "the shim compiles without warnings" "[ $c = 0 ] && [ ! -s gcc.log ]"
+check "the shim and the C driver compile without warnings" "[ $c = 0 ] && [ ! -s gcc.log ]"
 
 step "smoke on ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57}: Events and WaitSet; SIGINT stops; exit codes are the program's"
 if [ -x target/emela/native/main ]; then

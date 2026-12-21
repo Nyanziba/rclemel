@@ -146,8 +146,8 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
    callbacks (`timer_ready_cb`, `server_poll_cb`, `keepalive_cb`).
 4. Keepalive: every park registers `em_after(2^40 ms)` before publication; completion removes it.
 5. One external call and task per wait; and no wait at all while data is there.
-6. rmw callbacks only signal: `on_rmw_event` = lock-free lookup + `notify` (clients: pick one parked
-   call under `calls_lock`). No take, no setter, no user code.
+6. rmw callbacks only signal: `on_rmw_event` = lock-free lookup + `notify` (clients: wake every
+   parked call under `calls_lock`). No take, no setter, no user code.
 7. Callback state outlives the entity: the slot is complete before the setter (which may fire on
    the spot and only sets `pending`); `user_data` is a handle; chunks are never freed; close clears
    the callback first and bumps the generation.
@@ -199,8 +199,9 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
    lacks).
 9. Service serialization: in the C shim, introspection-allocated structs + `rmw_serialize` /
    `rmw_deserialize` (one extra copy). Server: the request header round-trips through Emela as
-   opaque bytes (no C table). Client: correlation by sequence number in C; one parked call is woken
-   and drains for all; cancelled calls are freed and their late responses dropped.
+   opaque bytes (no C table). Client: correlation by sequence number in C; every parked call is
+   woken and the first to run drains for all (a lone woken call can be interrupted before it runs,
+   which would strand the others); cancelled calls are freed and their late responses dropped.
 10. Build/generator: consumer-side generation from the `rosidl_interfaces` ament index into pure
     Emela Pomes (works with binary distro packages); colcon-emela writes `[replace]` paths; details
     below.
@@ -288,5 +289,14 @@ Ran on the WSL machine (ROS 2 Lyrical, emela 0.29.1+2ab6892) in `/tmp/arena-rcle
   protocol (cancels racing completions, SIGINT mid-stream, a backlog beside a timer) and found the
   `ws_leave` hang; a TSan build under it reports no lock cycle through the shim; `faults.sh` drives
   the `rcl_wait` failure and the `context_start` unwind by fault injection.
-- Not verified: the rmw-UNSUPPORTED fallback path (Fast DDS supports every setter), leak check
-  (`EMELA_LEAK_CHECK`).
+- Since then (#20): `faults.sh` makes the setters return `RCL_RET_UNSUPPORTED` by fault injection
+  (Fast DDS supports every setter, and it is the only RMW installed). Events then serves
+  subscriptions, services and clients from the wait thread: a listener hears a talker, a call is
+  answered, reopening subscribers keep taking, and the wait thread is finalized at the end.
+  `leaks.sh` found no leak at exit (`EMELA_LEAK_CHECK`, LeakSanitizer) over open/close cycles on
+  Events, WaitSet and the fallback. memcheck is not in it: on this WSL a busy process under valgrind
+  often never takes SIGINT (and vgdb cannot attach), so its runs end killed; the runs that did end
+  reported only two blocks lost once inside the first `rcl_node_init` (rmw_fastrtps). `leaks.sh`'s
+  growth check found that a call cut by its timeout was freed only when its response arrived, so a
+  client calling a missing server grew without bound (`sweep_calls`, from the pre-merge review of
+  #3, fixed the same thing; the growth check now guards it).
