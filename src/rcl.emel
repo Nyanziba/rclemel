@@ -30,9 +30,12 @@ import Std.Bytes.{Bytes}
 import Std.Clock.{Clock, TestClock}
 import Std.Duration.{Duration}
 import Std.Instant.{Instant}
+import Std.Map.{Map}
 import Std.Process.{Args}
 import Std.State.{State}
 import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Params
+import Rcl.Params.{MissingParam, ParamType, ParamTypeMismatch, ParamValue, Section}
 import Rcl.Qos.{Qos}
 import Rcl.Sim.{ClientKind, POLL_MS, PublisherKind, ServiceKind, SubscriptionKind, TimerKind, World}
 
@@ -66,12 +69,15 @@ pub effect Ros {
   ## Whether shutdown was requested.
   fn is_shutdown() -> Bool
   ## Waits until shutdown is requested (for tasks that wait on something else, such as `Clock`).
+  ## Several tasks may wait; the first wakes at once, the others within 50 ms.
   suspend fn wait_for_shutdown() -> ()
 }
 
 ## The node that entities opened here belong to. Provided by name by `Node`.
 pub effect NodeScope {
   fn name() -> String
+  ## The value of the parameter `name` given at launch, if any (`param` reads it as a type).
+  fn parameter(name: String) -> Option[ParamValue]
   ## The node as the context knows it. Opaque: only the entity handlers of this module use it.
   fn id() -> NodeId
 }
@@ -107,7 +113,7 @@ pub type ContentFilter(expression: String, parameters: List[String]) derive Eq, 
 ## One call of a timer: when it was due and when it ran, in nanoseconds of the timer's clock.
 pub type TimerEvent(expected_ns: Int64, actual_ns: Int64) derive Eq, Show
 
-## A periodic timer on the steady clock.
+## A periodic timer on the steady clock. One task waits on a timer at a time.
 pub effect Tick {
   ## Waits until the period has elapsed. Periods missed while nobody waited are skipped, as in rcl.
   suspend fn tick() -> TimerEvent fails Shutdown | RclError
@@ -121,7 +127,7 @@ pub effect Tick {
 ## after the service is gone.
 pub type Incoming[Q](request: Q, header: Bytes) uses Serve
 
-## Serves requests `Q` with responses `A`.
+## Serves requests `Q` with responses `A`. One task waits in `receive` at a time.
 pub effect Serve[Q, A] {
   suspend fn receive() -> Incoming[Q] fails Shutdown | CdrError | RclError
   fn respond(to: Incoming[Q], response: A) -> () fails Shutdown | RclError
@@ -129,7 +135,8 @@ pub effect Serve[Q, A] {
 
 ## Calls a service with requests `Q` and responses `A`. Several tasks may call at once; responses are
 ## matched to calls by sequence number in C. A call interrupted by its group (for example by
-## `Task.timeout`) is abandoned: its response, if it comes, is dropped.
+## `Task.timeout`) is abandoned: its response, if it comes, is dropped. Several tasks may also wait for
+## the service at once.
 pub effect Call[Q, A] {
   suspend fn call(request: Q) -> A fails Shutdown | CdrError | RclError
   fn is_service_ready() -> Bool
@@ -163,6 +170,8 @@ pub const NO_KEY: Int64 = 0
 pub effect Port {
   fn open_node(name: String) -> NodeId fails Shutdown | RclError
   fn close_node(node: NodeId) -> ()
+  ## The parameter overrides that apply to the node, by name.
+  fn parameters(node: NodeId) -> Map[String, ParamValue]
   fn open(node: NodeId, spec: Spec) -> Slot fails Shutdown | RclError
   ## Clears the RMW callback, takes the entity out of any wait set, then finalizes it.
   fn close(slot: Slot) -> ()
@@ -204,11 +213,13 @@ pub effect Wait {
 
 # ---- Entity handlers: generic, pure Emela, the same over every context ----
 
-## A node named `name`. Its namespace and remappings come from `--ros-args` (rcl parses them).
-pub handler Node(id: NodeId, node_name: String): NodeScope {
+## A node named `name`. Its namespace, remappings and parameter overrides come from `--ros-args`
+## (rcl parses them); the parameters are read once, when the node opens.
+pub handler Node(id: NodeId, node_name: String, params: Map[String, ParamValue]): NodeScope {
   init(name: String) {
     port <- Port
-    Self(id: port.open_node(name), node_name: name)
+    id = port.open_node(name)
+    Self(id:, node_name: name, params: port.parameters(id))
   }
 
   release {
@@ -218,7 +229,31 @@ pub handler Node(id: NodeId, node_name: String): NodeScope {
 
   fn name() { self.node_name }
 
+  fn parameter(name) { Map.get(self.params, name) }
+
   fn id() { self.id }
+}
+
+# ---- Parameters ----
+
+## The parameter `name` of the current node as a `T`, or `default` if it was not given. The
+## default fixes the type: `Rcl.param("speed", default: 0.3)` reads a double.
+pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch uses { NodeScope } {
+  node <- NodeScope
+  node.parameter(name) match {
+    Some(v) -> ParamType.from_param(name, v)
+    None -> default
+  }
+}
+
+## The parameter `name` of the current node as a `T`; fails if it was not given. The expected
+## type picks `T`: `robot: String = Rcl.required_param("robot")`.
+pub fn required_param[T: ParamType](name: String) -> T fails MissingParam | ParamTypeMismatch uses { NodeScope } {
+  node <- NodeScope
+  node.parameter(name) match {
+    Some(v) -> ParamType.from_param(name, v)
+    None -> fail MissingParam(name:)
+  }
 }
 
 pub handler Publisher[M: Message](slot: Slot): Publish[M] {
@@ -538,6 +573,18 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
 
   fn close_node(node) { node_close(node.raw) }
 
+  # The shim fails here only when it is out of memory, and decode only on a bug in the shim.
+  fn parameters(node) {
+    cdr = node_params(node.raw)
+    if Bytes.is_empty(cdr) { panic("reading parameter overrides: #{last_error()}") }
+    {
+      (fqn, sections) = Params.decode(cdr)
+      Params.resolve(sections, fqn)
+    } escape {
+      CdrError(reason:) -> panic("decoding parameter overrides: #{reason}")
+    }
+  }
+
   fn open(node, spec) {
     raw = spec match {
       PublisherSpec(topic:, type_name:, qos:) -> {
@@ -709,6 +756,11 @@ fn node_open(ctx: Context, name: String) -> Int64
 @external(c, "./rcl_shim.c", "rclem_node_close")
 fn node_close(node: Int64) -> ()
 
+## The node's fully qualified name and the context's parameter overrides, as `Params.decode`
+## reads them; empty on failure (`last_error` says why).
+@external(c, "./rcl_shim.c", "rclem_node_params")
+fn node_params(node: Int64) -> Bytes
+
 @external(c, "./rcl_shim.c", "rclem_publisher_open")
 fn publisher_open(
   node: Int64,
@@ -841,8 +893,18 @@ fn last_error() -> String
 pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Wait, Clock, R }) -> (A, World)
   fails E
   uses { Async, R } {
+  simulate_with([], body)
+}
+
+## `simulate`, with the parameter overrides `sections` given at launch: the nodes opened inside see
+## them as they would see `--ros-args -p` and `--params-file` (`-p` is a section for `/**`).
+pub fn simulate_with[A, E, R](
+  sections: List[Section],
+  body: fn() -> A fails E uses { Ros, Port, Wait, Clock, R },
+) -> (A, World) fails E uses { Async, R } {
   start = Instant.from_unix_milliseconds(0)
-  ((value, world), _) = State.run(start, || State.run(Sim.empty(), || with TestClock, TestRos { body() }))
+  world = Sim.with_overrides(Sim.empty(), sections)
+  ((value, world), _) = State.run(start, || State.run(world, || with TestClock, TestRos { body() }))
   (value, world)
 }
 
@@ -885,6 +947,11 @@ pub handler TestRos: Ros + Port + Wait {
   fn close_node(node) {
     st <- State[World]
     st.update(|w| Sim.remove_node(w, Int64.to_int(node.raw)))
+  }
+
+  fn parameters(node) {
+    st <- State[World]
+    Sim.parameters(st.get(), Int64.to_int(node.raw))
   }
 
   fn open(node, spec) {
