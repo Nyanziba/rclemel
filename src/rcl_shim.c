@@ -145,6 +145,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     memset(s->events_seen, 0, sizeof s->events_seen);
     s->event_stashed = false;
     s->event_kept = false;
+    atomic_store(&s->triggered, 0);
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -1104,20 +1105,31 @@ int64_t rclem_publisher_open(int64_t node_h, const char *topic, const char *type
   return handle_of(s);
 }
 
-int64_t rclem_subscription_open(int64_t node_h, const char *topic, const char *type_name,
-                                int32_t history, int32_t depth, int32_t reliability,
-                                int32_t durability, int64_t deadline_ms,
-                                int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms) {
+/* rcl_subscription_init keeps `opts` by value once its node and topic name are valid, and then
+ * finalizes it with the subscription or on its own failure. Before that it returns without
+ * finalizing, so the topic name is resolved here first and `opts` is finalized on failures before
+ * the call. */
+static int64_t open_subscription(int64_t node_h, const char *topic, const char *type_name,
+                                 rcl_subscription_options_t *opts) {
   rclem_slot *s = entity_slot(node_h, RCLEM_SUBSCRIPTION);
-  if (!s) return 0;
-  if (!(s->msg_types = message_types(type_name, ""))) return slot_free(s), 0;
+  if (!s) return ignore(rcl_subscription_options_fini(opts)), 0;
+  char *resolved = NULL;
+  if (rcl_node_resolve_name(&s->node->rcl.node, topic, opts->allocator, false, false, &resolved) !=
+      RCL_RET_OK) {
+    fail_rcl("topic name");
+    ignore(rcl_subscription_options_fini(opts));
+    slot_free(s);
+    return 0;
+  }
+  opts->allocator.deallocate(resolved, opts->allocator.state);
+  if (!(s->msg_types = message_types(type_name, ""))) {
+    ignore(rcl_subscription_options_fini(opts));
+    slot_free(s);
+    return 0;
+  }
   s->rcl.subscription = rcl_get_zero_initialized_subscription();
-  rcl_subscription_options_t opts = rcl_subscription_get_default_options();
-  if (!qos_of(history, depth, reliability, durability, deadline_ms, lifespan_ms, liveliness,
-              lease_ms, &opts.qos))
-    return slot_free(s), 0;
   if (rcl_subscription_init(&s->rcl.subscription, &s->node->rcl.node, s->msg_types, topic,
-                            &opts) != RCL_RET_OK) {
+                            opts) != RCL_RET_OK) {
     fail_rcl("rcl_subscription_init");
     slot_free(s);
     return 0;
@@ -1128,6 +1140,53 @@ int64_t rclem_subscription_open(int64_t node_h, const char *topic, const char *t
     return 0;
   }
   return handle_of(s);
+}
+
+int64_t rclem_subscription_open(int64_t node_h, const char *topic, const char *type_name,
+                                int32_t history, int32_t depth, int32_t reliability,
+                                int32_t durability, int64_t deadline_ms,
+                                int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms) {
+  rcl_subscription_options_t opts = rcl_subscription_get_default_options();
+  if (!qos_of(history, depth, reliability, durability, deadline_ms, lifespan_ms, liveliness,
+              lease_ms, &opts.qos))
+    return 0;
+  return open_subscription(node_h, topic, type_name, &opts);
+}
+
+/* `params` holds the expression's parameters, each ending in a 0 byte. The filter is part of the
+ * options, so no sample arrives unfiltered before it applies. */
+int64_t rclem_filtered_subscription_open(int64_t node_h, const char *topic, const char *type_name,
+                                         int32_t history, int32_t depth, int32_t reliability,
+                                         int32_t durability, int64_t deadline_ms,
+                                         int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms,
+                                         const char *expression, const uint8_t *params,
+                                         size_t params_len) {
+  const char *argv[RCLEM_MAX_FILTER_PARAMS];
+  size_t argc = 0;
+  for (size_t i = 0; i < params_len; i++) {
+    if (i == 0 || params[i - 1] == 0) {
+      if (argc == RCLEM_MAX_FILTER_PARAMS) {
+        fail_msg("a content filter takes at most %d parameters", RCLEM_MAX_FILTER_PARAMS);
+        return 0;
+      }
+      argv[argc++] = (const char *)params + i;
+    }
+  }
+  if (params_len > 0 && params[params_len - 1] != 0) {
+    fail_msg("content filter parameters must each end in a 0 byte");
+    return 0;
+  }
+  rcl_subscription_options_t opts = rcl_subscription_get_default_options();
+  if (!qos_of(history, depth, reliability, durability, deadline_ms, lifespan_ms, liveliness,
+              lease_ms, &opts.qos))
+    return 0;
+  if (rcl_subscription_options_set_content_filter_options(expression, argc,
+                                                          argc ? argv : NULL, &opts) !=
+      RCL_RET_OK) {
+    fail_rcl("content filter options");
+    return 0;
+  }
+  return open_subscription(node_h, topic, type_name, &opts);
 }
 
 int64_t rclem_service_open(int64_t node_h, const char *name, const char *type_name,
@@ -1281,6 +1340,11 @@ int64_t rclem_event_open(int64_t parent_h, int32_t kind) {
   }
   p->events[kind] = handle_of(s);
   return handle_of(s);
+}
+
+int64_t rclem_guard_open(int64_t node_h) {
+  rclem_slot *s = entity_slot(node_h, RCLEM_GUARD);
+  return s ? handle_of(s) : 0;
 }
 
 /* The release of an entity handler. */
@@ -1686,6 +1750,22 @@ void rclem_slot_timer_reset(int64_t h) {
   if (s->timer_fd >= 0) timer_fd_arm(s);
 }
 
+int32_t rclem_slot_trigger(int64_t h) {
+  int32_t st;
+  rclem_slot *s = live_slot(h, RCLEM_GUARD, &st);
+  if (!s) return st;
+  atomic_store(&s->triggered, 1);
+  rclem_notify(&s->wake);
+  return RCLEM_OK;
+}
+
+int32_t rclem_slot_take_trigger(int64_t h) {
+  int32_t st;
+  rclem_slot *s = live_slot(h, RCLEM_GUARD, &st);
+  if (!s) return st;
+  return atomic_exchange(&s->triggered, 0) ? RCLEM_FIRED : set_status(RCLEM_EMPTY);
+}
+
 bool rclem_slot_server_ready(int64_t h) {
   rclem_slot *s = lookup(h);
   if (!s || atomic_load(&s->kind) != RCLEM_CLIENT) return false;
@@ -1711,6 +1791,13 @@ int32_t rclem_slot_matched(int64_t h) {
                   : rcl_publisher_get_subscription_count(&s->rcl.publisher, &n);
   if (r != RCL_RET_OK) return fail_rcl("matched count"), -1;
   return (int32_t)n;
+}
+
+/* Whether the middleware applies the subscription's content filter. */
+bool rclem_slot_filtered(int64_t h) {
+  rclem_slot *s = lookup(h);
+  return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION &&
+         rcl_subscription_is_cft_enabled(&s->rcl.subscription);
 }
 
 /* When the message that the last take returned arrived (rmw's received_timestamp, ns since the

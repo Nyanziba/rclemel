@@ -121,6 +121,10 @@
  *               rmw keeps one callback per entity and kind, so a second watcher of the same kind
  *               is refused (events[] of the parent). Unchanged totals are EMPTY, so the
  *               take-then-wait loop cannot spin on an RMW that reports "taken" with nothing new.
+ * guard         No readiness source: rclem_slot_trigger sets `triggered` and notifies. The waiting
+ *               loop clears `triggered` (rclem_slot_take_trigger) before it parks, so `pending`
+ *               stays a hint, as for the other kinds. No rcl guard condition: nothing else waits on
+ *               it, and the wake word already does what one would.
  * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available. The first
  *               task parks on server_wake (shutdown completes it at once); a task that comes while
  *               another waits polls on its own (park_polling), sees closed within a poll, and a
@@ -206,6 +210,7 @@ typedef enum rclem_kind {
   RCLEM_CLIENT,
   RCLEM_TIMER,
   RCLEM_EVENT,
+  RCLEM_GUARD,
 } rclem_kind;
 
 /* The QoS events a slot can watch, mirrored by event_code in rcl.emel. The first three belong to a
@@ -223,7 +228,7 @@ typedef enum rclem_event_kind {
 
 /* What wakes a slot's waiter. */
 typedef enum rclem_readiness {
-  RCLEM_BY_NOTHING = 0, /* publishers, nodes */
+  RCLEM_BY_NOTHING = 0, /* publishers, nodes, guards */
   RCLEM_BY_RMW,         /* rmw on-new-data callback (Events) */
   RCLEM_BY_WAIT_SET,    /* the wait thread (WaitSet, or Events fallback) */
   RCLEM_BY_TIMERFD,     /* the slot's timerfd, watched by the runtime (Events timers) */
@@ -235,6 +240,7 @@ typedef enum rclem_readiness {
 #define RCLEM_EVENT_POLL_MS 100 /* WaitSet: see "qos event" */
 #define RCLEM_CHUNK 256
 #define RCLEM_MAX_CHUNKS 4096
+#define RCLEM_MAX_FILTER_PARAMS 100 /* rcl_subscription_options_set_content_filter_options */
 
 typedef struct rclem_waiter {
   _Atomic(em_task *) task;
@@ -303,6 +309,7 @@ typedef struct rclem_slot {
   rcl_timer_call_info_t timer_info;               /* last fire, runtime thread only */
   int timer_fd;                                   /* Events timers; -1 otherwise */
   uint32_t burst;                                 /* takes in a row, runtime thread only */
+  atomic_int triggered; /* guards: set by trigger, cleared by take_trigger */
   int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
   struct rclem_slot *parent;            /* event: its publisher or subscription */
@@ -367,6 +374,12 @@ int64_t rclem_subscription_open(int64_t node, const char *topic, const char *typ
                                 int32_t history, int32_t depth, int32_t reliability,
                                 int32_t durability, int64_t deadline_ms, int64_t lifespan_ms,
                                 int32_t liveliness, int64_t lease_ms);
+int64_t rclem_filtered_subscription_open(int64_t node, const char *topic, const char *type_name,
+                                         int32_t history, int32_t depth, int32_t reliability,
+                                         int32_t durability, int64_t deadline_ms,
+                                         int64_t lifespan_ms, int32_t liveliness, int64_t lease_ms,
+                                         const char *expression, const uint8_t *params,
+                                         size_t params_len);
 int64_t rclem_service_open(int64_t node, const char *name, const char *type_name, int32_t history,
                            int32_t depth, int32_t reliability, int32_t durability,
                            int64_t deadline_ms, int64_t lifespan_ms, int32_t liveliness,
@@ -377,6 +390,7 @@ int64_t rclem_client_open(int64_t node, const char *name, const char *type_name,
                           int64_t lease_ms);
 int64_t rclem_timer_open(int64_t node, int64_t period_ms);
 int64_t rclem_event_open(int64_t parent, int32_t kind);
+int64_t rclem_guard_open(int64_t node);
 void rclem_slot_close(int64_t slot);
 
 int32_t rclem_slot_publish(int64_t slot, const uint8_t *data, size_t len);
@@ -392,12 +406,15 @@ int64_t rclem_slot_timer_actual(int64_t slot);
 void rclem_slot_timer_cancel(int64_t slot);
 void rclem_slot_timer_reset(int64_t slot);
 bool rclem_slot_server_ready(int64_t slot);
+int32_t rclem_slot_trigger(int64_t slot);
+int32_t rclem_slot_take_trigger(int64_t slot);
 int32_t rclem_slot_matched(int64_t slot);
 int64_t rclem_slot_taken_at(int64_t slot);
 int32_t rclem_slot_take_event(int64_t slot);
 int32_t rclem_slot_event_kind(int64_t slot);
 int64_t rclem_slot_event_field(int64_t slot, int32_t index);
 int32_t rclem_slot_assert_liveliness(int64_t slot);
+bool rclem_slot_filtered(int64_t slot);
 void rclem_slot_park(int64_t slot, int64_t key, em_task *task);
 void rclem_slot_park_server(int64_t slot, em_task *task);
 

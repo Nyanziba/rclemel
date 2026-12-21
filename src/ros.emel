@@ -44,6 +44,7 @@ import Rcl.{
   RclError,
   Shutdown,
   Slot,
+  Subscription,
   SubscriptionSpec,
   TimerSpec,
   Wait,
@@ -236,6 +237,14 @@ pub fn latest[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclE
     }
   }
   Message.decode(cdr)
+}
+
+## The next message: opens a subscription of its own, waits for one message and closes the
+## subscription. Unlike `latest`, it never returns a message stored before the call, but under
+## transient_local QoS it returns the oldest one a publisher keeps. A time limit is
+## `Task.timeout(ms, || topic.once())`; the subscription closes however the wait ends.
+pub fn once[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclError {
+  with sub = Subscription[M](topic: topic.name, qos: topic.qos) { sub.take() }
 }
 
 ## How long ago the newest message arrived (by the middleware's receive time); None before the first

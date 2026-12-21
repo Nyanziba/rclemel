@@ -18,8 +18,11 @@ import Examples.TurtleRos
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import Rcl.{
   Client,
+  ContentFilter,
   Events,
   Executor,
+  FilteredSubscription,
+  GuardCondition,
   Node,
   Publisher,
   Rcl,
@@ -32,11 +35,15 @@ import Rcl.{
 import Rcl.Driven
 import Rcl.Driven.{Out, Table}
 import Rcl.Qos
-import StdMsgs.{StringMsg}
+import Ros
+import Ros.{Topic}
+import StdMsgs.{Int32, StringMsg}
 import TurtlesimMsgs.{Pose}
+import Std.Clock.{Clock}
 import Std.Console.{Console}
 import Std.Duration
 import Std.Process.{Args, Process}
+import Std.Task.{Task}
 
 fn main() {
   with Process {
@@ -58,6 +65,10 @@ fn main() {
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
+      Some("guard") -> guard_demo(executor_named(args.get(1)))
+      Some("numbers") -> numbers()
+      Some("numbers_above") -> numbers_above(executor_named(args.get(1)), Option.or(args.get(2), "5"))
+      Some("wait_one") -> wait_one(executor_named(args.get(1)))
       Some("stress_pub") -> Stress.flood(executor_named(args.get(1)))
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
@@ -71,7 +82,7 @@ fn main() {
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle|qos_watch[_ws] ...",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle|qos_watch[_ws] ...",
       )
     }
   }
@@ -118,6 +129,80 @@ fn client_waiting_forever() {
       }
     }
   }
+}
+
+## A task waits on a guard that is triggered three times, 100 ms apart, and goes on waiting until
+## Ctrl-C.
+fn guard_demo(executor: Executor) {
+  with Rcl(executor:), Node(name: "guard") {
+    ros <- Rcl.Ros
+    console <- Console
+    clock <- Clock
+    with guard = GuardCondition {
+      with tasks = Task.Group {
+        tasks.start(|| {
+          loop next(n: 1) {
+            woke = {
+              guard.wait()
+              True
+            } escape {
+              Shutdown -> False
+            }
+            if woke {
+              console.print_line("woke #{n}")
+              next(n + 1)
+            } else {
+              console.print_line("shut down while waiting")
+            }
+          }
+        })
+        List.each(List.range(1, 4), |_| {
+          clock.sleep(100)
+          guard.trigger()
+        })
+        ros.wait_for_shutdown()
+      }
+    }
+  }
+}
+
+## Publishes 0 to 9 on `numbers`, one every 20 ms, five times over.
+fn numbers() {
+  with Rcl(executor: Events), Node(name: "numbers") {
+    clock <- Clock
+    with out = Publisher[Int32](topic: "numbers", qos: Qos.keep_last(10)) {
+      clock.sleep(500)
+      List.each(List.range(0, 50), |i| {
+        out.publish(Int32(data: i % 10))
+        clock.sleep(20)
+      })
+    }
+  }
+}
+
+## Prints the numbers above `n` that arrive on `numbers` until Ctrl-C, as the middleware filters them.
+fn numbers_above(executor: Executor, n: String) {
+  with Rcl(executor:), Node(name: "numbers_above") {
+    console <- Console
+    filter = ContentFilter(expression: "data > %0", parameters: [n])
+    with above = FilteredSubscription[Int32](topic: "numbers", qos: Qos.keep_last(10), filter:) {
+      console.print_line("filtered by the middleware: #{above.is_filtered()}")
+      Rcl.each(above, |m| console.print_line("#{m.data}"))
+    }
+  }
+}
+
+## Waits up to 3 s for one message on `chatter` (`Ros.once`), prints it and ends.
+fn wait_one(executor: Executor) {
+  chatter: Topic[StringMsg] = Ros.topic("chatter")
+  Ros.run_on(executor, "wait_one", || {
+    console <- Console
+    Task.timeout(3000, || chatter.once()) match {
+      Some(m) -> console.print_line("got: #{m.data}")
+      None    -> console.print_line("nothing within 3 s")
+    }
+    Ros.shutdown()
+  })
 }
 
 # ---- C-driven nodes (docs/design/c-driven.md): C calls these through Rcl.Driven's entry adapters,
