@@ -14,6 +14,8 @@ step "emela test --target native (no ROS headers or libraries)"; env -u EMELA_CC
 check "native tests" "[ $c = 0 ]"
 step "./run.sh test"; ./run.sh test > test.log 2>&1; c=$?; tail -3 test.log; echo "exit $c"
 check "./run.sh test" "[ $c = 0 ]"
+step "web build: the browser entry on Rosbridge (js)"; (cd web && $E build --target js > web.log 2>&1); c=$?; tail -3 web.log; echo "exit $c"
+check "web build" "[ $c = 0 ]"
 step "native build with rcl"; ./run.sh build > build.log 2>&1; c=$?; echo "exit $c"
 grep -E "error|rcl_shim\.c" build.log | head -30
 ls -la target/emela/native/main 2>&1

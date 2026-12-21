@@ -2,6 +2,7 @@
 
 import BuiltinInterfaces
 import UniqueIdentifierMsgs
+import Std.Dynamic.{Decode, Encode}
 import Rcl.Cdr
 import Rcl.Interface
 
@@ -31,7 +32,7 @@ pub fn default_color() -> Color { Color(r: 0, g: 0, b: 0) }
 
 ## turtlesim_msgs/msg/Pose
 pub type Pose(x: Float, y: Float, theta: Float, linear_velocity: Float, angular_velocity: Float)
-  derive Eq, Show
+  derive Eq, Show, Encode, Decode
 
 impl Pose: Interface.Message {
   fn type_name() { Interface.TypeName(name: "turtlesim_msgs/msg/Pose") }

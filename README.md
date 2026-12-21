@@ -52,6 +52,26 @@ Callbacks run as tasks until Ctrl-C, and `Ros.simulate` runs the same body on Te
 (read-only; see [usage.md](docs/design/usage.md#parameters)). The design is
 in [docs/design/ros-api.md](docs/design/ros-api.md); `./run.sh run -- turtle_ros` runs the example.
 
+## In a browser: Rosbridge
+
+`Rosbridge(url:, codecs:)` is a third context beside `Rcl` and `TestRos`, for the js target. It
+speaks the rosbridge v2 protocol (JSON over WebSocket) to a `rosbridge_server`, so the same node code
+runs in a browser page and talks to native ROS nodes:
+
+```emela
+with Platform, Rosbridge(url: "ws://localhost:9090", codecs: JsonCodecs.all()), Node(name: "listener") {
+  with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+    Listener.listen(chatter)
+  }
+}
+```
+
+Messages cross as JSON, converted from and to CDR at the context's edge by one `JsonCodec` per type
+(`src/rcl/json_codec.emel`; the types derive `Encode` and `Decode`). `web/` is the browser entry:
+`cd web && emela build`, serve `web/` over HTTP, start `ros2 run rosbridge_server rosbridge_websocket`,
+open `index.html?rosbridge=ws://localhost:9090`. `./rosbridge_smoke.sh` runs the same build on Node
+against native nodes through a real rosbridge.
+
 ## Lifecycle nodes
 
 `Lifecycle.run(on_transition, body)` (`src/lifecycle.emel`) makes the current node a managed node.
@@ -110,6 +130,8 @@ message Pomes it depends on, builds it against rcl, and installs it for `ros2 ru
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first, and run with
   `TSAN_OPTIONS=suppressions=tools/tsan.supp` to mute rmw_fastrtps's own lock-order cycle.
+- `./rosbridge_smoke.sh` runs the web build of talker, listener and add_two_ints (on Node) against the
+  native ones through `rosbridge_server` (`ROSBRIDGE_SETUP`, `ROSBRIDGE_PORT`, `ROS_DOMAIN_ID`).
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
   It also refuses the on-new-data setters, so Events falls back to the wait thread.
 - `./leaks.sh` checks for leaks over open/close cycles and at shutdown: `EMELA_LEAK_CHECK` and

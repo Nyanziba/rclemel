@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>rclemel in the browser</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 2rem; max-width: 46rem; }
+  input { width: 18rem; }
+  button { margin-right: .4rem; }
+  pre { background: #111; color: #ddd; padding: 1rem; min-height: 16rem; overflow: auto; }
+</style>
+<h1>rclemel in the browser</h1>
+<p>The talker, listener and add_two_ints nodes of rclemel, the same Emela code as the native ones,
+  on the js target over rosbridge.</p>
+<p>rosbridge <input id="url"></p>
+<p>
+  <button data-node="listener">Listen</button>
+  <button data-node="talker">Talk</button>
+  <button data-node="add_server">Serve add_two_ints</button>
+  <button data-node="add_client">Call add_two_ints(2, 3)</button>
+  <button id="stop">Stop</button>
+</p>
+<pre id="out"></pre>
+<script type="module">
+  import * as app from "./target/emela/js/main.mjs";
+
+  const out = document.getElementById("out");
+  const url = document.getElementById("url");
+  url.value = new URLSearchParams(location.search).get("rosbridge") ?? `ws://${location.hostname || "localhost"}:9090`;
+  const line = (text) => { out.textContent += text + "\n"; out.scrollTop = out.scrollHeight; };
+  for (const level of ["log", "error"]) {
+    const original = console[level];
+    console[level] = (...xs) => { line(xs.join(" ")); original(...xs); };
+  }
+
+  const root = "./target/emela/js/emela_pomes/github.com/Nyanziba/rclemela@replace/rcl/rosbridge.mjs";
+  const bridge = await import(root);
+  document.getElementById("stop").onclick = () => bridge.shutdownAll();
+  for (const button of document.querySelectorAll("button[data-node]")) {
+    button.onclick = async () => {
+      const node = button.dataset.node;
+      line(`[${node}] started`);
+      line(`[${node}] ${await app[node](url.value, 2, 3)}`);
+    };
+  }
+</script>
+</html>
