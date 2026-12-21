@@ -103,9 +103,11 @@ message Pomes it depends on, builds it against rcl, and installs it for `ros2 ru
 
 - `./verify.sh` runs `emela check`, the tests on the js and native targets, the native build, gcc
   `-Wall -Wextra` on the shim and a smoke test over Fast DDS (`ROS_DOMAIN_ID`, 57 by default, SHM).
+  It exits 1 when a check fails.
 - `./stress.sh [rounds]` loads the wake protocol: cancels racing completions, SIGINT mid-stream, a
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
-  `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
+  `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first, and run with
+  `TSAN_OPTIONS=suppressions=tools/tsan.supp` to mute rmw_fastrtps's own lock-order cycle.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.
   It also refuses the on-new-data setters, so Events falls back to the wait thread.
 - `./leaks.sh` checks for leaks over open/close cycles and at shutdown: `EMELA_LEAK_CHECK` and
@@ -114,3 +116,7 @@ message Pomes it depends on, builds it against rcl, and installs it for `ros2 ru
   machine with rcl_lifecycle's through rclpy (`ROS_DOMAIN_ID=76`).
 - `./driven_smoke.sh` checks C-driven mode: the driver's structure, its command line, echo against
   demo_nodes_cpp and the turtle against turtlesim (`ROS_DOMAIN_ID=59`).
+- CI (`.github/workflows/ci.yml`) runs these scripts, and `driven_smoke.sh` where it exists, on
+  every pull request (drafts too) and on pushes to main, in the `ros:lyrical-ros-base` container on
+  `ROS_DOMAIN_ID` 42. A nightly run repeats `stress.sh` on a TSan build; run it by hand from the
+  Actions tab (workflow_dispatch).
