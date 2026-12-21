@@ -141,13 +141,19 @@ line per entity, fields separated by one space:
 
 ```text
 node <ros-node-name>
-publisher <topic> <type> <history> <depth> <reliability> <durability>
-subscription <topic> <type> <history> <depth> <reliability> <durability> <export>|-
+publisher <topic> <type> <qos>
+subscription <topic> <type> <qos> <export>|-
 every <period-ms> <latest-topic> <export>
+refused <topic>: <why>
 ```
 
+`<qos>` is eight fields: `<history> <depth> <reliability> <durability> <deadline-ms> <lifespan-ms>
+<liveliness> <lease-ms>`.
+
 `<type>` is `Message.type_name()` of the topic's Emela type, such as `turtlesim_msgs/msg/Pose`. The
-four QoS fields are the codes of `Rcl.Qos` that `rcl_shim.c` already reads. `Driven.each` writes
+QoS fields are the codes of `Rcl.Qos` that `rcl_shim.c` already reads (-1 for Unlimited), and C
+builds the whole profile from them, with no rmw default. A QoS that `Qos.check` refuses becomes a
+`refused` line, and C reports it and creates nothing. `Driven.each` writes
 `rclemel_on_message` as the export, `Driven.every` writes `rclemel_on_tick`, and
 `Driven.subscription` writes `-`. An `every` line skips ticks until the first sample arrives, so a
 handler never sees "no pose yet". C rejects a table with an unknown line, a duplicate topic, an

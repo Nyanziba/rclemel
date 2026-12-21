@@ -29,19 +29,19 @@ pub fn table(name: String, entries: List[Entry]) -> Table {
 
 pub fn publisher[M: Message](topic: Topic[M], qos: Qos) -> Entry {
   t: TypeName[M] = Message.type_name()
-  Entry(line: "publisher #{topic.name} #{t.name} #{qos_fields(qos)}")
+  entry(topic.name, qos, "publisher #{topic.name} #{t.name} #{qos_fields(qos)}")
 }
 
 ## A subscription whose latest sample the C driver keeps, for `every`.
 pub fn subscription[M: Message](topic: Topic[M], qos: Qos) -> Entry {
   t: TypeName[M] = Message.type_name()
-  Entry(line: "subscription #{topic.name} #{t.name} #{qos_fields(qos)} -")
+  entry(topic.name, qos, "subscription #{topic.name} #{t.name} #{qos_fields(qos)} -")
 }
 
 ## A subscription whose every sample goes to the `@entry(Driven.on_message)` fn.
 pub fn each[M: Message](topic: Topic[M], qos: Qos) -> Entry {
   t: TypeName[M] = Message.type_name()
-  Entry(line: "subscription #{topic.name} #{t.name} #{qos_fields(qos)} rclemel_on_message")
+  entry(topic.name, qos, "subscription #{topic.name} #{t.name} #{qos_fields(qos)} rclemel_on_message")
 }
 
 ## A timer that hands the latest sample of `latest` to the `@entry(Driven.on_tick)` fn every
@@ -112,8 +112,19 @@ fn record(t: String, text: String) -> Bytes {
   Bytes.append(tag(t), field(Bytes.encode_utf8(text)))
 }
 
+## A line for C, or a `refused` line that C reports instead of creating anything.
+fn entry(topic: String, qos: Qos, line: String) -> Entry {
+  Qos.check(qos) match {
+    Some(why) -> Entry(line: "refused #{topic}: #{why}")
+    None      -> Entry(line:)
+  }
+}
+
+## Every field of the profile, as the shim's qos_of takes them, so C fills in no default.
 fn qos_fields(qos: Qos) -> String {
-  "#{Qos.history_code(qos)} #{Qos.depth(qos)} #{Qos.reliability_code(qos)} #{Qos.durability_code(qos)}"
+  codes = "#{Qos.history_code(qos)} #{Qos.depth(qos)} #{Qos.reliability_code(qos)} #{Qos.durability_code(qos)}"
+  times = "#{Int64.to_string(Qos.deadline_ms(qos))} #{Int64.to_string(Qos.lifespan_ms(qos))}"
+  "#{codes} #{times} #{Qos.liveliness_code(qos)} #{Int64.to_string(Qos.lease_ms(qos))}"
 }
 
 fn tag(t: String) -> Bytes {
