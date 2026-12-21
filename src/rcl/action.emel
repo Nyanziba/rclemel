@@ -67,8 +67,9 @@ pub effect ServeAction[G, R, F] {
   fn answer_result(request: ResultRequest, answer: ResultAnswer) -> () fails Shutdown | RclError
   ## The answer to every result request for a goal that ended with `status` and `result`.
   fn result_answer(status: Int, result: R) -> ResultAnswer
-  ## The answer to a result request for a goal the server does not know: status UNKNOWN.
-  fn unknown_answer() -> ResultAnswer
+  ## The answer with `status` and an empty result: for a goal the server does not know (UNKNOWN)
+  ## and for a goal whose `execute` failed (ABORTED).
+  fn empty_answer(status: Int) -> ResultAnswer
   fn publish_status(status: GoalStatusArray) -> () fails Shutdown | RclError
   ## The feedback topic, for `GoalControl`.
   fn feedback_slot() -> Slot
@@ -84,8 +85,10 @@ pub type ResultRequest(goal_id: Bytes, header: Bytes)
 ## The encoded response to a result request.
 pub opaque type ResultAnswer(cdr: Bytes)
 
-## Sends goals `G` and receives results `R` and feedback `F`. Several tasks may send goals at once,
-## but one task at a time waits for feedback: use one client per goal whose feedback you follow.
+## Sends goals `G` and receives results `R` and feedback `F`. One task at a time may run `send` or
+## `feedback` on a client, as one task at a time may take from a subscription: a second is a defect
+## on `Rcl`. Use one client per goal whose feedback you follow. `send_goal` and `result` may run in
+## several tasks at once.
 pub effect CallAction[G, R, F] {
   ## Sends `goal` and waits until the server accepts it.
   suspend fn send_goal(goal: G) -> GoalHandle fails GoalRejected | Shutdown | CdrError | RclError
@@ -93,7 +96,9 @@ pub effect CallAction[G, R, F] {
   suspend fn feedback(goal: GoalHandle) -> F fails Shutdown | CdrError | RclError
   ## Asks for the result of `goal` and waits until the goal ends.
   suspend fn result(goal: GoalHandle) -> Outcome[R] fails Shutdown | CdrError | RclError
+  ## Whether the server's three services are available and its feedback topic is matched.
   fn is_server_ready() -> Bool
+  ## Waits until `is_server_ready` would be True.
   suspend fn wait_for_server() -> () fails Shutdown | RclError
 }
 
@@ -106,9 +111,10 @@ pub const CANCEL_WAIT_MS: Int = 1000
 ## How long a server keeps the result of a goal that ended, as rcl_action's default.
 pub const RESULT_TIMEOUT_MS: Int64 = 10000
 
-## Sends `goal`, runs `on_feedback` on each feedback for it, and returns how it ended. Interrupting
-## the task that runs it asks the server to cancel the goal and waits up to `CANCEL_WAIT_MS` for the
-## answer. A goal the server does not accept fails with `GoalRejected`.
+## Sends `goal`, runs `on_feedback` on each feedback for it, and returns how it ended. Feedback that
+## arrives after the result is dropped. Interrupting the task that runs it asks the server to cancel
+## the goal and waits up to `CANCEL_WAIT_MS` for the answer. A goal the server does not accept fails
+## with `GoalRejected`.
 pub fn send[G, R, F](client: use CallAction[G, R, F], goal: G, on_feedback: fn(F) -> ()) -> Outcome[R]
   fails GoalRejected | Shutdown | CdrError | RclError {
   handle = client.send_goal(goal)
@@ -134,9 +140,12 @@ pub fn cancel(goal: GoalHandle) -> Bool fails Shutdown | CdrError | RclError {
   request_cancel(goal.cancel_service, goal.goal_id)
 }
 
-## Serves goals until shutdown. `accept` decides each goal; `execute` runs each accepted goal in a
-## task of its own and returns how it ended. Every cancel request for a running goal is accepted:
-## `execute` sees it through `GoalControl.is_canceling`.
+## Serves goals until shutdown. `accept` decides each goal (a goal id the server already has is
+## rejected); `execute` runs each accepted goal in a task of its own and returns how it ended. Every
+## cancel request for a running goal is accepted: `execute` sees it through
+## `GoalControl.is_canceling`. A goal whose `execute` fails ends Aborted with an empty result, and
+## the server goes on. A request that cannot be decoded is dropped, and an answer that cannot be
+## sent (the client is gone) is dropped too.
 pub fn serve[G, R, F: Message + Cdr.Struct, E, U](
   server: use ServeAction[G, R, F],
   accept: fn(G) -> Bool,
@@ -145,31 +154,35 @@ pub fn serve[G, R, F: Message + Cdr.Struct, E, U](
   topic = server.feedback_slot()
   State.run(Goals(entries: Map.empty()), || {
     with tasks = Task.Group {
-      tasks.start(|| until_shutdown(|| answer_cancels(server)))
-      tasks.start(|| until_shutdown(|| answer_results(server)))
-      until_shutdown(|| {
+      tasks.start(|| serve_requests(|| answer_cancels(server)))
+      tasks.start(|| serve_requests(|| answer_results(server)))
+      serve_requests(|| {
         request = server.receive_goal()
         id = request.goal_id
         goal = request.goal
-        ok = accept(goal)
+        ok = !is_known(id) && accept(goal)
         stamp = now_stamp()
-        server.answer_goal(request, ok, stamp)
+        answering(|| server.answer_goal(request, ok, stamp))
         if ok {
           change(|g| admit(g, id, stamp))
-          server.publish_status(status_of())
+          publish(server)
           tasks.start(|| {
             change(|g| step(g, id, Execute))
-            server.publish_status(status_of())
-            outcome = with Executing(topic:, goal_id: id) { execute(goal) }
-            (event, result) = outcome match {
-              Succeeded(r) -> (Succeed, r)
-              Canceled(r) -> (Cancelled, r)
-              Aborted(r) -> (Abort, r)
+            publish(server)
+            ended = Exit.attempt(|| {
+              Some(with Executing(topic:, goal_id: id) { execute(goal) })
+            } escape {
+              Shutdown -> None
+            })
+            ended match {
+              Success(Some(Succeeded(r))) -> finish(server, id, Succeed, Some(r))
+              Success(Some(Canceled(r))) -> finish(server, id, Cancelled, Some(r))
+              Success(Some(Aborted(r))) -> finish(server, id, Abort, Some(r))
+              Success(None) -> ()
+              Failure(_) -> finish(server, id, Abort, None)
             }
-            change(|g| step(g, id, event))
-            answer = server.result_answer(status_code(phase_of(id)), result)
-            List.each(settle(id, answer), |waiting| server.answer_result(waiting, answer))
-            server.publish_status(status_of())
+          } escape {
+            Shutdown -> ()
           })
           ()
         }
@@ -207,6 +220,7 @@ fn next_phase(p: Phase, e: Event) -> Option[Phase] {
     (GoalCanceling, Cancelled) -> Some(GoalCanceled)
     (GoalCanceling, Succeed) -> Some(GoalSucceeded)
     (GoalCanceling, Abort) -> Some(GoalAborted)
+    # Not in rcl's table: rclcpp throws here, this server ends the goal Aborted.
     (GoalExecuting, Cancelled) -> Some(GoalAborted)
     _ -> None
   }
@@ -253,14 +267,13 @@ fn decide_cancel(g: Goals, request: GoalInfo) -> (CancelGoalResponse, List[Bytes
   })
   infos = List.map(cancelable, |k| GoalInfo(goal_id: Uuid(uuid: k), stamp: stamp_of(g, k)))
   id = request.goal_id.uuid
-  code = if !List.is_empty(cancelable) {
-    CANCEL_GOAL_RESPONSE_ERROR_NONE
-  } else if !is_zero_id(id) && !Map.contains(g.entries, id) {
+  by_id_only = !is_zero_id(id) && is_zero_time(request.stamp)
+  code = if by_id_only && !Map.contains(g.entries, id) {
     CANCEL_GOAL_RESPONSE_ERROR_UNKNOWN_GOAL_ID
-  } else if !is_zero_id(id) {
+  } else if by_id_only && List.is_empty(cancelable) {
     CANCEL_GOAL_RESPONSE_ERROR_GOAL_TERMINATED
   } else {
-    CANCEL_GOAL_RESPONSE_ERROR_REJECTED
+    CANCEL_GOAL_RESPONSE_ERROR_NONE
   }
   (CancelGoalResponse(return_code: code, goals_canceling: infos), cancelable)
 }
@@ -290,6 +303,11 @@ fn status_of() -> GoalStatusArray uses { State[Goals] } {
   status_array(st.get())
 }
 
+fn is_known(id: Bytes) -> Bool uses { State[Goals] } {
+  st <- State[Goals]
+  Map.contains(st.get().entries, id)
+}
+
 fn phase_of(id: Bytes) -> Phase uses { State[Goals] } {
   st <- State[Goals]
   Map.get(st.get().entries, id) |> Option.map(|e| e.phase) |> Option.or(GoalAborted)
@@ -299,7 +317,7 @@ fn settle(id: Bytes, answer: ResultAnswer) -> List[ResultRequest] uses { State[G
   st <- State[Goals]
   clock <- Clock
   g = st.get()
-  waiting = Map.get(g.entries, id) |> Option.map(|e| e.waiting) |> Option.or([])
+  waiting = Map.get(g.entries, id) |> Option.map(|e| List.reverse(e.waiting)) |> Option.or([])
   ended = now_ms(clock.now())
   entries = Map.update(g.entries, id, |found| found |> Option.map(|e| Entry(answer: Some(answer), ended_ms: ended, waiting: [], ..e)))
   st.set(Goals(entries:))
@@ -311,8 +329,29 @@ fn answer_cancels[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdow
   st <- State[Goals]
   (response, canceling) = decide_cancel(st.get(), request.info)
   change(|g| List.fold(canceling, from: g, f: |acc, id| step(acc, id, CancelGoal)))
-  server.answer_cancel(request, response)
-  server.publish_status(status_of())
+  answering(|| server.answer_cancel(request, response))
+  publish(server)
+}
+
+fn finish[G, R, F](server: use ServeAction[G, R, F], id: Bytes, event: Event, result: Option[R]) -> () fails Shutdown {
+  change(|g| step(g, id, event))
+  code = status_code(phase_of(id))
+  answer = result match {
+    Some(r) -> server.result_answer(code, r)
+    None -> server.empty_answer(code)
+  }
+  List.each(settle(id, answer), |waiting| answering(|| server.answer_result(waiting, answer)))
+  publish(server)
+}
+
+fn publish[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdown {
+  answering(|| server.publish_status(status_of()))
+}
+
+fn answering(f: fn() -> () fails Shutdown | RclError) -> () fails Shutdown {
+  f() escape {
+    RclError(_) -> ()
+  }
 }
 
 fn answer_results[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdown | CdrError | RclError {
@@ -320,8 +359,8 @@ fn answer_results[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdow
   change(|g| g)
   st <- State[Goals]
   Map.get(st.get().entries, request.goal_id) match {
-    None -> server.answer_result(request, server.unknown_answer())
-    Some(Entry(answer: Some(answer), ..)) -> server.answer_result(request, answer)
+    None -> answering(|| server.answer_result(request, server.empty_answer(GOAL_STATUS_STATUS_UNKNOWN)))
+    Some(Entry(answer: Some(answer), ..)) -> answering(|| server.answer_result(request, answer))
     Some(e) -> {
       queued = Entry(waiting: [request, ..e.waiting], ..e)
       st.set(Goals(entries: Map.insert(st.get().entries, request.goal_id, queued)))
@@ -329,13 +368,14 @@ fn answer_results[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdow
   }
 }
 
-fn until_shutdown[E, U](f: fn() -> () fails Shutdown | E uses { U }) -> () fails E uses { U } {
+fn serve_requests[E, U](f: fn() -> () fails Shutdown | CdrError | E uses { U }) -> () fails E uses { U } {
   loop next() {
     go_on = {
       f()
       True
     } escape {
       Shutdown -> False
+      CdrError(_) -> True
     }
     if go_on { next() } else { () }
   }
@@ -428,9 +468,9 @@ pub handler ActionServer[G: Message + Cdr.Struct, R: Message + Cdr.Struct, F: Me
 
   fn result_answer(status, result) { ResultAnswer(cdr: Cdr.finish(Cdr.writer().write_u8(status).write_struct(result))) }
 
-  fn unknown_answer() {
+  fn empty_answer(status) {
     zero: R = Cdr.Struct.zero()
-    ResultAnswer(cdr: Cdr.finish(Cdr.writer().write_u8(GOAL_STATUS_STATUS_UNKNOWN).write_struct(zero)))
+    ResultAnswer(cdr: Cdr.finish(Cdr.writer().write_u8(status).write_struct(zero)))
   }
 
   fn publish_status(status) {
@@ -440,6 +480,8 @@ pub handler ActionServer[G: Message + Cdr.Struct, R: Message + Cdr.Struct, F: Me
 
   fn feedback_slot() { self.feedback_topic }
 }
+
+const MATCH_POLL_MS: Int = 50
 
 const CANCEL_TYPE: String = "action_msgs/srv/CancelGoal"
 
@@ -566,14 +608,27 @@ pub handler ActionClient[G: Message + Cdr.Struct, R: Message + Cdr.Struct, F: Me
 
   fn is_server_ready() {
     port <- Port
-    port.server_ready(self.goal_service) && port.server_ready(self.cancel_service) && port.server_ready(self.result_service)
+    services = port.server_ready(self.goal_service) && port.server_ready(self.cancel_service) && port.server_ready(self.result_service)
+    matched = port.matched(self.feedback_topic) escape { _ -> 0 }
+    services && matched > 0
   }
 
   suspend fn wait_for_server(resume) {
+    port <- Port
     waits <- Wait
+    clock <- Clock
     waits.wait_server(self.goal_service)
     waits.wait_server(self.cancel_service)
     waits.wait_server(self.result_service)
+    topic = self.feedback_topic
+    loop next() {
+      if port.matched(topic) > 0 {
+        ()
+      } else {
+        clock.sleep(MATCH_POLL_MS)
+        next()
+      }
+    }
     resume(())
   }
 }

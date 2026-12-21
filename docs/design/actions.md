@@ -26,7 +26,9 @@ with fib = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name:
 
 - `Action.serve` is the server loop, like `Rcl.serve`. `accept` decides each goal. `execute` runs each
   accepted goal in its own task and returns `Succeeded`, `Canceled` or `Aborted` with the result.
-  It ends normally at shutdown.
+  It ends normally at shutdown. A goal whose `execute` fails ends Aborted with an empty result, and
+  the server goes on. A request that does not decode is dropped, and so is an answer the client is
+  no longer there to take. rclcpp logs both.
 - Inside `execute`, `GoalControl[F]` publishes feedback and says whether a cancel request was
   accepted. The server accepts every cancel request for a goal that is still running, so `execute`
   decides how to stop.
@@ -37,6 +39,10 @@ with fib = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name:
   waits up to `CANCEL_WAIT_MS` (1 s) for the answer.
 - `send_goal`, `feedback` and `result` on `CallAction` and `Action.cancel` are the steps of `send`
   for callers that want them one at a time.
+- One task at a time may run `send` on a client, the rule for every subscription. A second is a
+  defect on `Rcl`. `send_goal` and `result` may run in several tasks at once.
+- `wait_for_server` waits for the three services and for a publisher on the feedback topic, as
+  `rcl_action_server_is_available` does for the feedback and status topics.
 
 ## The shape
 
@@ -49,8 +55,12 @@ with the wake protocol it already has.
 rcl_action also keeps the server's goal bookkeeping. Here that is the `Goals` table in
 `State[Goals]`:
 
-- `next_phase` is `rcl_action_transition_goal_state` as a match table.
-- `named_by` and `decide_cancel` are `rcl_action_process_cancel_request`, with rclcpp's return codes.
+- `next_phase` is `rcl_action_transition_goal_state` as a match table, with one more row. A goal
+  that returns `Canceled` without a cancel request ends Aborted, where rclcpp throws.
+- `named_by` and `decide_cancel` are `rcl_action_process_cancel_request`. Only a request by goal id
+  alone can answer UNKNOWN_GOAL_ID or GOAL_TERMINATED. Every other request answers ERROR_NONE, even
+  when it names no goal.
+- A goal id that the server already has is rejected, as `rcl_action_accept_new_goal` refuses it.
 - `status_array` is `rcl_action_get_goal_status_array`.
 - `expire` drops results after `RESULT_TIMEOUT_MS` (10 s, rcl_action's default).
 
@@ -87,18 +97,34 @@ B won. The wire is the same, because rcl_action is these five entities. A still 
 `Goals` in Emela, because TestRos has no rcl. So A is B plus a second copy of the state machine in C,
 around 15 new `Port` operations, and changes to the wake protocol, `wait_main` and `slot_close`. Many
 branches edit those parts of the shim at once. Taken from A: the names, types and QoS that
-rcl_action uses, and its cancel policy and expiry, copied exactly.
+rcl_action uses, and its cancel policy and expiry.
+
+One thing A gives for free is missing here. rcl_action resolves the action name with
+`rcl_node_resolve_name` before it appends `/_action/...`, so `-r fibonacci:=other` remaps an rclcpp
+action. Here each of the five names is resolved on its own, so namespaces work but a remapping rule
+for the action name does not. Fixing it needs one shim call that resolves a name.
 
 ## Tradeoffs accepted
 
 - We accept one waiter for feedback per client, the rule for every subscription. Two goals that
   both follow feedback need two clients. In exchange, the client needs no feedback table in C.
-- We accept that a cancel request can lose to the goal request. A `send` interrupted before the goal
-  response arrives does not cancel the goal (rclcpp cannot either). Once the goal is accepted, the
-  interrupt cancels it.
+- We accept that a `send` interrupted before the goal response arrives does not cancel the goal.
+  Once the goal is accepted, the interrupt cancels it. rclcpp could cancel such a goal only by
+  stamp or with cancel-all.
 - We accept that the server accepts every cancel request. A policy callback is one more parameter
   of `serve` once a node needs one.
 - We accept that `Rcl.Action` imports the generated `ActionMsgs`, `BuiltinInterfaces` and
   `UniqueIdentifierMsgs` modules. A standalone Pome of `action_msgs` (the `pomes` layout) would
   duplicate them.
 - We accept that the client does not subscribe to `status`. `result` reports how a goal ended.
+- We accept that results expire on the next event after `RESULT_TIMEOUT_MS`, not on a timer. An
+  idle server keeps a finished goal in its latched status until the next request.
+
+## Verification
+
+- `test/action_test.emel` runs the server and client on TestRos: feedback and results, rejection,
+  cancel by interrupt, by id and for all goals, late and waiting result requests, expiry, a failing
+  `execute`, a duplicate goal id, and shutdown while a goal waits.
+- `./action_smoke.sh` (after `./run.sh build`) runs the Fibonacci example on Events and WaitSet over
+  Fast DDS against `ros2 action send_goal`, `ros2 action info`, rclcpp's action server and client
+  (`test/action_peers`, built with colcon), and the latched `status` topic.
