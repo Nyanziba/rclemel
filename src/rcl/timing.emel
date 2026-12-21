@@ -1,0 +1,438 @@
+# Rcl.Timing: how long each handler run takes, measured by a layer, with no change to node code.
+#
+#   {"executor": "events", "layers": [{"timing": {"topic": "/rclemel/timing", "period_ms": 1000}}]}
+#
+# A handler run starts when `take`, `take_request` or `fire` returns something, and ends at the next
+# of those calls on the same entity: the wait for the next message when the queue is empty, the next
+# take in a burst. So `each`, `every` and `serve` are measured from outside, decode and any wait
+# inside the handler included. A run is named `node/topic`, `node/service` or `node/timer_<ms>ms`.
+#
+# Code that wants finer spans names them, nested:
+#
+#   Rcl.each(chatter, |msg| {
+#     with Timing("parse") { ... with Timing("fit") { ... } }
+#   })
+#
+# gives `parse` and `parse/fit`. Without a timing layer, `Timing` measures nothing.
+#
+# At the end of the first run after each `period_ms`, the layer publishes what it measured since the
+# last publish as a
+# diagnostic_msgs/msg/DiagnosticArray: one status per path, sorted, with `count`, `mean_ns`, `max_ns`
+# and `last_ns`. ROS messages cannot nest, so the tree is in the `/` of the names, the convention
+# that rqt_robot_monitor shows as a tree. The publisher belongs to the first node the program opens.
+
+import Std.Clock.{Clock}
+import Std.Instant
+import Std.Map
+import Std.Map.{Map}
+import Std.Process.{Stderr}
+import Std.State.{State}
+import DiagnosticMsgs.{DiagnosticArray, DiagnosticStatus, Header, KeyValue, Time}
+import Rcl.{
+  ClientSpec,
+  FilteredSubscriptionSpec,
+  GuardSpec,
+  NodeId,
+  Port,
+  PublisherSpec,
+  RclError,
+  ServiceSpec,
+  Shutdown,
+  Slot,
+  Spec,
+  SubscriptionSpec,
+  TimerSpec,
+}
+import Rcl.Interface.{Message}
+import Rcl.Qos
+
+## The clocks the timing layer reads.
+pub effect Stopwatch {
+  ## A clock in nanoseconds, for durations.
+  fn now_ns() -> Int64
+  ## `Clock` in milliseconds since the Unix epoch, for the message header.
+  fn wall_ms() -> Int64
+}
+
+## The host's monotonic clock, for `Rcl`.
+pub handler SteadyStopwatch: Stopwatch {
+  fn now_ns() { steady_ns() }
+
+  fn wall_ms() {
+    clock <- Clock
+    Instant.to_unix_milliseconds(clock.now())
+  }
+}
+
+## `Clock` in nanoseconds. On TestRos the time is virtual, so durations in a test are exact.
+pub handler ClockStopwatch: Stopwatch {
+  fn now_ns() {
+    clock <- Clock
+    Instant.to_unix_milliseconds(clock.now()) * 1000000
+  }
+
+  fn wall_ms() {
+    clock <- Clock
+    Instant.to_unix_milliseconds(clock.now())
+  }
+}
+
+## The spans that code names. `Layers.stack` always provides it, so `Timing` compiles under every
+## config.
+pub effect Measure {
+  ## The path of a span named `name` that starts here.
+  fn scope(name: String) -> String
+  fn now_ns() -> Int64
+  fn record(path: String, ns: Int64) -> ()
+}
+
+## A span that lasts as long as its `with`. Nested spans give paths `outer/inner`.
+pub handler Timing(path: String, start_ns: Int64): Measure {
+  init(name: String) {
+    m <- Measure
+    Self(path: m.scope(name), start_ns: m.now_ns())
+  }
+
+  release {
+    m <- Measure
+    m.record(self.path, m.now_ns() - self.start_ns)
+  }
+
+  fn scope(name) { "#{self.path}/#{name}" }
+
+  fn now_ns() {
+    outer <- Measure
+    outer.now_ns()
+  }
+
+  fn record(path, ns) {
+    outer <- Measure
+    outer.record(path, ns)
+  }
+}
+
+## `Measure` with no timing layer: spans cost a call and record nothing.
+pub handler Unmeasured: Measure {
+  fn scope(name) { name }
+
+  fn now_ns() { 0 }
+
+  fn record(_path, _ns) { () }
+}
+
+## Runs `body` inside the timing layer, which publishes on `topic` once a run ends `period_ms` or more
+## after the last publish.
+pub fn timed[A, E, R](
+  topic: String,
+  period_ms: Int,
+  body: fn() -> A fails E uses { Port, Measure, R },
+) -> A
+  fails E
+  uses { Port, Stopwatch, Stderr, R } {
+  start = Timings(out: None, nodes: [], sources: [], running: [], stats: Map.empty(), since_ns: 0)
+  (value, _) = State.run(
+    start,
+    || with TimingLayer(topic:, period_ns: Int64.from_int(period_ms) * 1000000) { body() },
+  )
+  value
+}
+
+type Stat(count: Int, total_ns: Int64, max_ns: Int64, last_ns: Int64)
+
+## `out` is the publisher and the node it belongs to. `sources` names the entities whose takes are
+## handler runs; `running` holds the start of each run in progress, by entity.
+type Timings(
+  out: Option[(NodeId, Slot)],
+  nodes: List[(NodeId, String)],
+  sources: List[(Slot, String)],
+  running: List[(Slot, Int64)],
+  stats: Map[String, Stat],
+  since_ns: Int64,
+)
+
+const DIAGNOSTIC_ARRAY: String = "diagnostic_msgs/msg/DiagnosticArray"
+
+handler TimingLayer(topic: String, period_ns: Int64): Port + Measure {
+  init(topic: String, period_ns: Int64) { Self(topic:, period_ns:) }
+
+  fn open_node(name) {
+    outer <- Port
+    st <- State[Timings]
+    watch <- Stopwatch
+    node = outer.open_node(name)
+    t = st.get()
+    out = t.out match {
+      Some(o) -> Some(o)
+      None -> publisher(node, self.topic)
+    }
+    since_ns = if t.out == None { watch.now_ns() } else { t.since_ns }
+    st.set(Timings(out:, nodes: [(node, name), ..t.nodes], since_ns:, ..t))
+    node
+  }
+
+  fn close_node(node) {
+    outer <- Port
+    st <- State[Timings]
+    st.get().out match {
+      Some((owner, slot)) where owner == node -> {
+        flush(slot)
+        outer.close(slot)
+        st.update(|t| Timings(out: None, ..t))
+      }
+      _ -> ()
+    }
+    st.update(|t| Timings(nodes: List.filter(t.nodes, |(n, _)| n != node), ..t))
+    outer.close_node(node)
+  }
+
+  fn open(node, spec) {
+    outer <- Port
+    st <- State[Timings]
+    slot = outer.open(node, spec)
+    source(spec) match {
+      Some(label) -> st.update(|t| {
+        owner = List.find(t.nodes, |(n, _)| n == node)
+          |> Option.map(|(_, name)| name)
+          |> Option.or("?")
+        Timings(sources: [(slot, "#{owner}/#{label}"), ..t.sources], ..t)
+      })
+      None -> ()
+    }
+    slot
+  }
+
+  fn close(slot) {
+    outer <- Port
+    st <- State[Timings]
+    st.update(|t| {
+      Timings(
+        sources: List.filter(t.sources, |(s, _)| s != slot),
+        running: List.filter(t.running, |(s, _)| s != slot),
+        ..t,
+      )
+    })
+    outer.close(slot)
+  }
+
+  fn publish(slot, cdr) {
+    outer <- Port
+    outer.publish(slot, cdr)
+  }
+
+  fn take(slot, capped) {
+    outer <- Port
+    end_run(slot, self.period_ns)
+    got = outer.take(slot, capped)
+    if got != None { start_run(slot) }
+    got
+  }
+
+  fn take_request(slot) {
+    outer <- Port
+    end_run(slot, self.period_ns)
+    got = outer.take_request(slot)
+    if got != None { start_run(slot) }
+    got
+  }
+
+  fn send_response(slot, header, cdr) {
+    outer <- Port
+    outer.send_response(slot, header, cdr)
+  }
+
+  fn send_request(slot, cdr) {
+    outer <- Port
+    outer.send_request(slot, cdr)
+  }
+
+  fn take_response(slot, seq) {
+    outer <- Port
+    outer.take_response(slot, seq)
+  }
+
+  fn fire(slot) {
+    outer <- Port
+    end_run(slot, self.period_ns)
+    got = outer.fire(slot)
+    if got != None { start_run(slot) }
+    got
+  }
+
+  fn cancel_timer(slot) {
+    outer <- Port
+    outer.cancel_timer(slot)
+  }
+
+  fn reset_timer(slot) {
+    outer <- Port
+    outer.reset_timer(slot)
+  }
+
+  fn server_ready(slot) {
+    outer <- Port
+    outer.server_ready(slot)
+  }
+
+  fn matched(slot) {
+    outer <- Port
+    outer.matched(slot)
+  }
+
+  fn taken_at(slot) {
+    outer <- Port
+    outer.taken_at(slot)
+  }
+
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    outer.take_trigger(slot)
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
+  }
+
+  fn scope(name) { name }
+
+  fn now_ns() {
+    watch <- Stopwatch
+    watch.now_ns()
+  }
+
+  fn record(path, ns) {
+    st <- State[Timings]
+    st.update(|t| add(t, path, ns))
+  }
+}
+
+## The publisher of the stats on `node`. If it cannot open (a bad topic name), the node opens anyway
+## and the stats wait for the next node: measuring must not make node code fail.
+fn publisher(node: NodeId, topic: String) -> Option[(NodeId, Slot)] uses { Port, Stderr } {
+  port <- Port
+  {
+    Some((node, port.open(node, PublisherSpec(topic:, type_name: DIAGNOSTIC_ARRAY, qos: Qos.keep_last(10)))))
+  } escape {
+    Shutdown -> None
+    RclError(message:) -> {
+      stderr <- Stderr
+      stderr.print_line("[timing] cannot publish on #{topic}: #{message}")
+      None
+    }
+  }
+}
+
+fn source(spec: Spec) -> Option[String] {
+  spec match {
+    SubscriptionSpec(topic:, ..) -> Some(relative(topic))
+    FilteredSubscriptionSpec(topic:, ..) -> Some(relative(topic))
+    ServiceSpec(name:, ..)       -> Some(relative(name))
+    TimerSpec(period_ms:)        -> Some("timer_#{period_ms}ms")
+    PublisherSpec(..)            -> None
+    ClientSpec(..)               -> None
+    GuardSpec                    -> None
+  }
+}
+
+fn relative(name: String) -> String {
+  String.split(name, "/") |> List.filter(|part| part != "") |> String.join("/")
+}
+
+fn start_run(slot: Slot) -> () uses { State[Timings], Stopwatch } {
+  st <- State[Timings]
+  watch <- Stopwatch
+  now = watch.now_ns()
+  st.update(|t| {
+    if List.any(t.sources, |(s, _)| s == slot) {
+      Timings(running: [(slot, now), ..t.running], ..t)
+    } else {
+      t
+    }
+  })
+}
+
+## Ends the run in progress on `slot`, if any, and publishes when the period is over.
+fn end_run(slot: Slot, period_ns: Int64) -> () uses { State[Timings], Stopwatch, Port, Stderr } {
+  st <- State[Timings]
+  watch <- Stopwatch
+  t = st.get()
+  List.find(t.running, |(s, _)| s == slot) match {
+    None -> ()
+    Some((_, start)) -> {
+      now = watch.now_ns()
+      path = List.find(t.sources, |(s, _)| s == slot) |> Option.map(|(_, p)| p) |> Option.or("?")
+      st.set(
+        add(Timings(running: List.filter(t.running, |(s, _)| s != slot), ..t), path, now - start),
+      )
+      t.out match {
+        Some((_, out)) where now - t.since_ns >= period_ns -> flush(out)
+        _                                                  -> ()
+      }
+    }
+  }
+}
+
+fn add(t: Timings, path: String, ns: Int64) -> Timings {
+  stat = Map.get(t.stats, path) match {
+    Some(s) -> Stat(
+      count: s.count + 1,
+      total_ns: s.total_ns + ns,
+      max_ns: Int64.max(s.max_ns, ns),
+      last_ns: ns,
+    )
+    None -> Stat(count: 1, total_ns: ns, max_ns: ns, last_ns: ns)
+  }
+  Timings(stats: Map.insert(t.stats, path, stat), ..t)
+}
+
+## Publishes the stats since the last publish and starts a new period. Measuring must not change what
+## the node does, so a failed publish is dropped: silently after shutdown, with a line otherwise.
+fn flush(out: Slot) -> () uses { State[Timings], Stopwatch, Port, Stderr } {
+  st <- State[Timings]
+  watch <- Stopwatch
+  port <- Port
+  t = st.get()
+  st.set(Timings(stats: Map.empty(), since_ns: watch.now_ns(), ..t))
+  if !Map.is_empty(t.stats) {
+    ms = watch.wall_ms()
+    stamp = Time(sec: Int64.to_int(ms / 1000), nanosec: Int64.to_int(ms % 1000) * 1000000)
+    status = List.map(Map.to_list(t.stats), |(path, s)| {
+      DiagnosticStatus(
+        level: 0,
+        name: path,
+        message: "",
+        hardware_id: "",
+        values: [
+          KeyValue(key: "count", value: "#{s.count}"),
+          KeyValue(key: "mean_ns", value: "#{s.total_ns / Int64.from_int(s.count)}"),
+          KeyValue(key: "max_ns", value: "#{s.max_ns}"),
+          KeyValue(key: "last_ns", value: "#{s.last_ns}"),
+        ],
+      )
+    })
+    cdr = DiagnosticArray(header: Header(stamp:, frame_id: ""), status:).encode()
+    {
+      port.publish(out, cdr)
+    } escape {
+      Shutdown -> ()
+      RclError(message:) -> {
+        stderr <- Stderr
+        stderr.print_line("[timing] publish failed: #{message}")
+      }
+    }
+  }
+}
+
+@external(c, "./steady_clock.c", "rclem_steady_ns")
+@external(js, "./steady_clock.mjs", "steadyNs")
+fn steady_ns() -> Int64
