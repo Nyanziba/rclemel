@@ -5,10 +5,13 @@
 //   bench ping <size> <rate_hz> <count> <warmup> <drain_ms>   round trips through an echo node
 //   bench echo | echo_raw | rcl_echo                          bench/ping -> bench/pong
 //   bench pub <size> <rate_hz> <count> <warmup>               bench/oneway; rate 0 is back to back
-//   bench sub <size> <count> <warmup> <idle_ms>               latency of each message
+//   bench sub <size> <count> <warmup>                         latency of each message, until count or SIGINT
 //   bench stages <size> <iters>                               serialize, publish, rcl, rmw costs
 //   bench sink                                                takes bench/oneway until SIGINT
+//   bench pubcall <size> <count> <rate_hz> <depth> [topic]    time of each rcl serialized publish (#48)
+//   bench stall_reader [topic]                                KEEP_ALL subscriber that never takes (#48)
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -41,6 +44,23 @@ static int64_t now_ns() {
   timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+}
+
+static int64_t cpu_ns() {
+  timespec t;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+  return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+}
+
+static long rss_kb() {
+  FILE *f = std::fopen("/proc/self/status", "r");
+  if (!f) return -1;
+  char buf[256];
+  long kb = -1;
+  while (std::fgets(buf, sizeof buf, f))
+    if (std::sscanf(buf, "VmRSS: %ld", &kb) == 1) break;
+  std::fclose(f);
+  return kb;
 }
 
 static rclcpp::QoS qos() { return rclcpp::QoS(rclcpp::KeepLast(16)).reliable().durability_volatile(); }
@@ -129,7 +149,7 @@ static int ping(int argc, char **argv) {
     last_ns = t;
     received++;
   });
-  Spinner spin(node);
+  auto spin = std::make_unique<Spinner>(node);
   int64_t deadline = now_ns() + 10000000000LL;
   while ((pub->get_subscription_count() == 0 || sub->get_publisher_count() == 0) && now_ns() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -153,6 +173,7 @@ static int ping(int argc, char **argv) {
   int64_t sent_ns = now_ns();
   while (received < count && now_ns() - sent_ns < drain_ms * 1000000LL && rclcpp::ok())
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  spin.reset();  // no callback writes rtt or the counters past this point
   std::vector<int64_t> got;
   for (int64_t r : rtt)
     if (r >= 0) got.push_back(r);
@@ -243,49 +264,132 @@ static int publish(int argc, char **argv) {
   auto pub = node->create_publisher<Msg>("bench/oneway", qos());
   std::this_thread::sleep_for(std::chrono::milliseconds(SETTLE_MS));
   Msg m = payload(size, false);
-  int64_t start = now_ns();
+  long failed = 0;
+  int64_t start = now_ns(), t0 = 0, cpu0 = 0;
   for (long i = 0; i < warmup + count && rclcpp::ok(); i++) {
     pace(start, rate, i);
-    if (i == warmup) line("begin");
+    if (i == warmup) {
+      line("begin");
+      t0 = now_ns();
+      cpu0 = cpu_ns();
+    }
     stamp(m, i, now_ns());
-    pub->publish(m);
+    try {
+      pub->publish(m);
+    } catch (const rclcpp::exceptions::RCLError &) {
+      failed++;
+    }
   }
+  int64_t wall = now_ns() - t0, cpu = cpu_ns() - cpu0;
   line("end");
+  std::ostringstream o;
+  o << R"({"role":"pub","sent":)" << count << R"(,"failed":)" << failed << R"(,"wall_ns":)" << wall
+    << R"(,"cpu_ns":)" << cpu << R"(,"rss_kb":)" << rss_kb() << "}";
+  line(o.str());
   std::this_thread::sleep_for(std::chrono::milliseconds(SETTLE_MS));
   return 0;
 }
 
+// Takes until `count` messages after the warmup have arrived, or until SIGINT, then prints each
+// one's sequence number and latency. A message of the wrong size counts as bad and gives no latency.
 static int subscribe(int argc, char **argv) {
   size_t size = arg(argc, argv, 2);
-  long count = arg(argc, argv, 3), warmup = arg(argc, argv, 4), idle_ms = arg(argc, argv, 5);
+  long count = arg(argc, argv, 3), warmup = arg(argc, argv, 4);
   auto node = std::make_shared<rclcpp::Node>("bench_sub");
-  std::vector<int64_t> lat;
+  std::vector<int64_t> seqs, lat;
+  seqs.reserve(count);
   lat.reserve(count);
   long bad = 0;
-  int64_t max_seq = -1, first_ns = 0, last_ns = 0, heard_ns = now_ns();
+  int64_t first_ns = 0, last_ns = 0, cpu_first = 0, cpu_last = 0;
   auto sub = node->create_subscription<Msg>("bench/oneway", qos(), [&](const Msg &m) {
     int64_t t = now_ns();
-    heard_ns = t;
     if (m.data.size() < STAMP) {
       bad++;
       return;
     }
     int64_t seq = read_i64(m, 0);
     if (seq < warmup) return;
-    if (m.data.size() != size) bad++;
-    if (lat.empty()) first_ns = t;
+    if (m.data.size() != size) {
+      bad++;
+      return;
+    }
+    if (lat.empty()) {
+      first_ns = t;
+      cpu_first = cpu_ns();
+    }
     last_ns = t;
-    max_seq = std::max(max_seq, seq);
+    cpu_last = cpu_ns();
+    seqs.push_back(seq);
     lat.push_back(t - read_i64(m, 8));
   });
   rclcpp::executors::SingleThreadedExecutor exec;
   exec.add_node(node);
-  while (rclcpp::ok() && long(lat.size()) < count && now_ns() - heard_ns < idle_ms * 1000000LL)
-    exec.spin_some(std::chrono::milliseconds(10));
+  while (rclcpp::ok() && long(lat.size()) < count) exec.spin_once(std::chrono::milliseconds(100));
+  int64_t cpu = cpu_last - cpu_first;
   std::ostringstream o;
-  o << R"({"role":"sub","got":)" << lat.size() << R"(,"bad":)" << bad << R"(,"max_seq":)" << max_seq
-    << R"(,"first_ns":)" << first_ns << R"(,"last_ns":)" << last_ns << R"(,"lat_ns":[)" << join(lat) << "]}";
+  o << R"({"role":"sub","got":)" << lat.size() << R"(,"bad":)" << bad << R"(,"first_ns":)" << first_ns
+    << R"(,"last_ns":)" << last_ns << R"(,"cpu_ns":)" << cpu << R"(,"rss_kb":)" << rss_kb()
+    << R"(,"seq":[)" << join(seqs) << R"(],"lat_ns":[)" << join(lat) << "]}";
   line(o.str());
+  return 0;
+}
+
+// #48, the doc's first two measurements: the time of each rcl_publish_serialized_message, the call
+// the C shim makes, to a matched subscriber. `depth` 0 is KEEP_ALL, whose resource limits only an
+// XML profile sets (bench/stall_profile.xml); rmw turns a write that times out into an error.
+static int pubcall(int argc, char **argv) {
+  size_t size = arg(argc, argv, 2);
+  long count = arg(argc, argv, 3), rate = arg(argc, argv, 4), depth = arg(argc, argv, 5);
+  std::string topic = argc > 6 ? argv[6] : "bench/oneway";
+  auto node = std::make_shared<rclcpp::Node>("bench_pubcall");
+  rclcpp::QoS q = depth > 0 ? rclcpp::QoS(rclcpp::KeepLast(depth)) : rclcpp::QoS(rclcpp::KeepAll());
+  auto pub = node->create_publisher<Msg>(topic, q.reliable().durability_volatile());
+  int64_t deadline = now_ns() + 10000000000LL;
+  while (pub->get_subscription_count() == 0 && now_ns() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  if (pub->get_subscription_count() == 0) {
+    line(R"({"role":"pubcall","error":"no subscriber matched in 10 s"})");
+    return 3;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  Msg m = payload(size, false);
+  rclcpp::Serialization<Msg> ser;
+  rclcpp::SerializedMessage cdr;
+  ser.serialize_message(&m, &cdr);
+  rcl_publisher_t *rp = pub->get_publisher_handle().get();
+  const rcl_serialized_message_t &raw = cdr.get_rcl_serialized_message();
+  std::vector<int64_t> call_ns, failed_ns;
+  std::string first_error;
+  int64_t start = now_ns();
+  for (long i = 0; i < count && rclcpp::ok(); i++) {
+    pace(start, rate, i);
+    int64_t t0 = now_ns();
+    rcl_ret_t r = rcl_publish_serialized_message(rp, &raw, nullptr);
+    int64_t dt = now_ns() - t0;
+    call_ns.push_back(dt);
+    if (r != RCL_RET_OK) {
+      failed_ns.push_back(dt);
+      if (first_error.empty()) first_error = rcl_get_error_string().str;
+      rcl_reset_error();
+    }
+  }
+  std::string esc;
+  for (char c : first_error) esc += (c == '"' || c == '\\') ? ' ' : c;
+  std::ostringstream o;
+  o << R"({"role":"pubcall","size":)" << size << R"(,"depth":)" << depth << R"(,"failed":)"
+    << failed_ns.size() << R"(,"first_error":")" << esc << R"(","failed_ns":[)" << join(failed_ns)
+    << R"(],"call_ns":[)" << join(call_ns) << "]}";
+  line(o.str());
+  return 0;
+}
+
+// A KEEP_ALL subscriber that never takes, so its reader history fills and stops acknowledging.
+static int stall_reader(int argc, char **argv) {
+  std::string topic = argc > 2 ? argv[2] : "bench/stall";
+  auto node = std::make_shared<rclcpp::Node>("bench_stall_reader");
+  auto sub = node->create_subscription<Msg>(
+    topic, rclcpp::QoS(rclcpp::KeepAll()).reliable().durability_volatile(), [](const Msg &) {});
+  while (rclcpp::ok()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
   return 0;
 }
 
@@ -303,27 +407,44 @@ static int stages(int argc, char **argv) {
   auto node = std::make_shared<rclcpp::Node>("bench_stages");
   auto pub = node->create_publisher<Msg>("bench/oneway", qos());
   std::this_thread::sleep_for(std::chrono::milliseconds(SETTLE_MS));
+  if (pub->get_subscription_count() == 0) {
+    line(R"({"role":"stages","error":"no subscriber matched"})");
+    return 3;
+  }
   Msg m = payload(size, false);
   rclcpp::Serialization<Msg> ser;
   rclcpp::SerializedMessage cdr;
-  auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(200)); };
-  int64_t serialize_ns = per_op(iters, [&](long i) {
-    stamp(m, i, 0);
-    ser.serialize_message(&m, &cdr);
-  });
-  pause();
-  int64_t publish_ns = per_op(iters, [&](long i) {
-    stamp(m, i, 0);
-    pub->publish(m);
-  });
-  pause();
+  auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); };
+  ser.serialize_message(&m, &cdr);
   rcl_publisher_t *rp = pub->get_publisher_handle().get();
+  rmw_publisher_t *wp = rcl_publisher_get_rmw_handle(rp);
   const rcl_serialized_message_t &raw = cdr.get_rcl_serialized_message();
   long failed = 0;
-  int64_t rcl_ns = per_op(iters, [&](long) { failed += rcl_publish_serialized_message(rp, &raw, nullptr) != RCL_RET_OK; });
-  pause();
-  rmw_publisher_t *wp = rcl_publisher_get_rmw_handle(rp);
-  int64_t rmw_ns = per_op(iters, [&](long) { failed += rmw_publish_serialized_message(wp, &raw, nullptr) != RMW_RET_OK; });
+  // Five rounds of the four layers in turn, so drift during the run favours none; the median round.
+  constexpr int ROUNDS = 5;
+  long n = std::max(1L, iters / ROUNDS);
+  std::vector<int64_t> serialize, typed, rcl, rmw;
+  for (int r = 0; r < ROUNDS; r++) {
+    serialize.push_back(per_op(n, [&](long i) {
+      stamp(m, i, 0);
+      ser.serialize_message(&m, &cdr);
+    }));
+    pause();
+    typed.push_back(per_op(n, [&](long i) {
+      stamp(m, i, 0);
+      pub->publish(m);
+    }));
+    pause();
+    rcl.push_back(per_op(n, [&](long) { failed += rcl_publish_serialized_message(rp, &raw, nullptr) != RCL_RET_OK; }));
+    pause();
+    rmw.push_back(per_op(n, [&](long) { failed += rmw_publish_serialized_message(wp, &raw, nullptr) != RMW_RET_OK; }));
+    pause();
+  }
+  auto median = [](std::vector<int64_t> v) {
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 2];
+  };
+  int64_t serialize_ns = median(serialize), publish_ns = median(typed), rcl_ns = median(rcl), rmw_ns = median(rmw);
   std::ostringstream o;
   o << R"({"role":"stages","size":)" << size << R"(,"iters":)" << iters << R"(,"cdr_bytes":)"
     << raw.buffer_length << R"(,"serialize_ns":)" << serialize_ns << R"(,"publish_ns":)" << publish_ns
@@ -355,7 +476,9 @@ int main(int argc, char **argv) {
   else if (role == "sub") code = subscribe(argc, argv);
   else if (role == "stages") code = stages(argc, argv);
   else if (role == "sink") code = sink();
-  else std::cerr << "usage: bench ping|echo|echo_raw|rcl_echo|pub|sub|stages|sink ..." << std::endl;
+  else if (role == "pubcall") code = pubcall(argc, argv);
+  else if (role == "stall_reader") code = stall_reader(argc, argv);
+  else std::cerr << "usage: bench ping|echo|echo_raw|rcl_echo|pub|sub|stages|sink|pubcall|stall_reader ..." << std::endl;
   rclcpp::shutdown();
   return code;
 }

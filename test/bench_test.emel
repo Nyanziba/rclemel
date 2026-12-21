@@ -32,3 +32,14 @@ fn a_raw_array_is_its_cdr() {
   raw: RawArray = Message.decode(cdr)
   assert Message.encode(raw) == cdr
 }
+
+@test
+fn stamps_with_the_low_word_at_or_above_two_to_the_31_round_trip() {
+  stamp = Int64.bit_or(
+    Int64.shift_left(Int64.from_int(1), 32),
+    Int64.shift_left(Int64.from_int(3), 30),
+  )
+  m = Stamped(seq: stamp, sent_ns: stamp + Int64.from_int(7), fill: Stamped.zeros(0))
+  back: Stamped = Message.decode(Message.encode(m))
+  assert back == m
+}

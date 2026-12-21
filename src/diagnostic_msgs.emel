@@ -1,0 +1,89 @@
+# diagnostic_msgs/msg/DiagnosticArray, by hand, in the shape rosidl_generator_emela will generate.
+# `Rcl.Timing` publishes it. The header's types belong to builtin_interfaces and std_msgs; they live
+# here until the generator writes those packages.
+
+import Rcl.Cdr
+import Rcl.Cdr.{Reader, Writer}
+import Rcl.Interface.{CdrError, Message, TypeName}
+
+## builtin_interfaces/msg/Time
+pub type Time(sec: Int, nanosec: Int) derive Eq, Show
+
+## std_msgs/msg/Header
+pub type Header(stamp: Time, frame_id: String) derive Eq, Show
+
+## diagnostic_msgs/msg/KeyValue
+pub type KeyValue(key: String, value: String) derive Eq, Show
+
+## diagnostic_msgs/msg/DiagnosticStatus. `level` is OK (0), WARN (1), ERROR (2) or STALE (3).
+pub type DiagnosticStatus(
+  level: Int,
+  name: String,
+  message: String,
+  hardware_id: String,
+  values: List[KeyValue],
+)
+  derive Eq, Show
+
+## diagnostic_msgs/msg/DiagnosticArray
+pub type DiagnosticArray(header: Header, status: List[DiagnosticStatus]) derive Eq, Show
+
+impl DiagnosticArray: Message {
+  fn type_name() { TypeName(name: "diagnostic_msgs/msg/DiagnosticArray") }
+
+  fn encode(self) {
+    w = Cdr.writer()
+      |> Cdr.write_i32(self.header.stamp.sec)
+      |> Cdr.write_i32(self.header.stamp.nanosec)
+      |> Cdr.write_string(self.header.frame_id)
+      |> Cdr.write_i32(List.length(self.status))
+    List.fold(self.status, from: w, f: write_status).finish()
+  }
+
+  fn decode(cdr) {
+    r0 = Cdr.reader(cdr)
+    (sec, r1) = r0.read_i32()
+    (nanosec, r2) = r1.read_i32()
+    (frame_id, r3) = r2.read_string()
+    (status, _) = read_list(r3, read_status)
+    DiagnosticArray(header: Header(stamp: Time(sec:, nanosec:), frame_id:), status:)
+  }
+}
+
+fn write_status(w: Writer, s: DiagnosticStatus) -> Writer {
+  w2 = w
+    |> Cdr.write_u8(s.level)
+    |> Cdr.write_string(s.name)
+    |> Cdr.write_string(s.message)
+    |> Cdr.write_string(s.hardware_id)
+    |> Cdr.write_i32(List.length(s.values))
+  List.fold(s.values, from: w2, f: |acc, kv| acc.write_string(kv.key).write_string(kv.value))
+}
+
+fn read_status(r0: Reader) -> (DiagnosticStatus, Reader) fails CdrError {
+  (level, r1) = r0.read_u8()
+  (name, r2) = r1.read_string()
+  (message, r3) = r2.read_string()
+  (hardware_id, r4) = r3.read_string()
+  (values, r5) = read_list(r4, read_key_value)
+  (DiagnosticStatus(level:, name:, message:, hardware_id:, values:), r5)
+}
+
+fn read_key_value(r0: Reader) -> (KeyValue, Reader) fails CdrError {
+  (key, r1) = r0.read_string()
+  (value, r2) = r1.read_string()
+  (KeyValue(key:, value:), r2)
+}
+
+fn read_list[A](r0: Reader, item: fn(Reader) -> (A, Reader) fails CdrError) -> (List[A], Reader)
+  fails CdrError {
+  (n, r1) = r0.read_i32()
+  loop next(i: 0, r: r1, acc: []) {
+    if i == n {
+      (List.reverse(acc), r)
+    } else {
+      (x, r2) = item(r)
+      next(i + 1, r2, [x, ..acc])
+    }
+  }
+}
