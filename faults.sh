@@ -2,7 +2,9 @@
 # The shim's error paths against the real rcl, by LD_PRELOAD fault injection (tools/fault_inject.c).
 #   ./faults.sh      after ./run.sh build; M=path/to/main to run another build
 # A failed rcl_wait must end every wait on the wait set promptly with its text, and a failure at the
-# end of rclem_context_start must release what it acquired, in reverse order.
+# end of rclem_context_start must release what it acquired, in reverse order. Under an RMW whose
+# on-new-data setters return RCL_RET_UNSUPPORTED, Events must serve those entities from the wait
+# thread and finalize it at the end.
 cd "$(dirname "$0")" || exit 1
 source /opt/ros/lyrical/setup.bash
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM
@@ -67,5 +69,55 @@ for ex in listener listener_ws; do
   check "$ex fails with the pipe error" "[ $code != 0 ] && grep -q 'pipe: ' <<< \"\$out\""
   check "$ex releases, in order: $want" "in_order \"\$got\" \"$want\""
 done
+echo "=== the on-new-data setters are unsupported: Events falls back to the wait thread"
+# interrupt SECS ARGS...: runs ARGS, SIGINTs it after SECS s, waits at most 10 s more (then KILL,
+# code 137); sets out and code.
+interrupt() {
+  local secs=$1 p
+  shift
+  "$@" > fallback.log 2>&1 &
+  p=$!
+  sleep "$secs"
+  kill -INT $p
+  for _ in $(seq 100); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
+  kill -0 $p 2>/dev/null && kill -KILL $p
+  wait $p
+  code=$?
+  out=$(cat fallback.log)
+}
+F="env FAULT=unsupported LD_PRELOAD=$SO"
+$M talker > /dev/null 2>&1 &
+P=$!
+interrupt 4 $F $M listener
+kill -INT $P
+wait $P
+got=$(echo "$out" | sed -n 's/^fault: //p' | paste -sd ' ')
+echo "  listener: exit $code, heard $(grep -c 'I heard' <<< "$out")"
+echo "    calls: $got"
+check "listener's subscription setter is refused" "grep -q 'unsupported rcl_subscription_set_on_new_message_callback' <<< \"\$out\""
+check "the wait thread waits (rcl_wait)" "in_order \"\$got\" 'rcl_wait'"
+check "listener hears the talker and exits 0 on SIGINT" "[ $code = 0 ] && grep -q 'I heard' <<< \"\$out\""
+want="rcl_wait_set_fini rcl_guard_condition_fini rcl_clock_fini rcl_shutdown rcl_context_fini"
+check "listener finalizes the wait thread: $want" "in_order \"\$got\" \"$want\""
+$F $M add_server > server.log 2>&1 &
+S=$!
+sleep 1
+out=$($F timeout 10 $M add_client 2>&1)
+code=$?
+kill -INT $S
+wait $S
+s=$?
+echo "  add_client: exit $code: $(grep -v '^fault:' <<< "$out" | tail -1); add_server: exit $s"
+check "the client's and the service's setters are refused" "grep -q 'unsupported rcl_client_set_on_new_response_callback' <<< \"\$out\" && grep -q 'unsupported rcl_service_set_on_new_request_callback' server.log"
+check "the call is answered on the wait thread" "[ $code = 0 ] && [ $s = 0 ] && grep -q 'Result of add_two_ints: 5' <<< \"\$out\""
+$M stress_pub > /dev/null 2>&1 &
+P=$!
+sleep 0.5
+interrupt 3 $F $M stress_sub
+kill -INT $P
+wait $P
+echo "  stress_sub: exit $code: $(grep -v '^fault:' <<< "$out" | tail -1)"
+check "4 subscribers reopening per round with 1 ms cancels exit 0 having taken messages" "[ $code = 0 ] && grep -q 'taken [1-9]' <<< \"\$out\""
+rm -f fallback.log server.log
 echo "=== failures: $fails"
 [ "$fails" = 0 ]

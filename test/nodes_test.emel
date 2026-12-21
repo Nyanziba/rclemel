@@ -6,7 +6,7 @@ import Examples.Fusion
 import Examples.Listener
 import Examples.Ticker
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
-import Rcl.{Client, GuardCondition, Node, Publisher, Ros, Service, Shutdown, Subscription, Timer}
+import Rcl.{Client, ContentFilter, FilteredSubscription, GuardCondition, Node, Publisher, Ros, Service, Shutdown, Subscription, Timer}
 import Rcl.Qos
 import Rcl.Sim
 import StdMsgs.{Int32, StringMsg}
@@ -166,4 +166,20 @@ fn a_wait_on_a_guard_fails_with_shutdown_once_the_context_shuts_down() {
     }
   })
   assert ended == "shut down"
+}
+
+@test
+fn a_filtered_subscription_on_testros_gets_every_message_and_says_it_is_not_filtered() {
+  (got, _) = Rcl.simulate(|| {
+    clock <- Clock
+    with Node(name: "listener") {
+      above_five = ContentFilter(expression: "data > %0", parameters: ["5"])
+      with numbers = FilteredSubscription[Int32](topic: "numbers", qos: Qos.keep_last(10), filter: above_five), feed = Publisher[Int32](topic: "numbers", qos: Qos.keep_last(10)) {
+        List.each([4, 6], |n| feed.publish(Int32(data: n)))
+        clock.sleep(10)
+        (numbers.is_filtered(), [numbers.take().data, numbers.take().data])
+      }
+    }
+  })
+  assert got == (False, [4, 6])
 }
