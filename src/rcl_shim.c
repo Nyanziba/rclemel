@@ -486,11 +486,16 @@ static void *wait_main(void *arg) {
   /* After a wait that returned with nothing ready, the events that may_spin sit out until polled_at
    * and are polled then (see "qos event" in rcl_shim.h). */
   int64_t polled_at = 0;
+  /* A second wait in the window that also returned with nothing ready: the events that sit out were
+   * not the cause, so until polled_at the wait holds only the guard condition and timers, which
+   * no StatusCondition backs. That bounds any other immediate-return loop to the window. */
+  bool narrowed = false;
   bool failed = false;
   pthread_mutex_lock(&ctx->ws_lock);
   while (!atomic_load(&ctx->shutdown)) {
     if (polled_at && now_ns() >= polled_at) {
       polled_at = 0;
+      narrowed = false;
       for (rclem_slot *s = ctx->ws_members; s && !failed; s = s->ws_next) {
         if (!may_spin(s)) continue;
         int moved = stash_event(s);
@@ -508,6 +513,7 @@ static void *wait_main(void *arg) {
     for (rclem_slot *s = ctx->ws_members; s; s = s->ws_next) {
       if (!s->watched && atomic_load(&s->kind) != RCLEM_EVENT) continue;
       if (polled_at && may_spin(s)) continue;
+      if (narrowed && atomic_load(&s->kind) != RCLEM_TIMER) continue;
       if (n == cap) {
         cap = cap ? cap * 2 : 16;
         handles = realloc(handles, cap * sizeof *handles);
@@ -553,8 +559,13 @@ static void *wait_main(void *arg) {
       ws_record_failure(ctx, "rcl_wait");
       break;
     }
-    if (r == RCL_RET_OK && !polled_at && nothing_ready(&ctx->ws))
-      polled_at = now_ns() + RCLEM_EVENT_POLL_MS * 1000000;
+    if (r == RCL_RET_OK && nothing_ready(&ctx->ws)) {
+      if (polled_at) {
+        narrowed = true;
+      } else {
+        polled_at = now_ns() + RCLEM_EVENT_POLL_MS * 1000000;
+      }
+    }
     /* Ready entities: stop watching and notify, timers first. The runtime resumes tasks in the order
      * of their completions, so a timer runs before the subscriptions that were ready with it.
      * Entries are re-checked by handle, so a member that was closed meanwhile is skipped. */
