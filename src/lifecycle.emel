@@ -34,6 +34,7 @@ import LifecycleMsgs.{
   TransitionEvent,
 }
 import Rcl.{NodeScope, Port, Publish, Publisher, PublisherSpec, RclError, Ros, Service, Shutdown, Slot}
+import Rcl
 import Rcl.Interface.{Message, TypeName}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
@@ -132,6 +133,13 @@ pub handler LifecyclePublisher[M: Message](slot: Slot): Publish[M] {
     port <- Port
     if is_active() { port.publish(self.slot, message.encode()) }
   }
+
+  fn assert_liveliness() {
+    port <- Port
+    port.assert_liveliness(self.slot)
+  }
+
+  fn id() { Rcl.publisher_id(self.slot) }
 }
 
 # ---- rcl_lifecycle's default state machine ----

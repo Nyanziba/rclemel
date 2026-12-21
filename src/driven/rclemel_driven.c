@@ -41,8 +41,9 @@ typedef char *(*rcld_table_export)(const char *name);
 
 #define RCLD_BURST 64 /* samples taken from one subscription per wake, so a flood cannot starve timers */
 
-typedef struct rcld_qos {
-  int history, depth, reliability, durability; /* the codes of Rcl.Qos, as rcl_shim.c reads them */
+typedef struct rcld_qos { /* the codes of Rcl.Qos, as rcl_shim.c reads them; -1 ms is infinite */
+  int history, depth, reliability, durability, liveliness;
+  long deadline_ms, lifespan_ms, lease_ms;
 } rcld_qos;
 
 typedef struct rcld_publisher {
@@ -224,12 +225,20 @@ static bool rcld_int(const char *s, long lo, long hi, long *out) {
   return true;
 }
 
+/* A time of 0 and a KeepLast depth of 0 are refused, as qos_of in rcl_shim.c refuses them: rmw
+ * would read them as its default. */
+static bool rcld_ms(const char *s, long *out) {
+  return rcld_int(s, -1, 1000000000000L, out) && *out != 0;
+}
+
 static bool rcld_parse_qos(char **f, rcld_qos *q) {
-  long h, depth, r, dur;
-  if (!rcld_int(f[0], 0, 1, &h) || !rcld_int(f[1], 0, 1000000, &depth) ||
-      !rcld_int(f[2], 0, 1, &r) || !rcld_int(f[3], 0, 1, &dur))
+  long h, depth, r, dur, live, deadline, lifespan, lease;
+  if (!rcld_int(f[0], 0, 1, &h) || !rcld_int(f[1], h ? 0 : 1, 1000000, &depth) ||
+      !rcld_int(f[2], 0, 1, &r) || !rcld_int(f[3], 0, 1, &dur) || !rcld_ms(f[4], &deadline) ||
+      !rcld_ms(f[5], &lifespan) || !rcld_int(f[6], 1, 3, &live) || live == 2 ||
+      !rcld_ms(f[7], &lease))
     return false;
-  *q = (rcld_qos){(int)h, (int)depth, (int)r, (int)dur};
+  *q = (rcld_qos){(int)h, (int)depth, (int)r, (int)dur, (int)live, deadline, lifespan, lease};
   return true;
 }
 
@@ -264,10 +273,14 @@ static bool rcld_parse(const char *text, rcld *d, char *err, size_t cap) {
   int line = 0;
   for (char *l = strtok_r(copy, "\n", &save_line); l && ok; l = strtok_r(NULL, "\n", &save_line)) {
     line++;
-    char *f[9], *save = NULL;
+    if (strncmp(l, "refused ", 8) == 0) {
+      ok = rcld_fail(err, cap, line, "%s", l + 8);
+      break;
+    }
+    char *f[12], *save = NULL;
     int n = 0;
     for (char *w = strtok_r(l, " ", &save); w; w = strtok_r(NULL, " ", &save)) {
-      if (n == 9) {
+      if (n == 12) {
         ok = rcld_fail(err, cap, line, "too many fields", "");
         break;
       }
@@ -281,7 +294,7 @@ static bool rcld_parse(const char *text, rcld *d, char *err, size_t cap) {
                                : rcld_fail(err, cap, line, "`node <name>` comes first, once", "");
     } else if (!d->name) {
       ok = rcld_fail(err, cap, line, "the table starts with `node <name>`", "");
-    } else if (strcmp(f[0], "publisher") == 0 && n == 7) {
+    } else if (strcmp(f[0], "publisher") == 0 && n == 11) {
       rcld_qos q;
       if (!rcld_parse_qos(f + 3, &q)) ok = rcld_fail(err, cap, line, "bad QoS fields", "");
       else if (rcld_topic_taken(d, f[1], false))
@@ -290,7 +303,7 @@ static bool rcld_parse(const char *text, rcld *d, char *err, size_t cap) {
         d->pubs = rcld_grow(d->pubs, d->npubs, sizeof *d->pubs);
         d->pubs[d->npubs++] = (rcld_publisher){.topic = rcld_dup(f[1]), .type_name = rcld_dup(f[2]), .qos = q};
       }
-    } else if (strcmp(f[0], "subscription") == 0 && n == 8) {
+    } else if (strcmp(f[0], "subscription") == 0 && n == 12) {
       rcld_qos q;
       if (!rcld_parse_qos(f + 3, &q)) ok = rcld_fail(err, cap, line, "bad QoS fields", "");
       else if (rcld_topic_taken(d, f[1], true))
@@ -301,7 +314,7 @@ static bool rcld_parse(const char *text, rcld *d, char *err, size_t cap) {
           .topic = rcld_dup(f[1]),
           .type_name = rcld_dup(f[2]),
           .qos = q,
-          .call_name = strcmp(f[7], "-") == 0 ? NULL : rcld_dup(f[7]),
+          .call_name = strcmp(f[11], "-") == 0 ? NULL : rcld_dup(f[11]),
         };
       }
     } else if (strcmp(f[0], "every") == 0 && n == 4) {
@@ -397,14 +410,27 @@ static const rosidl_message_type_support_t *rcld_types(const char *type_name) {
   return ((const rosidl_message_type_support_t * (*)(void)) f)();
 }
 
-static rmw_qos_profile_t rcld_rmw_qos(rcld_qos q, rmw_qos_profile_t base) {
-  base.history = q.history ? RMW_QOS_POLICY_HISTORY_KEEP_ALL : RMW_QOS_POLICY_HISTORY_KEEP_LAST;
-  base.depth = (size_t)q.depth;
-  base.reliability =
+static rmw_time_t rcld_time(long ms) {
+  if (ms < 0) return (rmw_time_t)RMW_DURATION_INFINITE;
+  return (rmw_time_t){(uint64_t)(ms / 1000), (uint64_t)(ms % 1000) * 1000000u};
+}
+
+/* The whole profile from the table, as qos_of in rcl_shim.c builds it: no field from a default. */
+static rmw_qos_profile_t rcld_rmw_qos(rcld_qos q) {
+  rmw_qos_profile_t p;
+  memset(&p, 0, sizeof p);
+  p.history = q.history ? RMW_QOS_POLICY_HISTORY_KEEP_ALL : RMW_QOS_POLICY_HISTORY_KEEP_LAST;
+  p.depth = (size_t)q.depth;
+  p.reliability =
     q.reliability ? RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT : RMW_QOS_POLICY_RELIABILITY_RELIABLE;
-  base.durability =
+  p.durability =
     q.durability ? RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL : RMW_QOS_POLICY_DURABILITY_VOLATILE;
-  return base;
+  p.deadline = rcld_time(q.deadline_ms);
+  p.lifespan = rcld_time(q.lifespan_ms);
+  p.liveliness = q.liveliness == 3 ? RMW_QOS_POLICY_LIVELINESS_MANUAL_BY_TOPIC
+                                   : RMW_QOS_POLICY_LIVELINESS_AUTOMATIC;
+  p.liveliness_lease_duration = rcld_time(q.lease_ms);
+  return p;
 }
 
 /* ---- rcl: setup, the loop, teardown ---- */
@@ -434,7 +460,7 @@ static bool rcld_setup(rcld *d, int argc, char **argv) {
     if (!types) return false;
     p->rcl = rcl_get_zero_initialized_publisher();
     rcl_publisher_options_t o = rcl_publisher_get_default_options();
-    o.qos = rcld_rmw_qos(p->qos, o.qos);
+    o.qos = rcld_rmw_qos(p->qos);
     if (rcl_publisher_init(&p->rcl, &d->node, types, p->topic, &o) != RCL_RET_OK)
       return rcld_rcl_error("rcl_publisher_init"), false;
     p->live = true;
@@ -448,7 +474,7 @@ static bool rcld_setup(rcld *d, int argc, char **argv) {
       return rcld_rcl_error("rmw_serialized_message_init"), false;
     s->rcl = rcl_get_zero_initialized_subscription();
     rcl_subscription_options_t o = rcl_subscription_get_default_options();
-    o.qos = rcld_rmw_qos(s->qos, o.qos);
+    o.qos = rcld_rmw_qos(s->qos);
     s->live = true; /* buf is live from here; rcl.impl says whether the subscription is */
     if (rcl_subscription_init(&s->rcl, &d->node, types, s->topic, &o) != RCL_RET_OK)
       return rcld_rcl_error("rcl_subscription_init"), false;

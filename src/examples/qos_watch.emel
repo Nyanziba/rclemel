@@ -1,0 +1,221 @@
+# qos_watch: a publisher or a subscription with a deadline, and a watcher of each QoS event kind
+# that prints every event. To face another ROS 2 node:
+#
+#   main qos_watch sub chatter reliable 100          a reliable subscription, deadline 100 ms
+#   main qos_watch pub chatter best_effort 100 400   a best-effort publisher, deadline 100 ms,
+#                                                    publishing every 400 ms (0: never)
+#   main qos_watch pub chatter reliable 100 400 2000 1000
+#                                                    also lifespan 2 s, ManualByTopic liveliness
+#                                                    with a lease of 1 s
+#
+#   main qos_watch sub_late chatter reliable 0 2000  as sub, but the watchers open 2 s after the
+#                                                    subscription
+#   main qos_watch sub_reopen chatter reliable 0 2000
+#                                                    as sub_late, but an incompatible QoS watcher
+#                                                    also opens and closes at the start
+#   main qos_watch sub_idle chatter reliable 0       a subscription printing its messages, and an
+#                                                    incompatible QoS watcher nobody takes from
+#   main qos_watch sub_closed chatter reliable 0     the same, but the watcher closes before the
+#                                                    subscription starts printing
+#   main qos_watch sub_unread chatter reliable 0     an incompatible QoS watcher waiting for events
+#                                                    beside a subscription nobody takes from
+#   main qos_watch pub_closed chatter best_effort 100 400
+#                                                    as pub, but the incompatible QoS watcher closes
+#                                                    first while the deadline watcher keeps waiting
+#
+# A time of 0 is Unlimited (and Automatic liveliness for the lease). `qos_watch_ws` runs the same
+# node on the WaitSet executor.
+
+import Rcl.{
+  Executor,
+  Node,
+  Publish,
+  Publisher,
+  PublisherWatch,
+  Rcl,
+  Subscribe,
+  Subscription,
+  SubscriptionWatch,
+  Tick,
+  Timer,
+  Watch,
+}
+import Rcl.Qos
+import Rcl.Qos.{AtMost, Automatic, ManualByTopic, Qos, Unlimited}
+import Rcl.QosEvent.{DeadlineMissed, IncompatibleQos, LivelinessChanged, LivelinessLost, MessageLost}
+import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
+import Std.Console.{Console}
+import Std.Duration
+import Std.Process.{Process}
+import Std.State.{State}
+import Std.Task.{Task}
+
+const USAGE: String = "usage: main qos_watch[_ws] sub|sub_late|sub_reopen|sub_idle|sub_closed|sub_unread|pub|pub_closed TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS [LIFESPAN_MS [LEASE_MS]]]"
+
+pub fn main(executor: Executor, args: List[String]) {
+  with Process {
+    console <- Console
+    parsed = {
+      args match {
+        [side, topic, reliability, ..times] where List.length(times) >= 1 && List.length(times) <= 4 -> {
+          Some((side, topic, reliability, List.map(List.append(times, ["0", "0", "0"]), Int.parse)))
+        }
+        _ -> None
+      }
+    } escape {
+      _ -> None
+    }
+    parsed match {
+      Some((side, topic, reliability, [deadline_ms, period_ms, lifespan_ms, lease_ms, ..])) -> {
+        q = if reliability == "best_effort" { Qos.sensor_data() } else { Qos.keep_last(10) }
+        qos = Qos(
+          deadline: limit(deadline_ms),
+          lifespan: limit(lifespan_ms),
+          liveliness: if lease_ms > 0 { ManualByTopic(lease: limit(lease_ms)) } else { Automatic(lease: Unlimited) },
+          ..q,
+        )
+        side match {
+          "sub" -> subscribe(executor, topic, qos, 0, False)
+          "sub_late" -> subscribe(executor, topic, qos, period_ms, False)
+          "sub_reopen" -> subscribe(executor, topic, qos, period_ms, True)
+          "sub_idle" -> subscribe_idle(executor, topic, qos, False)
+          "sub_closed" -> subscribe_idle(executor, topic, qos, True)
+          "sub_unread" -> subscribe_unread(executor, topic, qos)
+          "pub" -> publish(executor, topic, qos, period_ms)
+          "pub_closed" -> publish_closed(executor, topic, qos, period_ms)
+          _ -> console.print_error_line(USAGE)
+        }
+      }
+      _ -> console.print_error_line(USAGE)
+    }
+  }
+}
+
+fn limit(ms: Int) -> Qos.Limit {
+  if ms > 0 { AtMost(duration: Duration.milliseconds(Int64.from_int(ms))) } else { Unlimited }
+}
+
+fn subscribe(executor: Executor, topic: String, qos: Qos, watch_after_ms: Int, close_first: Bool) {
+  clock <- Clock
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
+    with sub = Subscription[StringMsg](topic:, qos:) {
+      if close_first {
+        with _clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) { () }
+      } else {
+        ()
+      }
+      if watch_after_ms > 0 { clock.sleep(watch_after_ms) } else { () }
+      with late = SubscriptionWatch[DeadlineMissed](of: sub.id()), clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+        with alive = SubscriptionWatch[LivelinessChanged](of: sub.id()), lost = SubscriptionWatch[MessageLost](of: sub.id()) {
+          report_requested(sub, late, clash, alive, lost)
+        }
+      }
+    }
+  }
+}
+
+fn subscribe_idle(executor: Executor, topic: String, qos: Qos, close_watcher: Bool) {
+  console <- Console
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
+    with sub = Subscription[StringMsg](topic:, qos:) {
+      if close_watcher {
+        with _clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) { () }
+        Rcl.each(sub, |m| console.print_line("emela heard #{m.data}"))
+      } else {
+        with _clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+          Rcl.each(sub, |m| console.print_line("emela heard #{m.data}"))
+        }
+      }
+    }
+  }
+}
+
+fn subscribe_unread(executor: Executor, topic: String, qos: Qos) {
+  console <- Console
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
+    with sub = Subscription[StringMsg](topic:, qos:) {
+      with clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+        Rcl.each_event(clash, |e| console.print_line("emela requested incompatible qos total #{e.total} policy #{e.policy}"))
+      }
+    }
+  }
+}
+
+fn publish(executor: Executor, topic: String, qos: Qos, period_ms: Int) {
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
+    with out = Publisher[StringMsg](topic:, qos:) {
+      with late = PublisherWatch[DeadlineMissed](of: out.id()), clash = PublisherWatch[IncompatibleQos](of: out.id()) {
+        with lost = PublisherWatch[LivelinessLost](of: out.id()) {
+          if period_ms > 0 {
+            with tick = Timer(period: Duration.milliseconds(Int64.from_int(period_ms))) {
+              Task.all([|| talk(out, tick), || report_offered(late, clash, lost)])
+              ()
+            }
+          } else {
+            report_offered(late, clash, lost)
+          }
+        }
+      }
+    }
+  }
+}
+
+fn publish_closed(executor: Executor, topic: String, qos: Qos, period_ms: Int) {
+  console <- Console
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
+    with out = Publisher[StringMsg](topic:, qos:) {
+      with late = PublisherWatch[DeadlineMissed](of: out.id()) {
+        with _clash = PublisherWatch[IncompatibleQos](of: out.id()) { () }
+        with tick = Timer(period: Duration.milliseconds(Int64.from_int(period_ms))) {
+          Task.all([
+            || talk(out, tick),
+            || Rcl.each_event(late, |e| console.print_line("emela offered deadline missed total #{e.total} change #{e.change}")),
+          ])
+          ()
+        }
+      }
+    }
+  }
+}
+
+## Prints each message and each QoS event of a subscription until shutdown.
+pub fn report_requested(
+  sub: use Subscribe[StringMsg],
+  late: use Watch[DeadlineMissed],
+  clash: use Watch[IncompatibleQos],
+  alive: use Watch[LivelinessChanged],
+  lost: use Watch[MessageLost],
+) {
+  console <- Console
+  Task.all([
+    || Rcl.each(sub, |m| console.print_line("emela heard #{m.data}")),
+    || Rcl.each_event(late, |e| console.print_line("emela requested deadline missed total #{e.total} change #{e.change}")),
+    || Rcl.each_event(clash, |e| console.print_line("emela requested incompatible qos total #{e.total} policy #{e.policy}")),
+    || Rcl.each_event(alive, |e| console.print_line("emela liveliness changed alive #{e.alive} not_alive #{e.not_alive}")),
+    || Rcl.each_event(lost, |e| console.print_line("emela message lost total #{e.total} change #{e.change}")),
+  ])
+  ()
+}
+
+## Prints each QoS event of a publisher until shutdown.
+pub fn report_offered(late: use Watch[DeadlineMissed], clash: use Watch[IncompatibleQos], lost: use Watch[LivelinessLost]) {
+  console <- Console
+  Task.all([
+    || Rcl.each_event(late, |e| console.print_line("emela offered deadline missed total #{e.total} change #{e.change}")),
+    || Rcl.each_event(clash, |e| console.print_line("emela offered incompatible qos total #{e.total} policy #{e.policy}")),
+    || Rcl.each_event(lost, |e| console.print_line("emela liveliness lost total #{e.total} change #{e.change}")),
+  ])
+  ()
+}
+
+fn talk(out: use Publish[StringMsg], tick: use Tick) {
+  State.run(1, || {
+    Rcl.every(tick, |_| {
+      st <- State[Int]
+      out.publish(StringMsg(data: "from emela #{st.get()}"))
+      st.update(|n| n + 1)
+    })
+  })
+  ()
+}

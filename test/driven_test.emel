@@ -10,9 +10,12 @@ import Main
 import Rcl.Driven
 import Rcl.Driven.{Topic}
 import Rcl.Interface.{Message}
+import Rcl.Qos
+import Rcl.Qos.{AtMost, ManualByTopic, Qos}
 import StdMsgs.{StringMsg}
 import TurtlesimMsgs.{Pose}
 import Std.Bytes.{Bytes}
+import Std.Duration
 
 fn pose(x: Float, y: Float, theta: Float) -> Pose {
   Pose(x:, y:, theta:, linear_velocity: 0.0, angular_velocity: 0.0)
@@ -42,8 +45,8 @@ fn the_turtle_table() {
     == List.join(
       [
         "node emela_turtle",
-        "subscription /turtle1/pose turtlesim_msgs/msg/Pose 0 10 0 0 -",
-        "publisher /turtle1/cmd_vel geometry_msgs/msg/Twist 0 10 0 0",
+        "subscription /turtle1/pose turtlesim_msgs/msg/Pose 0 10 0 0 -1 -1 1 -1 -",
+        "publisher /turtle1/cmd_vel geometry_msgs/msg/Twist 0 10 0 0 -1 -1 1 -1",
         "every 100 /turtle1/pose rclemel_on_tick",
       ],
       "\n",
@@ -56,11 +59,34 @@ fn the_echo_table() {
     == List.join(
       [
         "node emela_echo",
-        "subscription chatter std_msgs/msg/String 0 10 0 0 rclemel_on_message",
-        "publisher chatter_upper std_msgs/msg/String 0 10 0 0",
+        "subscription chatter std_msgs/msg/String 0 10 0 0 -1 -1 1 -1 rclemel_on_message",
+        "publisher chatter_upper std_msgs/msg/String 0 10 0 0 -1 -1 1 -1",
       ],
       "\n",
     )
+}
+
+fn one_publisher(qos: Qos) -> String {
+  to: Topic[StringMsg] = Topic(name: "/a")
+  Driven.on_start(|_| Some(Driven.table("n", [Driven.publisher(to, qos)])), "n")
+}
+
+@test
+fn a_line_carries_every_qos_field() {
+  qos = Qos(
+    deadline: AtMost(duration: Duration.milliseconds(100)),
+    lifespan: AtMost(duration: Duration.milliseconds(2000)),
+    liveliness: ManualByTopic(lease: AtMost(duration: Duration.milliseconds(1000))),
+    ..Qos.keep_last(10),
+  )
+  assert one_publisher(qos) == "node n\npublisher /a std_msgs/msg/String 0 10 0 0 100 2000 3 1000"
+}
+
+@test
+fn a_qos_that_check_refuses_becomes_a_refused_line() {
+  qos = Qos(deadline: AtMost(duration: Duration.milliseconds(0)), ..Qos.keep_last(10))
+  assert one_publisher(qos)
+    == "node n\nrefused /a: the deadline must be positive (Unlimited for none): rmw reads 0 as its default"
 }
 
 @test
