@@ -250,4 +250,24 @@ handler DropEverySecond: Port {
     outer <- Port
     outer.taken_at(slot)
   }
+
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    outer.take_trigger(slot)
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
+  }
 }

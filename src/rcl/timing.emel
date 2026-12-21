@@ -30,6 +30,8 @@ import Std.State.{State}
 import DiagnosticMsgs.{DiagnosticArray, DiagnosticStatus, Header, KeyValue, Time}
 import Rcl.{
   ClientSpec,
+  FilteredSubscriptionSpec,
+  GuardSpec,
   NodeId,
   Port,
   PublisherSpec,
@@ -281,6 +283,26 @@ handler TimingLayer(topic: String, period_ns: Int64): Port + Measure {
     outer.taken_at(slot)
   }
 
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    outer.take_trigger(slot)
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
+  }
+
   fn scope(name) { name }
 
   fn now_ns() {
@@ -313,10 +335,12 @@ fn publisher(node: NodeId, topic: String) -> Option[(NodeId, Slot)] uses { Port,
 fn source(spec: Spec) -> Option[String] {
   spec match {
     SubscriptionSpec(topic:, ..) -> Some(relative(topic))
+    FilteredSubscriptionSpec(topic:, ..) -> Some(relative(topic))
     ServiceSpec(name:, ..)       -> Some(relative(name))
     TimerSpec(period_ms:)        -> Some("timer_#{period_ms}ms")
     PublisherSpec(..)            -> None
     ClientSpec(..)               -> None
+    GuardSpec                    -> None
   }
 }
 

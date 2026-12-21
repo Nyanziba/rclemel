@@ -35,6 +35,8 @@ import Rcl.{
   ClientSpec,
   Events,
   Executor,
+  FilteredSubscriptionSpec,
+  GuardSpec,
   Port,
   PublisherSpec,
   Rcl,
@@ -179,7 +181,7 @@ fn nest[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait,
 
 ## The handler of `Layer.Trace`. A line means the operation returned, so of two traces the one
 ## nearer the base writes first. Queries (`server_ready`, `matched`, `taken_at`) and takes that
-## return nothing pass without a line.
+## return nothing pass without a line, as do `parameters` and `filtered`.
 pub handler Tracer(tag: String): Port {
   init(tag: String) { Self(tag:) }
 
@@ -294,6 +296,29 @@ pub handler Tracer(tag: String): Port {
     outer <- Port
     outer.taken_at(slot)
   }
+
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+    note(self.tag, "trigger #{slot}")
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    got = outer.take_trigger(slot)
+    if got { note(self.tag, "take_trigger #{slot}") }
+    got
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
+  }
 }
 
 fn note(tag: String, line: String) -> () uses { Stderr } {
@@ -305,8 +330,10 @@ fn describe(spec: Spec) -> String {
   spec match {
     PublisherSpec(topic:, ..) -> "publisher #{topic}"
     SubscriptionSpec(topic:, ..) -> "subscription #{topic}"
+    FilteredSubscriptionSpec(topic:, ..) -> "filtered subscription #{topic}"
     ServiceSpec(name:, ..) -> "service #{name}"
     ClientSpec(name:, ..) -> "client #{name}"
     TimerSpec(period_ms:) -> "timer #{period_ms} ms"
+    GuardSpec -> "guard"
   }
 }

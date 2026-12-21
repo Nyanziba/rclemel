@@ -3,9 +3,10 @@
 #   ./timing.sh --no-build
 #   ./timing.sh --bench [n]  n runs each (default 5) of the bench node, alternating no layer and timing;
 #                            run it alone: ~/bin/rclemel-exclusive ./timing.sh --bench
+#   ROS_DOMAIN_ID defaults to 79 (57 is the LT demo).
 cd "$(dirname "$0")"
 source /opt/ros/lyrical/setup.bash
-export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM
+export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-79} FASTDDS_BUILTIN_TRANSPORTS=SHM
 M=target/emela/native/main
 T="timeout --preserve-status -s INT"
 tmp=$(mktemp -d)
