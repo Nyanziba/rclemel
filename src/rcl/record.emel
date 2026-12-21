@@ -529,6 +529,8 @@ fn numbered(path: String, lines: List[Line]) -> List[Line] fails RecordFileError
   (_, kept) = List.fold(lines, from: (0, []), f: |(count, acc), line| {
     if line.n < count && List.get(acc, count - 1 - line.n) == Some(line) {
       (count, acc)
+    } else if line.n < count {
+      fail RecordFileError(path:, message: "line #{line.n} appears twice with different contents")
     } else if line.n != count {
       fail RecordFileError(path:, message: "line #{count} is missing or out of order")
     } else {

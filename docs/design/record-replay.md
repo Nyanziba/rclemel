@@ -51,7 +51,10 @@ is the replay position.
 - An output must equal the next recorded output of its entity. A different one, or one more than
   the record holds, is a divergence at once. A missing one holds the position, so the deliveries
   after it never come. After `STUCK_MS` (1000) virtual milliseconds past the recorded time of the
-  position, replay reports a divergence at the missing output.
+  position, replay reports a divergence at the missing output. Replay starts the node at time 0,
+  while on ROS it opened its entities a few milliseconds into the record, so a node that polls
+  requests, responses or timers without waiting, with a period longer than `STUCK_MS`, can be
+  reported stuck for that reason.
 - Deliveries come at their recorded time. The node's `Clock` on replay is the virtual time plus the
   recording's start (`start_ms` in the header), so `Clock.now()` and `taken_at` read what they read
   when the node was recorded. Replay runs TestClock in ticks of 1/1000 ms and the node's clock
@@ -59,10 +62,7 @@ is the replay position.
   millisecond does not move the millisecond the node reads. `test/record_test.emel` checks
   `Clock.now()` with a record that starts at 5000 ms and with two deliveries in one millisecond.
 - Past the end of the record, a take returns nothing and a `wait` fails with `Shutdown`, as when the
-  recorded run was stopped. Replay starts the node at time 0, while on ROS it opened its entities a
-  few milliseconds into the record; a node that polls on its own clock with a period longer than
-  `STUCK_MS` can be reported stuck for that reason. A node that only polls with `try_take` and
-  `Clock.sleep` never waits,
+  recorded run was stopped. A node that only polls with `try_take` and `Clock.sleep` never waits,
   so it runs on after the record ends; stop it with a timeout. A take also reports the stuck
   position, so such a node that drops an output still diverges. `each`, `every` and `serve` end normally on it. A send that failed with
   `Shutdown` in the recorded run marks where the run was shutting down, so a `wait` fails with
@@ -109,8 +109,8 @@ The record layer writes its buffer each time a task waits, the only point where 
 suspend, and the rest when `body` returns or fails with `Shutdown`. One task writes at a time, so
 lines reach the file in order. A write that fails puts its lines back in the buffer, and lines a
 write was carrying when its task was interrupted are written again at the end; replay drops the
-repeat when the interrupted write ended at a line boundary, and refuses the record when it stopped
-inside a line. No test interrupts a write. A task interrupted in a write also stops later waits from
+repeat. `Std.FileSystem` finishes a write even when its task is interrupted, so the repeat is always
+whole lines. No test interrupts a write. A task interrupted in a write also stops later waits from
 writing, so the lines after it reach the file only when `body` returns. Replay refuses a record
 whose line numbers have a gap. A node that never waits keeps its lines in memory until `body`
 returns.
@@ -137,7 +137,7 @@ constructor or `_`, and `_` takes no guard), so the layer can only catch `Shutdo
 | Task switching at other suspension points (`Clock.sleep`, `Channel`, `Semaphore`, `Task.Group` joins) | Partly | These are not recorded. Virtual time follows the recorded times, so a sleep in the node ends near where it did. Two tasks that race on a channel between two deliveries can run in another order. |
 | Message contents, request headers, sequence numbers, timer times | Yes | Replayed byte for byte from the record. |
 | `taken_at` | Yes, to the millisecond | The receive time is recorded with the take, relative to the record start. |
-| `Clock.now()` in the node | To the millisecond when a delivery arrives on time; a waiter whose turn comes late can read up to 2 ms more, and `try_take` can get its message early | A delivery waits for its recorded time. Virtual time does not advance while a task runs, so a node that reads the time twice between deliveries reads the same value both times. |
+| `Clock.now()` in the node | To the millisecond when a delivery arrives on time; a waiter can read up to 2 ms after its turn comes, a consumer that takes the event ahead of it late delays it by as much, and `try_take` can get its message early | A delivery waits for its recorded time. Virtual time does not advance while a task runs, so a node that reads the time twice between deliveries reads the same value both times. |
 | `TimerEvent` times | As recorded | They are replayed as rcl gave them, not shifted to virtual time. |
 | Randomness | No | A random generator outside `Port` is not recorded. Seed it from the config or pass it as an effect to make it replayable. |
 | `Ros.is_shutdown()`, `Ros.shutdown()`, `wait_for_shutdown` | No | `Ros` is not a `Port` operation, so these go to TestRos. |

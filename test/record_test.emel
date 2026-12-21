@@ -189,6 +189,15 @@ fn lines_written_twice_by_an_interrupted_flush_are_read_once() {
   l2 = "{\"e\":0,\"n\":2,\"server\":{},\"t\":2}"
   text = "{\"rclemel_record\":1}\n#{l0}\n#{l1}\n#{l0}\n#{l1}\n#{l2}\n"
   assert List.map(Record.parse_record("t.rec", text), |l| l.n) == [0, 1, 2]
+  assert List.map(Record.parse_record("t.rec", "{\"rclemel_record\":1}\n#{l0}\n#{l0}\n#{l1}\n#{l2}\n"), |l| l.n) == [0, 1, 2]
+  other0 = "{\"e\":0,\"n\":0,\"server\":{},\"t\":9}"
+  outcome = {
+    Record.parse_record("t.rec", "{\"rclemel_record\":1}\n#{l0}\n#{l1}\n#{other0}\n")
+    "parsed"
+  } escape {
+    RecordFileError(message:, ..) -> message
+  }
+  assert outcome == "line 0 appears twice with different contents"
 }
 
 @test
