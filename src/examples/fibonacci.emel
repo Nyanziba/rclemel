@@ -1,0 +1,89 @@
+import ExampleInterfaces.{FibonacciFeedback, FibonacciGoal, FibonacciResult}
+import Rcl.{Executor, Node, Rcl, RclError, Shutdown}
+import Rcl.Action
+import Rcl.Action.{
+  Aborted,
+  ActionClient,
+  ActionServer,
+  CallAction,
+  Canceled,
+  GoalControl,
+  GoalRejected,
+  Outcome,
+  ServeAction,
+  Succeeded,
+}
+import Rcl.Interface.{CdrError}
+import Std.Clock.{Clock}
+import Std.Console.{Console}
+import Std.Process.{Process}
+import Std.Task.{Task}
+
+## The server logic: accepts orders up to 40, sends the sequence so far as feedback every `step_ms`,
+## and stops early when the goal is canceled.
+pub fn serve_fibonacci(
+  fib: use ServeAction[FibonacciGoal, FibonacciResult, FibonacciFeedback],
+  step_ms: Int,
+) {
+  Action.serve(fib, |goal| goal.order >= 0 && goal.order <= 40, |goal| {
+    control <- GoalControl[FibonacciFeedback]
+    clock <- Clock
+    loop next(sequence: [0, 1], i: 1) {
+      if control.is_canceling() {
+        Canceled(FibonacciResult(sequence:))
+      } else if i >= goal.order {
+        Succeeded(FibonacciResult(sequence:))
+      } else {
+        longer = List.append(sequence, [last_two_sum(sequence)])
+        control.feedback(FibonacciFeedback(sequence: longer))
+        clock.sleep(step_ms)
+        next(longer, i + 1)
+      }
+    }
+  })
+}
+
+fn last_two_sum(xs: List[Int]) -> Int {
+  (List.get(xs, List.length(xs) - 2), List.last(xs)) match {
+    (Some(a), Some(b)) -> a + b
+    _ -> 1
+  }
+}
+
+## The client logic: sends `order`, prints each feedback, and gives up after `limit_ms`, which
+## cancels the goal.
+pub fn ask(fib: use CallAction[FibonacciGoal, FibonacciResult, FibonacciFeedback], order: Int, limit_ms: Int)
+  -> Option[Outcome[FibonacciResult]]
+  fails GoalRejected | Shutdown | CdrError | RclError {
+  console <- Console
+  fib.wait_for_server()
+  Task.timeout(limit_ms, || Action.send(fib, FibonacciGoal(order:), |f| console.print_line("Feedback: #{f.sequence}")))
+}
+
+pub fn server_main(executor: Executor) {
+  with Process, Rcl(executor:), Node(name: "fibonacci_server") {
+    with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: "fibonacci") {
+      serve_fibonacci(fib, 500)
+    }
+  }
+}
+
+## Sends `order`; with `limit_ms` shorter than the goal takes, the goal is canceled.
+pub fn client_main(executor: Executor, order: Int, limit_ms: Int) {
+  with Process, Rcl(executor:), Node(name: "fibonacci_client") {
+    console <- Console
+    with fib = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: "fibonacci") {
+      line = {
+        ask(fib, order, limit_ms) match {
+          Some(Succeeded(r)) -> "Result: #{r.sequence}"
+          Some(Canceled(r)) -> "Canceled: #{r.sequence}"
+          Some(Aborted(r)) -> "Aborted: #{r.sequence}"
+          None -> "No result in #{limit_ms} ms: canceled the goal"
+        }
+      } escape {
+        GoalRejected -> "Goal rejected"
+      }
+      console.print_line(line)
+    }
+  }
+}

@@ -4,6 +4,7 @@
 
 import Examples.AddTwoInts
 import Examples.EchoDriven
+import Examples.Fibonacci
 import Examples.Fusion
 import Examples.LifecycleTalker
 import Examples.Listener
@@ -55,6 +56,8 @@ fn main() {
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
+      Some("fib_server") -> Fibonacci.server_main(executor_named(args.get(1)))
+      Some("fib_client") -> Fibonacci.client_main(executor_named(args.get(1)), int_arg(args.get(2), 5), int_arg(args.get(3), 30000))
       Some("stress_pub") -> Stress.flood(executor_named(args.get(1)))
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
@@ -66,7 +69,7 @@ fn main() {
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|*_ws|fib_server [ws]|fib_client [ws] [order] [limit_ms]|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
       )
     }
   }
@@ -76,6 +79,13 @@ fn executor_named(name: Option[String]) -> Executor {
   name match {
     Some("ws") -> WaitSet
     _          -> Events
+  }
+}
+
+fn int_arg(arg: Option[String], default: Int) -> Int {
+  arg match {
+    Some(s) -> Int.parse(s) escape { _ -> default }
+    None -> default
   }
 }
 

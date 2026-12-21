@@ -28,6 +28,8 @@ impl BoolMsg: Cdr.Struct {
     (data, r1) = r0.read_bool()
     (BoolMsg(data:), r1)
   }
+
+  fn zero() { default_bool_msg() }
 }
 
 pub fn default_bool_msg() -> BoolMsg { BoolMsg(data: False) }
@@ -55,6 +57,8 @@ impl Byte: Cdr.Struct {
     (data, r1) = r0.read_u8()
     (Byte(data:), r1)
   }
+
+  fn zero() { default_byte() }
 }
 
 pub fn default_byte() -> Byte { Byte(data: 0) }
@@ -83,6 +87,8 @@ impl ByteMultiArray: Cdr.Struct {
     (data, r2) = r1.read_octets(Cdr.Unbounded)
     (ByteMultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_byte_multi_array() }
 }
 
 pub fn default_byte_multi_array() -> ByteMultiArray {
@@ -112,6 +118,8 @@ impl Char: Cdr.Struct {
     (data, r1) = r0.read_u8()
     (Char(data:), r1)
   }
+
+  fn zero() { default_char() }
 }
 
 pub fn default_char() -> Char { Char(data: 0) }
@@ -142,6 +150,8 @@ impl ColorRGBA: Cdr.Struct {
     (a, r4) = r3.read_f32()
     (ColorRGBA(r:, g:, b:, a:), r4)
   }
+
+  fn zero() { default_color_rgba() }
 }
 
 pub fn default_color_rgba() -> ColorRGBA { ColorRGBA(r: 0.0, g: 0.0, b: 0.0, a: 0.0) }
@@ -164,6 +174,8 @@ impl Empty: Cdr.Struct {
     (_, r1) = r0.read_u8()
     (Empty, r1)
   }
+
+  fn zero() { default_empty() }
 }
 
 pub fn default_empty() -> Empty { Empty }
@@ -191,6 +203,8 @@ impl Float32: Cdr.Struct {
     (data, r1) = r0.read_f32()
     (Float32(data:), r1)
   }
+
+  fn zero() { default_float32() }
 }
 
 pub fn default_float32() -> Float32 { Float32(data: 0.0) }
@@ -222,6 +236,8 @@ impl Float32MultiArray: Cdr.Struct {
     (data, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_f32)
     (Float32MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_float32_multi_array() }
 }
 
 pub fn default_float32_multi_array() -> Float32MultiArray {
@@ -251,6 +267,8 @@ impl Float64: Cdr.Struct {
     (data, r1) = r0.read_f64()
     (Float64(data:), r1)
   }
+
+  fn zero() { default_float64() }
 }
 
 pub fn default_float64() -> Float64 { Float64(data: 0.0) }
@@ -282,6 +300,8 @@ impl Float64MultiArray: Cdr.Struct {
     (data, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_f64)
     (Float64MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_float64_multi_array() }
 }
 
 pub fn default_float64_multi_array() -> Float64MultiArray {
@@ -311,6 +331,8 @@ impl Header: Cdr.Struct {
     (frame_id, r2) = r1.read_string()
     (Header(stamp:, frame_id:), r2)
   }
+
+  fn zero() { default_header() }
 }
 
 pub fn default_header() -> Header { Header(stamp: BuiltinInterfaces.default_time(), frame_id: "") }
@@ -338,6 +360,8 @@ impl Int16: Cdr.Struct {
     (data, r1) = r0.read_i16()
     (Int16(data:), r1)
   }
+
+  fn zero() { default_int16() }
 }
 
 pub fn default_int16() -> Int16 { Int16(data: 0) }
@@ -369,6 +393,8 @@ impl Int16MultiArray: Cdr.Struct {
     (data, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_i16)
     (Int16MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_int16_multi_array() }
 }
 
 pub fn default_int16_multi_array() -> Int16MultiArray {
@@ -398,6 +424,8 @@ impl Int32: Cdr.Struct {
     (data, r1) = r0.read_i32()
     (Int32(data:), r1)
   }
+
+  fn zero() { default_int32() }
 }
 
 pub fn default_int32() -> Int32 { Int32(data: 0) }
@@ -429,6 +457,8 @@ impl Int32MultiArray: Cdr.Struct {
     (data, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_i32)
     (Int32MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_int32_multi_array() }
 }
 
 pub fn default_int32_multi_array() -> Int32MultiArray {
@@ -458,6 +488,8 @@ impl Int64Msg: Cdr.Struct {
     (data, r1) = r0.read_i64()
     (Int64Msg(data:), r1)
   }
+
+  fn zero() { default_int64_msg() }
 }
 
 pub fn default_int64_msg() -> Int64Msg { Int64Msg(data: 0) }
@@ -489,6 +521,8 @@ impl Int64MultiArray: Cdr.Struct {
     (data, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_i64)
     (Int64MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_int64_multi_array() }
 }
 
 pub fn default_int64_multi_array() -> Int64MultiArray {
@@ -518,6 +552,8 @@ impl Int8: Cdr.Struct {
     (data, r1) = r0.read_i8()
     (Int8(data:), r1)
   }
+
+  fn zero() { default_int8() }
 }
 
 pub fn default_int8() -> Int8 { Int8(data: 0) }
@@ -549,6 +585,8 @@ impl Int8MultiArray: Cdr.Struct {
     (data, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_i8)
     (Int8MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_int8_multi_array() }
 }
 
 pub fn default_int8_multi_array() -> Int8MultiArray {
@@ -584,6 +622,8 @@ impl MultiArrayDimension: Cdr.Struct {
     (stride, r3) = r2.read_i32()
     (MultiArrayDimension(label:, size:, stride:), r3)
   }
+
+  fn zero() { default_multi_array_dimension() }
 }
 
 pub fn default_multi_array_dimension() -> MultiArrayDimension {
@@ -617,6 +657,8 @@ impl MultiArrayLayout: Cdr.Struct {
     (data_offset, r2) = r1.read_i32()
     (MultiArrayLayout(dim:, data_offset:), r2)
   }
+
+  fn zero() { default_multi_array_layout() }
 }
 
 pub fn default_multi_array_layout() -> MultiArrayLayout {
@@ -646,6 +688,8 @@ impl StringMsg: Cdr.Struct {
     (data, r1) = r0.read_string()
     (StringMsg(data:), r1)
   }
+
+  fn zero() { default_string_msg() }
 }
 
 pub fn default_string_msg() -> StringMsg { StringMsg(data: "") }
@@ -673,6 +717,8 @@ impl UInt16: Cdr.Struct {
     (data, r1) = r0.read_u16()
     (UInt16(data:), r1)
   }
+
+  fn zero() { default_u_int16() }
 }
 
 pub fn default_u_int16() -> UInt16 { UInt16(data: 0) }
@@ -704,6 +750,8 @@ impl UInt16MultiArray: Cdr.Struct {
     (data, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_u16)
     (UInt16MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_u_int16_multi_array() }
 }
 
 pub fn default_u_int16_multi_array() -> UInt16MultiArray {
@@ -733,6 +781,8 @@ impl UInt32: Cdr.Struct {
     (data, r1) = r0.read_i32()
     (UInt32(data:), r1)
   }
+
+  fn zero() { default_u_int32() }
 }
 
 pub fn default_u_int32() -> UInt32 { UInt32(data: 0) }
@@ -764,6 +814,8 @@ impl UInt32MultiArray: Cdr.Struct {
     (data, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_i32)
     (UInt32MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_u_int32_multi_array() }
 }
 
 pub fn default_u_int32_multi_array() -> UInt32MultiArray {
@@ -793,6 +845,8 @@ impl UInt64Msg: Cdr.Struct {
     (data, r1) = r0.read_i64()
     (UInt64Msg(data:), r1)
   }
+
+  fn zero() { default_u_int64_msg() }
 }
 
 pub fn default_u_int64_msg() -> UInt64Msg { UInt64Msg(data: 0) }
@@ -824,6 +878,8 @@ impl UInt64MultiArray: Cdr.Struct {
     (data, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_i64)
     (UInt64MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_u_int64_multi_array() }
 }
 
 pub fn default_u_int64_multi_array() -> UInt64MultiArray {
@@ -853,6 +909,8 @@ impl UInt8Msg: Cdr.Struct {
     (data, r1) = r0.read_u8()
     (UInt8Msg(data:), r1)
   }
+
+  fn zero() { default_u_int8_msg() }
 }
 
 pub fn default_u_int8_msg() -> UInt8Msg { UInt8Msg(data: 0) }
@@ -881,6 +939,8 @@ impl UInt8MultiArray: Cdr.Struct {
     (data, r2) = r1.read_octets(Cdr.Unbounded)
     (UInt8MultiArray(layout:, data:), r2)
   }
+
+  fn zero() { default_u_int8_multi_array() }
 }
 
 pub fn default_u_int8_multi_array() -> UInt8MultiArray {

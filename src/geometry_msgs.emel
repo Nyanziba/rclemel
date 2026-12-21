@@ -25,6 +25,8 @@ impl Accel: Cdr.Struct {
     (angular, r2) = r1.read_struct()
     (Accel(linear:, angular:), r2)
   }
+
+  fn zero() { default_accel() }
 }
 
 pub fn default_accel() -> Accel { Accel(linear: default_vector3(), angular: default_vector3()) }
@@ -50,6 +52,8 @@ impl AccelStamped: Cdr.Struct {
     (accel, r2) = r1.read_struct()
     (AccelStamped(header:, accel:), r2)
   }
+
+  fn zero() { default_accel_stamped() }
 }
 
 pub fn default_accel_stamped() -> AccelStamped {
@@ -80,6 +84,8 @@ impl AccelWithCovariance: Cdr.Struct {
     (covariance, r2) = r1.read_list(Cdr.Exactly(36), Cdr.read_f64)
     (AccelWithCovariance(accel:, covariance:), r2)
   }
+
+  fn zero() { default_accel_with_covariance() }
 }
 
 pub fn default_accel_with_covariance() -> AccelWithCovariance {
@@ -108,6 +114,8 @@ impl AccelWithCovarianceStamped: Cdr.Struct {
     (accel, r2) = r1.read_struct()
     (AccelWithCovarianceStamped(header:, accel:), r2)
   }
+
+  fn zero() { default_accel_with_covariance_stamped() }
 }
 
 pub fn default_accel_with_covariance_stamped() -> AccelWithCovarianceStamped {
@@ -162,6 +170,8 @@ impl Inertia: Cdr.Struct {
     (izz, r8) = r7.read_f64()
     (Inertia(m:, com:, ixx:, ixy:, ixz:, iyy:, iyz:, izz:), r8)
   }
+
+  fn zero() { default_inertia() }
 }
 
 pub fn default_inertia() -> Inertia {
@@ -198,6 +208,8 @@ impl InertiaStamped: Cdr.Struct {
     (inertia, r2) = r1.read_struct()
     (InertiaStamped(header:, inertia:), r2)
   }
+
+  fn zero() { default_inertia_stamped() }
 }
 
 pub fn default_inertia_stamped() -> InertiaStamped {
@@ -226,6 +238,8 @@ impl Point: Cdr.Struct {
     (z, r3) = r2.read_f64()
     (Point(x:, y:, z:), r3)
   }
+
+  fn zero() { default_point() }
 }
 
 pub fn default_point() -> Point { Point(x: 0.0, y: 0.0, z: 0.0) }
@@ -258,6 +272,8 @@ impl Point32: Cdr.Struct {
     (z, r3) = r2.read_f32()
     (Point32(x:, y:, z:), r3)
   }
+
+  fn zero() { default_point32() }
 }
 
 pub fn default_point32() -> Point32 { Point32(x: 0.0, y: 0.0, z: 0.0) }
@@ -283,6 +299,8 @@ impl PointStamped: Cdr.Struct {
     (point, r2) = r1.read_struct()
     (PointStamped(header:, point:), r2)
   }
+
+  fn zero() { default_point_stamped() }
 }
 
 pub fn default_point_stamped() -> PointStamped {
@@ -309,6 +327,8 @@ impl Polygon: Cdr.Struct {
     (points, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (Polygon(points:), r1)
   }
+
+  fn zero() { default_polygon() }
 }
 
 pub fn default_polygon() -> Polygon { Polygon(points: []) }
@@ -335,6 +355,8 @@ impl PolygonInstance: Cdr.Struct {
     (id, r2) = r1.read_i64()
     (PolygonInstance(polygon:, id:), r2)
   }
+
+  fn zero() { default_polygon_instance() }
 }
 
 pub fn default_polygon_instance() -> PolygonInstance {
@@ -363,6 +385,8 @@ impl PolygonInstanceStamped: Cdr.Struct {
     (polygon, r2) = r1.read_struct()
     (PolygonInstanceStamped(header:, polygon:), r2)
   }
+
+  fn zero() { default_polygon_instance_stamped() }
 }
 
 pub fn default_polygon_instance_stamped() -> PolygonInstanceStamped {
@@ -390,6 +414,8 @@ impl PolygonStamped: Cdr.Struct {
     (polygon, r2) = r1.read_struct()
     (PolygonStamped(header:, polygon:), r2)
   }
+
+  fn zero() { default_polygon_stamped() }
 }
 
 pub fn default_polygon_stamped() -> PolygonStamped {
@@ -417,6 +443,8 @@ impl Pose: Cdr.Struct {
     (orientation, r2) = r1.read_struct()
     (Pose(position:, orientation:), r2)
   }
+
+  fn zero() { default_pose() }
 }
 
 pub fn default_pose() -> Pose { Pose(position: default_point(), orientation: default_quaternion()) }
@@ -445,6 +473,8 @@ impl PoseArray: Cdr.Struct {
     (poses, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_struct)
     (PoseArray(header:, poses:), r2)
   }
+
+  fn zero() { default_pose_array() }
 }
 
 pub fn default_pose_array() -> PoseArray { PoseArray(header: StdMsgs.default_header(), poses: []) }
@@ -470,6 +500,8 @@ impl PoseStamped: Cdr.Struct {
     (pose, r2) = r1.read_struct()
     (PoseStamped(header:, pose:), r2)
   }
+
+  fn zero() { default_pose_stamped() }
 }
 
 pub fn default_pose_stamped() -> PoseStamped {
@@ -500,6 +532,8 @@ impl PoseWithCovariance: Cdr.Struct {
     (covariance, r2) = r1.read_list(Cdr.Exactly(36), Cdr.read_f64)
     (PoseWithCovariance(pose:, covariance:), r2)
   }
+
+  fn zero() { default_pose_with_covariance() }
 }
 
 pub fn default_pose_with_covariance() -> PoseWithCovariance {
@@ -527,6 +561,8 @@ impl PoseWithCovarianceStamped: Cdr.Struct {
     (pose, r2) = r1.read_struct()
     (PoseWithCovarianceStamped(header:, pose:), r2)
   }
+
+  fn zero() { default_pose_with_covariance_stamped() }
 }
 
 pub fn default_pose_with_covariance_stamped() -> PoseWithCovarianceStamped {
@@ -561,6 +597,8 @@ impl Quaternion: Cdr.Struct {
     (w, r4) = r3.read_f64()
     (Quaternion(x:, y:, z:, w:), r4)
   }
+
+  fn zero() { default_quaternion() }
 }
 
 pub fn default_quaternion() -> Quaternion { Quaternion(x: 0.0, y: 0.0, z: 0.0, w: 1.0) }
@@ -586,6 +624,8 @@ impl QuaternionStamped: Cdr.Struct {
     (quaternion, r2) = r1.read_struct()
     (QuaternionStamped(header:, quaternion:), r2)
   }
+
+  fn zero() { default_quaternion_stamped() }
 }
 
 pub fn default_quaternion_stamped() -> QuaternionStamped {
@@ -613,6 +653,8 @@ impl Transform: Cdr.Struct {
     (rotation, r2) = r1.read_struct()
     (Transform(translation:, rotation:), r2)
   }
+
+  fn zero() { default_transform() }
 }
 
 pub fn default_transform() -> Transform {
@@ -655,6 +697,8 @@ impl TransformStamped: Cdr.Struct {
     (transform, r3) = r2.read_struct()
     (TransformStamped(header:, child_frame_id:, transform:), r3)
   }
+
+  fn zero() { default_transform_stamped() }
 }
 
 pub fn default_transform_stamped() -> TransformStamped {
@@ -686,6 +730,8 @@ impl Twist: Cdr.Struct {
     (angular, r2) = r1.read_struct()
     (Twist(linear:, angular:), r2)
   }
+
+  fn zero() { default_twist() }
 }
 
 pub fn default_twist() -> Twist { Twist(linear: default_vector3(), angular: default_vector3()) }
@@ -711,6 +757,8 @@ impl TwistStamped: Cdr.Struct {
     (twist, r2) = r1.read_struct()
     (TwistStamped(header:, twist:), r2)
   }
+
+  fn zero() { default_twist_stamped() }
 }
 
 pub fn default_twist_stamped() -> TwistStamped {
@@ -741,6 +789,8 @@ impl TwistWithCovariance: Cdr.Struct {
     (covariance, r2) = r1.read_list(Cdr.Exactly(36), Cdr.read_f64)
     (TwistWithCovariance(twist:, covariance:), r2)
   }
+
+  fn zero() { default_twist_with_covariance() }
 }
 
 pub fn default_twist_with_covariance() -> TwistWithCovariance {
@@ -769,6 +819,8 @@ impl TwistWithCovarianceStamped: Cdr.Struct {
     (twist, r2) = r1.read_struct()
     (TwistWithCovarianceStamped(header:, twist:), r2)
   }
+
+  fn zero() { default_twist_with_covariance_stamped() }
 }
 
 pub fn default_twist_with_covariance_stamped() -> TwistWithCovarianceStamped {
@@ -800,6 +852,8 @@ impl Vector3: Cdr.Struct {
     (z, r3) = r2.read_f64()
     (Vector3(x:, y:, z:), r3)
   }
+
+  fn zero() { default_vector3() }
 }
 
 pub fn default_vector3() -> Vector3 { Vector3(x: 0.0, y: 0.0, z: 0.0) }
@@ -825,6 +879,8 @@ impl Vector3Stamped: Cdr.Struct {
     (vector, r2) = r1.read_struct()
     (Vector3Stamped(header:, vector:), r2)
   }
+
+  fn zero() { default_vector3_stamped() }
 }
 
 pub fn default_vector3_stamped() -> Vector3Stamped {
@@ -866,6 +922,8 @@ impl VelocityStamped: Cdr.Struct {
     (velocity, r4) = r3.read_struct()
     (VelocityStamped(header:, body_frame_id:, reference_frame_id:, velocity:), r4)
   }
+
+  fn zero() { default_velocity_stamped() }
 }
 
 pub fn default_velocity_stamped() -> VelocityStamped {
@@ -921,6 +979,8 @@ impl VelocityWithCovarianceStamped: Cdr.Struct {
     (velocity, r4) = r3.read_struct()
     (VelocityWithCovarianceStamped(header:, body_frame_id:, reference_frame_id:, velocity:), r4)
   }
+
+  fn zero() { default_velocity_with_covariance_stamped() }
 }
 
 pub fn default_velocity_with_covariance_stamped() -> VelocityWithCovarianceStamped {
@@ -953,6 +1013,8 @@ impl Wrench: Cdr.Struct {
     (torque, r2) = r1.read_struct()
     (Wrench(force:, torque:), r2)
   }
+
+  fn zero() { default_wrench() }
 }
 
 pub fn default_wrench() -> Wrench { Wrench(force: default_vector3(), torque: default_vector3()) }
@@ -978,6 +1040,8 @@ impl WrenchStamped: Cdr.Struct {
     (wrench, r2) = r1.read_struct()
     (WrenchStamped(header:, wrench:), r2)
   }
+
+  fn zero() { default_wrench_stamped() }
 }
 
 pub fn default_wrench_stamped() -> WrenchStamped {

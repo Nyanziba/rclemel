@@ -103,6 +103,8 @@ impl {name}: Cdr.Struct {{
 {write_fields(ms, where)}
 
 {read_fields(name, ms, where)}
+
+  fn zero() {{ {b.default_fn(part.name)}() }}
 }}
 
 {default_fn(part, name, ms, home)}"""
