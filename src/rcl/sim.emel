@@ -6,11 +6,40 @@
 # route a request to the server with the same name, and the response back to the calling client by
 # sequence number. Timers are due on virtual time. Nothing here suspends or has effects, so the
 # routing rules are tested directly.
+#
+# QoS follows DDS where it is observable: a publisher reaches only the subscriptions whose QoS it
+# satisfies (`Qos.incompatible`), and both sides count the incompatible peer; a sample past its
+# writer's lifespan is not taken. QoS events are derived from a few counters per entity at the time
+# a watcher looks, so nothing is scheduled. As measured on Fast DDS, a deadline counts from the
+# first sample (publish or arrival) and keeps counting after the peer has gone.
 
 import Std.Bytes.{Bytes}
 import Std.Map.{Map}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message}
+import Rcl.Qos
+import Rcl.Qos.{ManualByTopic, Qos, QosPolicy}
+import Rcl.QosEvent.{
+  DeadlineMissed,
+  DeadlineStatus,
+  EventKind,
+  IncompatibleQos,
+  IncompatibleStatus,
+  LivelinessChanged,
+  LivelinessChangedKind,
+  LivelinessChangedStatus,
+  LivelinessLost,
+  LivelinessLostKind,
+  LivelinessLostStatus,
+  MessageLost,
+  MessageLostKind,
+  MessageLostStatus,
+  OfferedDeadlineKind,
+  OfferedIncompatibleKind,
+  QosStatus,
+  RequestedDeadlineKind,
+  RequestedIncompatibleKind,
+}
 import Rcl.Params
 import Rcl.Params.{ParamValue, Section}
 
@@ -24,6 +53,7 @@ pub enum Kind {
   ServiceKind
   ClientKind
   TimerKind
+  WatcherKind
   GuardKind
 }
   derive Eq
@@ -33,16 +63,41 @@ type Entity(
   kind: Kind,
   name: String,
   type_name: String,
-  depth: Int,
+  qos: Qos,
   period_ms: Int64,
   next_due_ms: Int64,
   active: Bool,
   taken_at_ms: Option[Int64],
+  sources: Sources,
+  watching: Option[Watching],
 )
+
+## What the QoS events of a publisher or subscription are derived from. Each sample (or assert)
+## folds the count so far into the `_before` field and restarts the clock.
+type Sources(
+  last_sample_ms: Option[Int64],
+  missed_before: Int,
+  last_assert_ms: Option[Int64],
+  lost_before: Int,
+  incompatible: Int,
+  policy: Option[QosPolicy],
+  lost_messages: Int,
+  seen: List[Seen],
+)
+
+## The counts of one event kind at its last take. They belong to the publisher or subscription, as
+## rmw's change counts do: a watcher opened after another was closed reports only what came since.
+type Seen(kind: EventKind, total: Int, alive: Int, not_alive: Int)
+
+## A watcher: the entity and kind it watches.
+type Watching(parent: Int, kind: EventKind)
+
+## Why a watcher cannot be opened.
+pub error Refused(message: String) derive Show
 
 ## A sample waiting for an entity: a message (with the time it was published), a request (with the
 ## header that routes its response), or a response (with the sequence number of its request).
-type Sample(seq: Int64, header: Bytes, cdr: Bytes, at_ms: Int64)
+type Sample(seq: Int64, header: Bytes, cdr: Bytes, at_ms: Int64, expires_ms: Int64)
 
 ## One publication, as a test sees it afterwards.
 pub type Sent(topic: String, type_name: String, cdr: Bytes, at_ms: Int64) derive Eq, Show
@@ -94,13 +149,15 @@ pub fn remove_node(w: World, id: Int) -> World {
   World(nodes: Map.remove(closed.nodes, id), ..closed)
 }
 
+## Opens an entity. A publisher or subscription that meets a peer of incompatible QoS on its topic
+## counts it, and so does the peer.
 pub fn add_entity(
   w: World,
   node: Int,
   kind: Kind,
   name: String,
   type_name: String,
-  depth: Int,
+  qos: Qos,
   period_ms: Int64,
   now: Int64,
 ) -> (World, Int) {
@@ -110,39 +167,104 @@ pub fn add_entity(
     kind:,
     name:,
     type_name:,
-    depth:,
+    qos:,
     period_ms:,
     next_due_ms: now + period_ms,
     active: True,
     taken_at_ms: None,
+    sources: Sources(
+      last_sample_ms: None,
+      missed_before: 0,
+      last_assert_ms: None,
+      lost_before: 0,
+      incompatible: 0,
+      policy: None,
+      lost_messages: 0,
+      seen: [],
+    ),
+    watching: None,
   )
-  (World(next_id: id + 1, entities: Map.insert(w.entities, id, e), ..w), id)
+  w2 = World(next_id: id + 1, entities: Map.insert(w.entities, id, e), ..w)
+  (List.fold(peers(w2, id), from: w2, f: |acc, pid| meet(acc, id, pid)), id)
 }
 
+## Opens a watcher of `kind` on the publisher or subscription `parent`.
+pub fn add_event(w: World, parent: Int, kind: EventKind, now: Int64) -> (World, Int) fails Refused {
+  side = if QosEvent.is_offered(kind) { PublisherKind } else { SubscriptionKind }
+  p = Map.get(w.entities, parent) match {
+    Some(e) where e.kind == side -> e
+    _ -> fail Refused(message: "this QoS event is reported by a #{if side == PublisherKind { "publisher" } else { "subscription" }}")
+  }
+  if watcher_of(w, parent, kind) != None {
+    fail Refused(message: "this QoS event of the entity is already watched (one watcher per kind)")
+  }
+  (w2, id) = add_entity(w, p.node, WatcherKind, p.name, p.type_name, p.qos, 0, now)
+  (with_entity(w2, id, |e| Entity(watching: Some(Watching(parent:, kind:)), ..e)), id)
+}
+
+## Closes an entity, and the watchers of a publisher or subscription with it.
 pub fn remove_entity(w: World, id: Int) -> World {
-  World(entities: Map.remove(w.entities, id), inbox: Map.remove(w.inbox, id), ..w)
+  watchers = Map.filter(w.entities, |_, e| Option.map(e.watching, |x| x.parent) == Some(id)) |> Map.keys
+  w2 = List.fold(watchers, from: w, f: |acc, wid| remove_entity(acc, wid))
+  World(entities: Map.remove(w2.entities, id), inbox: Map.remove(w2.inbox, id), ..w2)
 }
 
-## Delivers to every subscription on the same topic and type, and records the publication.
+## Delivers to every subscription on the same topic and type whose QoS the publisher satisfies, and
+## records the publication. A publish restarts the deadline and lease clocks of the publisher, and
+## the deadline clock of each subscription it reaches.
 pub fn publish(w: World, id: Int, cdr: Bytes, now: Int64) -> World {
   Map.get(w.entities, id) match {
     None -> w
     Some(p) -> {
       readers = Map.filter(w.entities, |_, e| {
-        e.kind == SubscriptionKind && e.name == p.name && e.type_name == p.type_name
+        e.kind == SubscriptionKind && e.name == p.name && e.type_name == p.type_name && Qos.incompatible(p.qos, e.qos) == None
       })
-      inbox = Map.fold(readers, from: w.inbox, f: |acc, rid, e| {
-        push(acc, rid, Sample(seq: 0, header: Bytes.empty(), cdr:, at_ms: now), e.depth)
-      })
+      lifespan = Qos.lifespan_ms(p.qos)
+      sample = Sample(seq: 0, header: Bytes.empty(), cdr:, at_ms: now, expires_ms: if lifespan < 0 { -1 } else { now + lifespan })
+      inbox = Map.fold(readers, from: w.inbox, f: |acc, rid, e| push(acc, rid, sample, Qos.depth(e.qos)))
       sent = [Sent(topic: p.name, type_name: p.type_name, cdr:, at_ms: now), ..w.sent]
-      World(inbox:, sent:, ..w)
+      w2 = World(inbox:, sent:, ..assert_liveliness(with_entity(w, id, |e| sampled(e, now)), id, now))
+      Map.fold(readers, from: w2, f: |acc, rid, _| with_entity(acc, rid, |e| sampled(e, now)))
     }
   }
 }
 
-## The oldest message waiting for subscription `id`; remembers when it was published (`taken_at`).
-pub fn take(w: World, id: Int) -> (World, Option[Bytes]) {
-  (w2, got) = pop(w, id, |_| True)
+## Restarts the lease of publisher `id`, as a publish also does.
+pub fn assert_liveliness(w: World, id: Int, now: Int64) -> World {
+  with_entity(w, id, |e| Entity(sources: Sources(last_assert_ms: Some(now), lost_before: lost_total(e, now), ..e.sources), ..e))
+}
+
+## Every subscription on `topic` loses `count` more messages (a cause an in-memory graph lacks).
+pub fn lose(w: World, topic: String, count: Int) -> World {
+  ids = Map.filter(w.entities, |_, e| e.kind == SubscriptionKind && e.name == topic) |> Map.keys
+  List.fold(ids, from: w, f: |acc, sid| {
+    with_entity(acc, sid, |e| Entity(sources: Sources(lost_messages: e.sources.lost_messages + count, ..e.sources), ..e))
+  })
+}
+
+## The change of watcher `id`'s status since its last take, if any.
+pub fn take_event(w: World, id: Int, now: Int64) -> (World, Option[QosStatus]) {
+  Map.get(w.entities, id) |> Option.and_then(|e| e.watching) match {
+    None -> (w, None)
+    Some(x) -> {
+      status_at(w, x, now) match {
+        None -> (w, None)
+        Some((status, seen)) -> {
+          read = |p: Entity| {
+            Entity(sources: Sources(seen: [seen, ..List.filter(p.sources.seen, |s| s.kind != x.kind)], ..p.sources), ..p)
+          }
+          (with_entity(w, x.parent, read), Some(status))
+        }
+      }
+    }
+  }
+}
+
+## The oldest message waiting for subscription `id` that is not past its lifespan; remembers when it
+## was published (`taken_at`).
+pub fn take(w: World, id: Int, now: Int64) -> (World, Option[Bytes]) {
+  live = List.filter(inbox_of(w, id), |s| fresh(s, now))
+  (w2, got) = pop(World(inbox: Map.insert(w.inbox, id, live), ..w), id, |_| True)
   got match {
     Some(s) -> (with_entity(w2, id, |e| Entity(taken_at_ms: Some(s.at_ms), ..e)), Some(s.cdr))
     None -> (w2, None)
@@ -164,7 +286,7 @@ pub fn send_request(w: World, id: Int, cdr: Bytes) -> (World, Int64) {
     None -> (w2, seq)
     Some(sid) -> {
       header = Cdr.writer().write_i32(id).write_i64(seq).finish()
-      (World(inbox: push(w2.inbox, sid, Sample(seq:, header:, cdr:, at_ms: 0), 0), ..w2), seq)
+      (World(inbox: push(w2.inbox, sid, Sample(seq:, header:, cdr:, at_ms: 0, expires_ms: -1), 0), ..w2), seq)
     }
   }
 }
@@ -187,7 +309,7 @@ pub fn send_response(w: World, id: Int, header: Bytes, cdr: Bytes) -> World {
   }
   route match {
     Some((client, seq)) where Map.contains(w.entities, client) -> {
-      World(inbox: push(w.inbox, client, Sample(seq:, header: Bytes.empty(), cdr:, at_ms: 0), 0), ..w)
+      World(inbox: push(w.inbox, client, Sample(seq:, header: Bytes.empty(), cdr:, at_ms: 0, expires_ms: -1), 0), ..w)
     }
     _ -> w
   }
@@ -216,7 +338,7 @@ pub fn fire_timer(w: World, id: Int, now: Int64) -> (World, Option[(Int64, Int64
 ## Triggers guard `id`. Its inbox keeps one sample (depth 1), so triggers before a take count as one.
 pub fn trigger(w: World, id: Int) -> World {
   Map.get(w.entities, id) match {
-    Some(g) -> World(inbox: push(w.inbox, id, Sample(seq: 0, header: Bytes.empty(), cdr: Bytes.empty(), at_ms: 0), g.depth), ..w)
+    Some(g) -> World(inbox: push(w.inbox, id, Sample(seq: 0, header: Bytes.empty(), cdr: Bytes.empty(), at_ms: 0, expires_ms: -1), Qos.depth(g.qos)), ..w)
     None -> w
   }
 }
@@ -239,7 +361,7 @@ pub fn server_ready(w: World, id: Int) -> Bool {
   Map.get(w.entities, id) |> Option.and_then(|c| find_server(w, c.name)) |> Option.is_some
 }
 
-## How many entities are open: publishers, subscriptions, services, clients and timers.
+## How many entities are open: publishers, subscriptions, services, clients, timers and watchers.
 pub fn open_entities(w: World) -> Int {
   Map.size(w.entities)
 }
@@ -250,13 +372,9 @@ pub fn is_open(w: World, id: Int) -> Bool {
 }
 
 ## How many peers entity `id` is matched with: publishers on the topic of a subscription, or
-## subscriptions on the topic of a publisher, of the same type, in any node.
+## subscriptions on the topic of a publisher, of the same type and compatible QoS, in any node.
 pub fn matched(w: World, id: Int) -> Int {
-  Map.get(w.entities, id) match {
-    Some(e) where e.kind == SubscriptionKind -> count(w, PublisherKind, e.name, e.type_name)
-    Some(e) where e.kind == PublisherKind -> count(w, SubscriptionKind, e.name, e.type_name)
-    _ -> 0
-  }
+  List.length(List.filter(peers(w, id), |pid| incompatibility(w, id, pid) == None))
 }
 
 ## Whether a waiter on `id` (with `key`, the sequence number for a client) would find something now.
@@ -267,16 +385,19 @@ pub fn ready(w: World, id: Int, key: Int64, now: Int64) -> Bool {
       e.kind match {
         TimerKind -> e.active && e.next_due_ms <= now
         ClientKind -> List.any(inbox_of(w, id), |s| s.seq == key)
-        _ -> !List.is_empty(inbox_of(w, id))
+        WatcherKind -> Option.and_then(e.watching, |x| status_at(w, x, now)) |> Option.is_some
+        _ -> List.any(inbox_of(w, id), |s| fresh(s, now))
       }
     }
   }
 }
 
-## How long a waiter on `id` sleeps before it looks again: until the timer is due, or POLL_MS.
+## How long a waiter on `id` sleeps before it looks again: until the timer is due, until the next
+## deadline of a deadline watcher, or POLL_MS.
 pub fn sleep_ms(w: World, id: Int, now: Int64) -> Int {
   Map.get(w.entities, id) match {
     Some(e) where e.kind == TimerKind && e.active -> Int.max(1, Int64.to_int(e.next_due_ms - now))
+    Some(e) where e.kind == WatcherKind -> Option.or(Option.and_then(e.watching, |x| next_deadline(w, x, now)), POLL_MS)
     _ -> POLL_MS
   }
 }
@@ -324,8 +445,136 @@ fn pop(w: World, id: Int, f: fn(Sample) -> Bool) -> (World, Option[Sample]) {
   }
 }
 
-fn count(w: World, kind: Kind, name: String, type_name: String) -> Int {
-  Map.size(Map.filter(w.entities, |_, e| e.kind == kind && e.name == name && e.type_name == type_name))
+## The publishers on the topic of subscription `id`, or the subscriptions on the topic of publisher
+## `id`, of the same type, in any node.
+fn peers(w: World, id: Int) -> List[Int] {
+  Map.get(w.entities, id) match {
+    Some(e) where e.kind == SubscriptionKind || e.kind == PublisherKind -> {
+      other = if e.kind == SubscriptionKind { PublisherKind } else { SubscriptionKind }
+      Map.filter(w.entities, |_, p| p.kind == other && p.name == e.name && p.type_name == e.type_name) |> Map.keys
+    }
+    _ -> []
+  }
+}
+
+## Why `a` and `b`, a publisher and a subscription in either order, do not match, or None.
+fn incompatibility(w: World, a: Int, b: Int) -> Option[QosPolicy] {
+  (Map.get(w.entities, a), Map.get(w.entities, b)) match {
+    (Some(x), Some(y)) where x.kind == PublisherKind -> Qos.incompatible(x.qos, y.qos)
+    (Some(x), Some(y)) -> Qos.incompatible(y.qos, x.qos)
+    _ -> None
+  }
+}
+
+## Both sides of an incompatible pair count it.
+fn meet(w: World, a: Int, b: Int) -> World {
+  incompatibility(w, a, b) match {
+    None -> w
+    Some(policy) -> {
+      count = |e: Entity| Entity(sources: Sources(incompatible: e.sources.incompatible + 1, policy: Some(policy), ..e.sources), ..e)
+      with_entity(with_entity(w, a, count), b, count)
+    }
+  }
+}
+
+fn fresh(s: Sample, now: Int64) -> Bool { s.expires_ms < 0 || s.expires_ms >= now }
+
+## Folds the deadline misses so far and restarts the deadline clock at `now`.
+fn sampled(e: Entity, now: Int64) -> Entity {
+  Entity(sources: Sources(last_sample_ms: Some(now), missed_before: missed_total(e, now), ..e.sources), ..e)
+}
+
+fn missed_total(e: Entity, now: Int64) -> Int {
+  d = Qos.deadline_ms(e.qos)
+  since = e.sources.last_sample_ms |> Option.map(|t| if d > 0 { Int64.to_int((now - t) / d) } else { 0 })
+  e.sources.missed_before + Option.or(since, 0)
+}
+
+## Lease expiries of a ManualByTopic publisher: one more once `lease` passed with no publish or assert.
+fn lost_total(e: Entity, now: Int64) -> Int {
+  e.sources.lost_before + if expired(e, now) { 1 } else { 0 }
+}
+
+fn expired(e: Entity, now: Int64) -> Bool { quiet_for(e, Qos.lease_ms(e.qos), now) }
+
+## Whether a ManualByTopic publisher has gone `lease` milliseconds without a publish or assert since
+## its first one.
+fn quiet_for(e: Entity, lease: Int64, now: Int64) -> Bool {
+  e.qos.liveliness match {
+    ManualByTopic(_) where lease > 0 -> Option.map(e.sources.last_assert_ms, |t| now - t >= lease) == Some(True)
+    _ -> False
+  }
+}
+
+## The alive and not alive publishers a subscription is matched with. As measured on Fast DDS, the
+## subscription judges by its own lease: with an unlimited one it tracks nothing, and a manual
+## publisher counts from its first publish or assert.
+fn liveliness_of(w: World, id: Int, now: Int64) -> (Int, Int) {
+  lease = Map.get(w.entities, id) |> Option.map(|e| Qos.lease_ms(e.qos)) |> Option.or(-1)
+  writers = peers(w, id)
+    |> List.filter(|pid| incompatibility(w, id, pid) == None)
+    |> List.filter_map(|pid| Map.get(w.entities, pid))
+    |> List.filter(|p| lease > 0 && (Qos.liveliness_code(p.qos) == 1 || p.sources.last_assert_ms != None))
+  not_alive = List.length(List.filter(writers, |p| quiet_for(p, lease, now)))
+  (List.length(writers) - not_alive, not_alive)
+}
+
+## Milliseconds until the next deadline of a deadline watcher's entity, once its clock runs.
+fn next_deadline(w: World, x: Watching, now: Int64) -> Option[Int] {
+  parent = if x.kind == OfferedDeadlineKind || x.kind == RequestedDeadlineKind { Map.get(w.entities, x.parent) } else { None }
+  parent |> Option.and_then(|p| {
+    d = Qos.deadline_ms(p.qos)
+    p.sources.last_sample_ms |> Option.and_then(|t| if d > 0 { Some(Int.max(1, Int64.to_int(d - (now - t) % d))) } else { None })
+  })
+}
+
+## The status of watcher `x` at `now` and the counts it has then seen, if anything changed since its
+## last take.
+fn status_at(w: World, x: Watching, now: Int64) -> Option[(QosStatus, Seen)] {
+  Map.get(w.entities, x.parent) |> Option.and_then(|p| {
+    before = p.sources.seen |> List.find(|s| s.kind == x.kind) |> Option.or(Seen(kind: x.kind, total: 0, alive: 0, not_alive: 0))
+    if x.kind == LivelinessChangedKind {
+      (alive, not_alive) = liveliness_of(w, x.parent, now)
+      if alive == before.alive && not_alive == before.not_alive {
+        None
+      } else {
+        status = LivelinessChanged(alive:, not_alive:, alive_change: alive - before.alive, not_alive_change: not_alive - before.not_alive)
+        Some((LivelinessChangedStatus(status:), Seen(alive:, not_alive:, ..before)))
+      }
+    } else {
+      total = x.kind match {
+        LivelinessLostKind -> lost_total(p, now)
+        OfferedIncompatibleKind -> p.sources.incompatible
+        RequestedIncompatibleKind -> p.sources.incompatible
+        MessageLostKind -> p.sources.lost_messages
+        _ -> missed_total(p, now)
+      }
+      change = total - before.total
+      if change <= 0 {
+        None
+      } else {
+        status = x.kind match {
+          LivelinessLostKind -> LivelinessLostStatus(status: LivelinessLost(total:, change:))
+          OfferedIncompatibleKind -> incompatible_status(p, total, change)
+          RequestedIncompatibleKind -> incompatible_status(p, total, change)
+          MessageLostKind -> MessageLostStatus(status: MessageLost(total:, change:))
+          _ -> DeadlineStatus(status: DeadlineMissed(total:, change:))
+        }
+        Some((status, Seen(total:, ..before)))
+      }
+    }
+  })
+}
+
+fn incompatible_status(p: Entity, total: Int, change: Int) -> QosStatus {
+  policy = Option.or(p.sources.policy, Qos.OtherPolicy(code: 0))
+  IncompatibleStatus(status: IncompatibleQos(total:, change:, policy:))
+}
+
+fn watcher_of(w: World, parent: Int, kind: EventKind) -> Option[Int] {
+  Map.to_list(w.entities)
+    |> List.find(|(_, e)| Option.map(e.watching, |x| x.parent == parent && x.kind == kind) == Some(True))
+    |> Option.map(|(id, _)| id)
 }
 
 fn find_server(w: World, name: String) -> Option[Int] {

@@ -13,6 +13,7 @@ import Examples.Layered
 import Examples.LifecycleTalker
 import Examples.Listener
 import Examples.ParamEcho
+import Examples.QosWatch
 import Examples.Stress
 import Examples.Talker
 import Examples.Ticker
@@ -86,12 +87,14 @@ fn main() {
       Some("stress_reopen") -> Stress.reopen(executor_named(args.get(1)))
       Some("stress_slow_adds") -> Stress.slow_adds(executor_named(args.get(1)))
       Some("stress_lost_wakeup") -> Stress.lost_wakeup(executor_named(args.get(1)))
+      Some("qos_watch") -> QosWatch.main(Events, List.drop(args.list(), 1))
+      Some("qos_watch_ws") -> QosWatch.main(WaitSet, List.drop(args.list(), 1))
       Some("bench") -> Bench.main()
       Some("driven") -> console.print_error_line(
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|layered|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|bench ...|driven echo|turtle|bench_echo|bench_echo_raw",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|layered|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|bench ...|driven echo|turtle|bench_echo|bench_echo_raw|qos_watch[_ws] ...",
       )
     }
   }

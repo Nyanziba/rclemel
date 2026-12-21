@@ -15,9 +15,11 @@
 #   time for `emela test`. Node code never names any of them.
 # - `Node(name:)` provides `NodeScope` by name; every entity opened inside it belongs to that node.
 # - Entities are handlers with a lifetime: `Publisher[M]`, `Subscription[M]`, `Timer`, `Service[Q, A]`,
-#   `Client[Q, A]`. Leaving the `with` destroys the entity; the with nesting is the destruction order
-#   rcl needs (entities, then nodes, then the context).
-# - There are no callbacks. A task waits with a suspend operation (`take`, `tick`, `receive`, `call`);
+#   `Client[Q, A]`, and the QoS event watchers of a publisher or subscription (`PublisherWatch[S]`,
+#   `SubscriptionWatch[S]`). Leaving the `with` destroys the entity; the with nesting is the
+#   destruction order rcl needs (watchers, then entities, then nodes, then the context).
+# - There are no callbacks. A task waits with a suspend operation (`take`, `tick`, `receive`, `call`,
+#   `next`);
 #   concurrency is `Task.Group` / `Task.all`; mutual exclusion across waits is a `Semaphore`.
 # - Shutdown (SIGINT, SIGTERM, `ros.shutdown()`) closes the context like a closed `Queue`: every wait
 #   and every later operation fails with `Shutdown`, and `each`/`every`/`serve` end normally on it.
@@ -42,11 +44,36 @@ import Rcl.JsonCodec.{JsonCodec}
 import Rcl.Params
 import Rcl.Params.{MissingParam, ParamType, ParamTypeMismatch, ParamValue, Section}
 import Rcl.Qos.{Qos}
+import Rcl.QosEvent.{
+  DeadlineMissed,
+  DeadlineStatus,
+  EventKind,
+  IncompatibleQos,
+  IncompatibleStatus,
+  KindOf,
+  LivelinessChanged,
+  LivelinessChangedKind,
+  LivelinessChangedStatus,
+  LivelinessLost,
+  LivelinessLostKind,
+  LivelinessLostStatus,
+  MessageLost,
+  MessageLostKind,
+  MessageLostStatus,
+  OfferedDeadlineKind,
+  OfferedEvent,
+  OfferedIncompatibleKind,
+  QosStatus,
+  RequestedDeadlineKind,
+  RequestedEvent,
+  RequestedIncompatibleKind,
+}
 import Rcl.Sim.{
   ClientKind,
   GuardKind,
   POLL_MS,
   PublisherKind,
+  Refused,
   ServiceKind,
   SubscriptionKind,
   TimerKind,
@@ -101,9 +128,21 @@ pub opaque type NodeId(raw: Int64) derive Eq
 
 # ---- Entities ----
 
+## A publisher or a subscription, as a QoS event watcher names it (`PublisherWatch[S](of: pub.id())`).
+## Two types, so a watcher of one side cannot be opened on the other.
+pub opaque type PublisherId(slot: Slot) derive Eq
+
+pub opaque type SubscriptionId(slot: Slot) derive Eq
+
+## The id of the publisher `slot`, for layers that implement `Publish` on their own handler.
+pub fn publisher_id(slot: Slot) -> PublisherId { PublisherId(slot:) }
+
 ## Publishes messages of type `M` on one topic.
 pub effect Publish[M] {
   fn publish(message: M) -> () fails Shutdown | RclError
+  ## Shows the publisher is alive without publishing (its lease, under `ManualByTopic` liveliness).
+  fn assert_liveliness() -> () fails Shutdown | RclError
+  fn id() -> PublisherId
 }
 
 ## Receives messages of type `M` from one topic. One task waits on a subscription at a time.
@@ -112,6 +151,14 @@ pub effect Subscribe[M] {
   suspend fn take() -> M fails Shutdown | CdrError | RclError
   ## The next message if one has arrived.
   fn try_take() -> Option[M] fails Shutdown | CdrError | RclError
+  fn id() -> SubscriptionId
+}
+
+## QoS events of type `S` (a `Rcl.QosEvent` status) on one publisher or subscription. One task waits
+## on a watcher at a time.
+pub effect Watch[S] {
+  ## The next change of the status. Returns at once if one is pending; waits only when none is.
+  suspend fn next() -> S fails Shutdown | RclError
 }
 
 ## Whether the middleware applies a subscription's content filter.
@@ -185,7 +232,17 @@ pub enum Spec {
   ServiceSpec(name: String, type_name: String, qos: Qos)
   ClientSpec(name: String, type_name: String, qos: Qos)
   TimerSpec(period_ms: Int64)
+  ## A watcher of `kind` on the publisher or subscription `of`. It belongs to that entity's node (the
+  ## NodeId given to `open` is not used) and closes with it. One per entity and kind: a second, or a
+  ## publisher's kind on a subscription, is an RclError.
+  EventSpec(of: Slot, kind: EventKind)
   GuardSpec
+}
+
+## Causes of QoS events that an in-memory graph cannot have. Only `TestRos` provides it.
+pub effect Faults {
+  ## Every subscription on `topic` reports `count` more lost messages.
+  fn lose_messages(topic: String, count: Int) -> ()
 }
 
 ## The key of a wait that is not a client call.
@@ -222,6 +279,9 @@ pub effect Port {
   ## When the message that the last `take` of a subscription returned arrived (rmw's
   ## received_timestamp); None if the middleware did not say.
   fn taken_at(slot: Slot) -> Option[Instant]
+  ## The change of a watcher's status since its last take, if any (one `rcl_take_event`).
+  fn take_event(slot: Slot) -> Option[QosStatus] fails Shutdown | RclError
+  fn assert_liveliness(slot: Slot) -> () fails Shutdown | RclError
   ## Sets the guard's trigger and wakes its waiter.
   fn trigger(slot: Slot) -> () fails Shutdown | RclError
   ## Clears the guard's trigger; whether it was set.
@@ -301,6 +361,13 @@ pub handler Publisher[M: Message](slot: Slot): Publish[M] {
     port <- Port
     port.publish(self.slot, message.encode())
   }
+
+  fn assert_liveliness() {
+    port <- Port
+    port.assert_liveliness(self.slot)
+  }
+
+  fn id() { PublisherId(slot: self.slot) }
 }
 
 pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
@@ -342,6 +409,73 @@ pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
       None -> None
     }
   }
+
+  fn id() { SubscriptionId(slot: self.slot) }
+}
+
+## Watches the QoS events `S` of a subscription: `DeadlineMissed`, `LivelinessChanged`,
+## `IncompatibleQos` or `MessageLost`. Open it inside the subscription's `with`.
+pub handler SubscriptionWatch[S: RequestedEvent](slot: Slot): Watch[S] {
+  init(of: SubscriptionId) {
+    port <- Port
+    node <- NodeScope
+    k: KindOf[S] = RequestedEvent.requested_kind()
+    Self(slot: port.open(node.id(), EventSpec(of: of.slot, kind: k.kind)))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  suspend fn next(resume) {
+    status = next_status(self.slot)
+    resume(picked(RequestedEvent.from_requested(status)))
+  }
+}
+
+## Watches the QoS events `S` of a publisher: `DeadlineMissed`, `LivelinessLost` or
+## `IncompatibleQos`. Open it inside the publisher's `with`.
+pub handler PublisherWatch[S: OfferedEvent](slot: Slot): Watch[S] {
+  init(of: PublisherId) {
+    port <- Port
+    node <- NodeScope
+    k: KindOf[S] = OfferedEvent.offered_kind()
+    Self(slot: port.open(node.id(), EventSpec(of: of.slot, kind: k.kind)))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  suspend fn next(resume) {
+    status = next_status(self.slot)
+    resume(picked(OfferedEvent.from_offered(status)))
+  }
+}
+
+## Takes the watcher's next status, waiting while there is none.
+fn next_status(slot: Slot) -> QosStatus fails Shutdown | RclError uses { Port, Wait } {
+  port <- Port
+  waits <- Wait
+  loop again() {
+    port.take_event(slot) match {
+      Some(s) -> s
+      None -> {
+        waits.wait(slot, NO_KEY)
+        again()
+      }
+    }
+  }
+}
+
+## A status of another kind than the watcher's is a defect of the port.
+fn picked[S](status: Option[S]) -> S fails RclError {
+  status match {
+    Some(s) -> s
+    None -> fail RclError(message: "a QoS event watcher took a status of another kind")
+  }
 }
 
 ## A subscription that receives only the messages its content filter selects, where the middleware
@@ -359,6 +493,8 @@ pub handler FilteredSubscription[M: Message](slot: Slot): Subscribe[M] + Filtere
     port <- Port
     port.close(self.slot)
   }
+
+  fn id() { SubscriptionId(slot: self.slot) }
 
   suspend fn take(resume) {
     port <- Port
@@ -577,6 +713,19 @@ pub fn every(timer: use Tick, f: fn(TimerEvent) -> ()) {
   }
 }
 
+## Runs `f` on each QoS event until shutdown.
+pub fn each_event[S](watch: use Watch[S], f: fn(S) -> ()) {
+  loop next() {
+    go_on = {
+      f(watch.next())
+      True
+    } escape {
+      Shutdown -> False
+    }
+    if go_on { next() } else { () }
+  }
+}
+
 ## Answers each request with `f` until shutdown. Requests are served one at a time; to serve them
 ## concurrently, start `f` in a `Task.Group` per request instead.
 pub fn serve[Q, A](service: use Serve[Q, A], f: fn(Q) -> A) {
@@ -647,12 +796,13 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
   }
 
   fn open(node, spec) {
+    refuse_qos(spec)
     raw = spec match {
       PublisherSpec(topic:, type_name:, qos:) -> {
-        publisher_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        publisher_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos), Qos.deadline_ms(qos), Qos.lifespan_ms(qos), Qos.liveliness_code(qos), Qos.lease_ms(qos))
       }
       SubscriptionSpec(topic:, type_name:, qos:) -> {
-        subscription_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        subscription_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos), Qos.deadline_ms(qos), Qos.lifespan_ms(qos), Qos.liveliness_code(qos), Qos.lease_ms(qos))
       }
       FilteredSubscriptionSpec(topic:, type_name:, qos:, filter:) -> {
         filtered_subscription_open(
@@ -663,17 +813,22 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
           Qos.depth(qos),
           reliability(qos),
           durability(qos),
+          Qos.deadline_ms(qos),
+          Qos.lifespan_ms(qos),
+          Qos.liveliness_code(qos),
+          Qos.lease_ms(qos),
           filter.expression,
           nul_terminated(filter.parameters),
         )
       }
       ServiceSpec(name:, type_name:, qos:) -> {
-        service_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        service_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos), Qos.deadline_ms(qos), Qos.lifespan_ms(qos), Qos.liveliness_code(qos), Qos.lease_ms(qos))
       }
       ClientSpec(name:, type_name:, qos:) -> {
-        client_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
+        client_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos), Qos.deadline_ms(qos), Qos.lifespan_ms(qos), Qos.liveliness_code(qos), Qos.lease_ms(qos))
       }
       TimerSpec(period_ms:) -> timer_open(node.raw, period_ms)
+      EventSpec(of:, kind:) -> event_open(of.raw, event_code(kind))
       GuardSpec -> guard_open(node.raw)
     }
     if raw == 0 { raise(last_status()) }
@@ -733,6 +888,18 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
     if ns > 0 { Some(Instant.from_unix_milliseconds(ns / 1000000)) } else { None }
   }
 
+  fn take_event(slot) {
+    raw = slot.raw
+    status = slot_take_event(raw)
+    if status == TAKEN {
+      Some(qos_status(slot_event_kind(raw), |i| Int64.to_int(slot_event_field(raw, i))))
+    } else {
+      check(status)
+      None
+    }
+  }
+
+  fn assert_liveliness(slot) { check(slot_assert_liveliness(slot.raw)) }
   fn filtered(slot) { slot_filtered(slot.raw) }
 
   suspend fn wait(slot, key, resume) {
@@ -750,6 +917,7 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
 const SHUTDOWN: Int = 1
 const ERROR: Int = 2
 const FIRED: Int = 5
+const TAKEN: Int = 6
 
 fn executor_code(e: Executor) -> Int {
   e match {
@@ -758,11 +926,59 @@ fn executor_code(e: Executor) -> Int {
   }
 }
 
+## The order of rclem_event_kind in rcl_shim.h.
+const EVENT_KINDS: List[EventKind] = [
+  OfferedDeadlineKind,
+  LivelinessLostKind,
+  OfferedIncompatibleKind,
+  RequestedDeadlineKind,
+  LivelinessChangedKind,
+  RequestedIncompatibleKind,
+  MessageLostKind,
+]
+
+fn event_code(kind: EventKind) -> Int { Option.or(List.find_index(EVENT_KINDS, |k| k == kind), -1) }
+
+## The status a TAKEN event slot holds, from its kind code and its fields (rclem_slot_take_event).
+fn qos_status(code: Int, field: fn(Int) -> Int) -> QosStatus {
+  List.get(EVENT_KINDS, code) match {
+    Some(LivelinessLostKind) -> LivelinessLostStatus(status: LivelinessLost(total: field(0), change: field(1)))
+    Some(LivelinessChangedKind) -> {
+      LivelinessChangedStatus(
+        status: LivelinessChanged(alive: field(0), not_alive: field(1), alive_change: field(2), not_alive_change: field(3)),
+      )
+    }
+    Some(k) where k == OfferedIncompatibleKind || k == RequestedIncompatibleKind -> {
+      IncompatibleStatus(status: IncompatibleQos(total: field(0), change: field(1), policy: Qos.policy_of(field(2))))
+    }
+    Some(MessageLostKind) -> MessageLostStatus(status: MessageLost(total: field(0), change: field(1)))
+    _ -> DeadlineStatus(status: DeadlineMissed(total: field(0), change: field(1)))
+  }
+}
+
 fn history(q: Qos) -> Int { Qos.history_code(q) }
 
 fn reliability(q: Qos) -> Int { Qos.reliability_code(q) }
 
 fn durability(q: Qos) -> Int { Qos.durability_code(q) }
+
+## Fails with what `Qos.check` finds wrong in the QoS of `spec`.
+fn refuse_qos(spec: Spec) -> () fails RclError {
+  qos = spec match {
+    PublisherSpec(qos:, ..) -> Some(qos)
+    SubscriptionSpec(qos:, ..) -> Some(qos)
+    FilteredSubscriptionSpec(qos:, ..) -> Some(qos)
+    ServiceSpec(qos:, ..) -> Some(qos)
+    ClientSpec(qos:, ..) -> Some(qos)
+    TimerSpec(_) -> None
+    EventSpec(..) -> None
+    GuardSpec -> None
+  }
+  Option.and_then(qos, Qos.check) match {
+    Some(message) -> fail RclError(message:)
+    None -> ()
+  }
+}
 
 ## Raises the failure that `status` reports.
 fn raise(status: Int) -> Never fails Shutdown | RclError {
@@ -840,6 +1056,10 @@ fn publisher_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+  deadline_ms: Int64,
+  lifespan_ms: Int64,
+  liveliness: Int,
+  lease_ms: Int64,
 ) -> Int64
 
 @external(c, "./rcl_shim.c", "rclem_subscription_open")
@@ -851,6 +1071,10 @@ fn subscription_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+  deadline_ms: Int64,
+  lifespan_ms: Int64,
+  liveliness: Int,
+  lease_ms: Int64,
 ) -> Int64
 
 ## `parameters` is the parameters, each ending in a 0 byte.
@@ -863,6 +1087,10 @@ fn filtered_subscription_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+  deadline_ms: Int64,
+  lifespan_ms: Int64,
+  liveliness: Int,
+  lease_ms: Int64,
   expression: String,
   parameters: Bytes,
 ) -> Int64
@@ -876,6 +1104,10 @@ fn service_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+  deadline_ms: Int64,
+  lifespan_ms: Int64,
+  liveliness: Int,
+  lease_ms: Int64,
 ) -> Int64
 
 @external(c, "./rcl_shim.c", "rclem_client_open")
@@ -887,11 +1119,17 @@ fn client_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+  deadline_ms: Int64,
+  lifespan_ms: Int64,
+  liveliness: Int,
+  lease_ms: Int64,
 ) -> Int64
 
 @external(c, "./rcl_shim.c", "rclem_timer_open")
 fn timer_open(node: Int64, period_ms: Int64) -> Int64
 
+@external(c, "./rcl_shim.c", "rclem_event_open")
+fn event_open(parent: Int64, kind: Int) -> Int64
 @external(c, "./rcl_shim.c", "rclem_guard_open")
 fn guard_open(node: Int64) -> Int64
 
@@ -941,6 +1179,18 @@ fn slot_matched(slot: Int64) -> Int
 @external(c, "./rcl_shim.c", "rclem_slot_taken_at")
 fn slot_taken_at(slot: Int64) -> Int64
 
+## TAKEN (the status is in the slot: kind and fields below), EMPTY, SHUTDOWN or ERROR.
+@external(c, "./rcl_shim.c", "rclem_slot_take_event")
+fn slot_take_event(slot: Int64) -> Int
+
+@external(c, "./rcl_shim.c", "rclem_slot_event_kind")
+fn slot_event_kind(slot: Int64) -> Int
+
+@external(c, "./rcl_shim.c", "rclem_slot_event_field")
+fn slot_event_field(slot: Int64, index: Int) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_slot_assert_liveliness")
+fn slot_assert_liveliness(slot: Int64) -> Int
 @external(c, "./rcl_shim.c", "rclem_slot_trigger")
 fn slot_trigger(slot: Int64) -> Int
 
@@ -969,7 +1219,7 @@ fn last_error() -> String
 ## Runs `body` against a fresh in-memory graph (`TestRos`) on virtual time that starts at 0
 ## (`TestClock`), and returns its value with the final world (`Rcl.Sim.sent_on` reads what was
 ## published). Node code inside is the same code that runs under `Rcl`.
-pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Wait, Clock, R }) -> (A, World)
+pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Wait, Faults, Clock, R }) -> (A, World)
   fails E
   uses { Async, R } {
   simulate_with([], body)
@@ -979,7 +1229,7 @@ pub fn simulate[A, E, R](body: fn() -> A fails E uses { Ros, Port, Wait, Clock, 
 ## them as they would see `--ros-args -p` and `--params-file` (`-p` is a section for `/**`).
 pub fn simulate_with[A, E, R](
   sections: List[Section],
-  body: fn() -> A fails E uses { Ros, Port, Wait, Clock, R },
+  body: fn() -> A fails E uses { Ros, Port, Wait, Faults, Clock, R },
 ) -> (A, World) fails E uses { Async, R } {
   start = Instant.from_unix_milliseconds(0)
   world = Sim.with_overrides(Sim.empty(), sections)
@@ -990,8 +1240,9 @@ pub fn simulate_with[A, E, R](
 ## An in-memory ROS graph on virtual time, for `emela test` without ROS (on every target). Topics,
 ## services and timers behave as in `Rcl` (see `Rcl.Sim`), but nothing leaves the process and time is
 ## `Clock`'s. Open it through `simulate`, which provides `TestClock` and the `World` state; the world
-## that comes back records every publication.
-pub handler TestRos: Ros + Port + Wait {
+## that comes back records every publication. QoS events follow from the QoS values on virtual time
+## (see `Rcl.Sim`), except lost messages, which a test causes with `Faults`.
+pub handler TestRos: Ros + Port + Wait + Faults {
   fn shutdown() {
     st <- State[World]
     st.update(Sim.shut_down)
@@ -1037,16 +1288,25 @@ pub handler TestRos: Ros + Port + Wait {
     clock <- Clock
     now = Instant.to_unix_milliseconds(clock.now())
     w = live()
-    (kind, name, type_name, depth, period) = spec match {
-      PublisherSpec(topic:, type_name:, qos:) -> (PublisherKind, topic, type_name, Qos.depth(qos), 0)
-      SubscriptionSpec(topic:, type_name:, qos:) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
-      FilteredSubscriptionSpec(topic:, type_name:, qos:, ..) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
-      ServiceSpec(name:, type_name:, qos:) -> (ServiceKind, name, type_name, Qos.depth(qos), 0)
-      ClientSpec(name:, type_name:, qos:) -> (ClientKind, name, type_name, Qos.depth(qos), 0)
-      TimerSpec(period_ms:) -> (TimerKind, "", "", 0, period_ms)
-      GuardSpec -> (GuardKind, "", "", 1, 0)
+    refuse_qos(spec)
+    (w2, id) = spec match {
+      PublisherSpec(topic:, type_name:, qos:) -> Sim.add_entity(w, Int64.to_int(node.raw), PublisherKind, topic, type_name, qos, 0, now)
+      SubscriptionSpec(topic:, type_name:, qos:) -> {
+        Sim.add_entity(w, Int64.to_int(node.raw), SubscriptionKind, topic, type_name, qos, 0, now)
+      }
+      ServiceSpec(name:, type_name:, qos:) -> Sim.add_entity(w, Int64.to_int(node.raw), ServiceKind, name, type_name, qos, 0, now)
+      ClientSpec(name:, type_name:, qos:) -> Sim.add_entity(w, Int64.to_int(node.raw), ClientKind, name, type_name, qos, 0, now)
+      TimerSpec(period_ms:) -> Sim.add_entity(w, Int64.to_int(node.raw), TimerKind, "", "", Qos.keep_last(1), period_ms, now)
+      FilteredSubscriptionSpec(topic:, type_name:, qos:, ..) -> {
+        Sim.add_entity(w, Int64.to_int(node.raw), SubscriptionKind, topic, type_name, qos, 0, now)
+      }
+      GuardSpec -> Sim.add_entity(w, Int64.to_int(node.raw), GuardKind, "", "", Qos.keep_last(1), 0, now)
+      EventSpec(of:, kind:) -> {
+        Sim.add_event(w, Int64.to_int(of.raw), kind, now) escape {
+          Refused(message:) -> fail RclError(message:)
+        }
+      }
     }
-    (w2, id) = Sim.add_entity(w, Int64.to_int(node.raw), kind, name, type_name, depth, period, now)
     store(w2)
     Slot(raw: Int64.from_int(id))
   }
@@ -1063,7 +1323,9 @@ pub handler TestRos: Ros + Port + Wait {
   }
 
   fn take(slot, _capped) {
-    (w, got) = Sim.take(open_world(slot), Int64.to_int(slot.raw))
+    clock <- Clock
+    now = Instant.to_unix_milliseconds(clock.now())
+    (w, got) = Sim.take(open_world(slot), Int64.to_int(slot.raw), now)
     store(w)
     got
   }
@@ -1132,6 +1394,25 @@ pub handler TestRos: Ros + Port + Wait {
   fn taken_at(slot) {
     st <- State[World]
     Sim.taken_at(st.get(), Int64.to_int(slot.raw)) |> Option.map(Instant.from_unix_milliseconds)
+  }
+
+  fn take_event(slot) {
+    clock <- Clock
+    now = Instant.to_unix_milliseconds(clock.now())
+    (w, got) = Sim.take_event(open_world(slot), Int64.to_int(slot.raw), now)
+    store(w)
+    got
+  }
+
+  fn assert_liveliness(slot) {
+    clock <- Clock
+    now = Instant.to_unix_milliseconds(clock.now())
+    store(Sim.assert_liveliness(open_world(slot), Int64.to_int(slot.raw), now))
+  }
+
+  fn lose_messages(topic, count) {
+    st <- State[World]
+    st.update(|w| Sim.lose(w, topic, count))
   }
 
   # Looks, and sleeps on virtual time until the next due time (or POLL_MS) when nothing is there.
@@ -1266,6 +1547,7 @@ pub handler Rosbridge(bridge: Bridge, codecs: Map[String, JsonCodec]): Ros + Por
       }
       TimerSpec(period_ms:) -> bridge_timer_open(b, node.raw, period_ms)
       GuardSpec -> bridge_guard_open(b, node.raw)
+      EventSpec(..) -> fail RclError(message: "rosbridge does not report QoS events")
     }
     if raw == 0 { bridge_raise(b, bridge_status(b)) }
     Slot(raw:)
@@ -1355,6 +1637,10 @@ pub handler Rosbridge(bridge: Bridge, codecs: Map[String, JsonCodec]): Ros + Por
   fn matched(_slot) { fail RclError(message: "rosbridge does not report matched peers") }
 
   fn taken_at(_slot) { None }
+
+  fn take_event(_slot) { None }
+
+  fn assert_liveliness(_slot) { fail RclError(message: "rosbridge cannot assert liveliness") }
 
   # No `--ros-args` reach a page: a node has no parameter overrides, so `Ros.param` gives defaults.
   fn parameters(_node) { Map.empty() }

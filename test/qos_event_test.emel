@@ -1,0 +1,233 @@
+# QoS events on TestRos: the watchers of node code see what Fast DDS reports, from the QoS values on
+# virtual time. Times are virtual milliseconds.
+
+import Examples.QosWatch
+import Rcl.{Faults, Node, Publisher, PublisherWatch, RclError, Ros, Subscription, SubscriptionWatch}
+import Rcl.Qos
+import Rcl.Qos.{AtMost, ManualByTopic, Qos}
+import Rcl.QosEvent.{DeadlineMissed, IncompatibleQos, LivelinessChanged, LivelinessLost, MessageLost}
+import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
+import Std.Console.{TestConsole}
+import Std.Duration
+import Std.Instant
+import Std.State.{State}
+import Std.Task.{Task}
+
+fn ms(n: Int) -> Qos.Limit { AtMost(duration: Duration.milliseconds(Int64.from_int(n))) }
+
+fn now_ms() -> Int uses { Clock } {
+  clock <- Clock
+  Int64.to_int(Instant.to_unix_milliseconds(clock.now()))
+}
+
+fn note(line: String) -> () uses { State[List[String]] } {
+  st <- State[List[String]]
+  st.update(|l| List.append(l, [line]))
+}
+
+@test
+fn a_subscription_misses_its_deadline_from_the_first_sample_on() {
+  qos = Qos(deadline: ms(100), ..Qos.keep_last(10))
+  (_, lines) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with TestConsole, Node(name: "watch") {
+        with sub = Subscription[StringMsg](topic: "scan", qos:), lidar = Publisher[StringMsg](topic: "scan", qos:) {
+          with late = SubscriptionWatch[DeadlineMissed](of: sub.id()), clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+            with alive = SubscriptionWatch[LivelinessChanged](of: sub.id()), lost = SubscriptionWatch[MessageLost](of: sub.id()) {
+              with tasks = Task.Group {
+                tasks.start(|| QosWatch.report_requested(sub, late, clash, alive, lost))
+                clock.sleep(150)
+                lidar.publish(StringMsg(data: "a"))
+                clock.sleep(220)
+                ros.shutdown()
+              }
+            }
+          }
+        }
+      }
+    })
+  })
+  assert lines == [
+    "emela heard a",
+    "emela requested deadline missed total 1 change 1",
+    "emela requested deadline missed total 2 change 1",
+  ]
+}
+
+@test
+fn a_best_effort_publisher_and_a_reliable_subscription_both_report_the_mismatch() {
+  (_, notes) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with Node(name: "watch") {
+        with sub = Subscription[StringMsg](topic: "scan", qos: Qos.keep_last(10)), cheap = Publisher[StringMsg](topic: "scan", qos: Qos.sensor_data()) {
+          with asked = SubscriptionWatch[IncompatibleQos](of: sub.id()), offered = PublisherWatch[IncompatibleQos](of: cheap.id()) {
+            a = asked.next()
+            o = offered.next()
+            note("requested #{a.total} #{a.policy}, offered #{o.total} #{o.policy}")
+            cheap.publish(StringMsg(data: "lost on the way"))
+            clock.sleep(5)
+            note("taken #{sub.try_take()}")
+            ros.shutdown()
+          }
+        }
+      }
+    })
+  })
+  assert notes == ["requested 1 ReliabilityPolicy, offered 1 ReliabilityPolicy", "taken None"]
+}
+
+@test
+fn a_watcher_opened_after_the_event_reports_it_and_one_opened_again_reports_only_newer_ones() {
+  (_, notes) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with Node(name: "watch") {
+        with sub = Subscription[StringMsg](topic: "scan", qos: Qos.keep_last(10)), cheap = Publisher[StringMsg](topic: "scan", qos: Qos.sensor_data()) {
+          clock.sleep(5)
+          with late = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+            e = late.next()
+            note("late watcher: total #{e.total} change #{e.change}")
+          }
+          with again = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
+            with _other = Publisher[StringMsg](topic: "scan", qos: Qos.sensor_data()) {
+              e = again.next()
+              note("opened again: total #{e.total} change #{e.change}")
+            }
+          }
+          ros.shutdown()
+        }
+      }
+    })
+  })
+  assert notes == ["late watcher: total 1 change 1", "opened again: total 2 change 1"]
+}
+
+@test
+fn a_quiet_manual_publisher_misses_its_deadline_and_loses_liveliness() {
+  qos = Qos(deadline: ms(100), liveliness: ManualByTopic(lease: ms(100)), ..Qos.keep_last(1))
+  (_, lines) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with TestConsole, Node(name: "beat") {
+        with beat = Publisher[StringMsg](topic: "beat", qos:) {
+          with late = PublisherWatch[DeadlineMissed](of: beat.id()), clash = PublisherWatch[IncompatibleQos](of: beat.id()) {
+            with lost = PublisherWatch[LivelinessLost](of: beat.id()) {
+              with tasks = Task.Group {
+                tasks.start(|| QosWatch.report_offered(late, clash, lost))
+                clock.sleep(50)
+                beat.publish(StringMsg(data: "hi"))
+                clock.sleep(120)
+                beat.assert_liveliness()
+                clock.sleep(150)
+                ros.shutdown()
+              }
+            }
+          }
+        }
+      }
+    })
+  })
+  assert List.sort(lines) == [
+    "emela liveliness lost total 1 change 1",
+    "emela liveliness lost total 2 change 1",
+    "emela offered deadline missed total 1 change 1",
+    "emela offered deadline missed total 2 change 1",
+  ]
+}
+
+@test
+fn a_subscription_with_a_lease_sees_publishers_come_alive_go_quiet_and_leave() {
+  reader = Qos(liveliness: Qos.Automatic(lease: ms(200)), ..Qos.keep_last(10))
+  automatic = Qos(liveliness: Qos.Automatic(lease: ms(100)), ..Qos.keep_last(10))
+  manual = Qos(liveliness: ManualByTopic(lease: ms(100)), ..Qos.keep_last(10))
+  (_, notes) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with Node(name: "watch") {
+        with sub = Subscription[StringMsg](topic: "beat", qos: reader) {
+          with alive = SubscriptionWatch[LivelinessChanged](of: sub.id()) {
+            with tasks = Task.Group {
+              tasks.start(|| Rcl.each_event(alive, |e| note("#{now_ms()} alive #{e.alive} not #{e.not_alive}")))
+              with auto = Publisher[StringMsg](topic: "beat", qos: automatic) {
+                clock.sleep(10)
+              }
+              clock.sleep(10)
+              with hand = Publisher[StringMsg](topic: "beat", qos: manual) {
+                clock.sleep(10)
+                hand.publish(StringMsg(data: "here"))
+                clock.sleep(250)
+              }
+              clock.sleep(10)
+              ros.shutdown()
+            }
+          }
+        }
+      }
+    })
+  })
+  assert notes == [
+    "0 alive 1 not 0",
+    "10 alive 0 not 0",
+    "30 alive 1 not 0",
+    "230 alive 0 not 1",
+    "280 alive 0 not 0",
+  ]
+}
+
+@test
+fn lost_messages_come_from_faults_and_a_sample_past_its_lifespan_is_not_taken() {
+  qos = Qos(lifespan: ms(50), ..Qos.keep_last(10))
+  (_, notes) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      faults <- Faults
+      with Node(name: "watch") {
+        with sub = Subscription[StringMsg](topic: "scan", qos:), lidar = Publisher[StringMsg](topic: "scan", qos:) {
+          with lost = SubscriptionWatch[MessageLost](of: sub.id()) {
+            faults.lose_messages("scan", 3)
+            e = lost.next()
+            note("lost #{e.total} +#{e.change}")
+            lidar.publish(StringMsg(data: "old"))
+            clock.sleep(60)
+            lidar.publish(StringMsg(data: "new"))
+            note("taken #{sub.try_take()}, then #{sub.try_take()}")
+            ros.shutdown()
+          }
+        }
+      }
+    })
+  })
+  assert notes == ["lost 3 +3", "taken Some(StringMsg(data: \"new\")), then None"]
+}
+
+@test
+fn a_second_watcher_of_a_kind_is_refused_and_closing_the_entity_ends_its_watchers() {
+  (_, notes) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      with Node(name: "watch") {
+        with sub = Subscription[StringMsg](topic: "scan", qos: Qos(deadline: ms(10), ..Qos.keep_last(1))) {
+          with late = SubscriptionWatch[DeadlineMissed](of: sub.id()) {
+            again = {
+              with again = SubscriptionWatch[DeadlineMissed](of: sub.id()) { "opened" }
+            } escape {
+              RclError(message:) -> message
+            }
+            note(again)
+          }
+        }
+        ros.shutdown()
+      }
+    })
+  })
+  assert notes == ["this QoS event of the entity is already watched (one watcher per kind)"]
+}

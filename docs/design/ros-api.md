@@ -113,6 +113,14 @@ pub fn subscribers[M: Message](topic: Topic[M]) -> Int fails Shutdown | RclError
 pub fn on[M: Message](topic: Topic[M], f: fn(M) -> ()) -> Callback fails Shutdown | RclError
 pub fn on_lost[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback
 pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback
+pub fn on_deadline_missed[M: Message](topic: Topic[M], f: fn(DeadlineMissed) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_liveliness_changed[M: Message](topic: Topic[M], f: fn(LivelinessChanged) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_incompatible_qos[M: Message](topic: Topic[M], f: fn(IncompatibleQos) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_message_lost[M: Message](topic: Topic[M], f: fn(MessageLost) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_offered_deadline_missed[M: Message](topic: Topic[M], f: fn(DeadlineMissed) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_liveliness_lost[M: Message](topic: Topic[M], f: fn(LivelinessLost) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_offered_incompatible_qos[M: Message](topic: Topic[M], f: fn(IncompatibleQos) -> ()) -> Callback fails Shutdown | RclError
+pub fn assert_liveliness[M: Message](topic: Topic[M]) -> () fails Shutdown | RclError
 pub fn close[M: Message](topic: Topic[M]) -> ()
 pub fn every(period: Duration, f: fn() -> ()) -> Callback fails Shutdown | RclError
 pub fn cancel(callback: Callback) -> ()
@@ -134,6 +142,7 @@ enum Registered {
   Messages(key: String, slot: Slot)   # on: its own subscription
   Ticks(slot: Slot)                   # every: its timer
   Peers(key: String)                  # on_lost, on_found: poll the publisher count
+  QosEvents(key: String, slot: Slot)  # on_deadline_missed, ...: its watcher on the reader or writer
 }
 ```
 
@@ -266,6 +275,17 @@ The count includes the node's own publisher or subscription on that topic.
 0, the first discovery included. The count drops when the peer leaves the graph: at once when the
 peer shuts down cleanly, after the DDS lease duration when it is killed. On a real graph, discovery
 takes a moment, so a `publishers()` right after the run starts usually returns 0.
+
+### QoS events
+
+Each QoS event `on_*` opens one watcher (`Rcl.EventSpec`) on the topic's reader, for the reader-side
+kinds, or on its writer, for `on_offered_*` and `on_liveliness_lost`. Both are opened on first use,
+as `latest` and `publish` open them. Its task loops `take_event` and `wait`, as `on` loops `take`.
+A second callback of the same kind on the topic fails with `RclError`, because rmw keeps one
+callback per entity and kind. `cancel` closes the watcher only; `close` closes the topic's watchers
+before its reader and writer, and C closes them first anyway.
+
+`Ros.simulate`'s body may also use `Faults`, which `TestRos` provides, to cause message loss.
 
 ### Cancel and close
 

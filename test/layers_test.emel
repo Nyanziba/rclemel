@@ -251,6 +251,16 @@ handler DropEverySecond: Port {
     outer.taken_at(slot)
   }
 
+  fn take_event(slot) {
+    outer <- Port
+    outer.take_event(slot)
+  }
+
+  fn assert_liveliness(slot) {
+    outer <- Port
+    outer.assert_liveliness(slot)
+  }
+
   fn parameters(node) {
     outer <- Port
     outer.parameters(node)
