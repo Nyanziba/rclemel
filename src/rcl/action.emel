@@ -24,6 +24,7 @@ import Rcl.Interface.{CdrError, Message, TypeName}
 import Rcl.Qos
 import Std.Bytes.{Bytes}
 import Std.Cause
+import Std.Cause.{Die}
 import Std.Clock.{Clock}
 import Std.Exit
 import Std.Exit.{Failure, Success}
@@ -111,7 +112,8 @@ pub const CANCEL_WAIT_MS: Int = 1000
 ## How long a server keeps the result of a goal that ended, as rcl_action's default.
 pub const RESULT_TIMEOUT_MS: Int64 = 10000
 
-## Sends `goal`, runs `on_feedback` on each feedback for it, and returns how it ended. Feedback that
+## Sends `goal`, runs `on_feedback` on each feedback for it, and returns how it ended. It waits on
+## the client's feedback subscription, so one `send` at a time may run on a client. Feedback that
 ## arrives after the result is dropped. Interrupting the task that runs it asks the server to cancel
 ## the goal and waits up to `CANCEL_WAIT_MS` for the answer. A goal the server does not accept fails
 ## with `GoalRejected`.
@@ -144,7 +146,8 @@ pub fn cancel(goal: GoalHandle) -> Bool fails Shutdown | CdrError | RclError {
 ## rejected); `execute` runs each accepted goal in a task of its own and returns how it ended. Every
 ## cancel request for a running goal is accepted: `execute` sees it through
 ## `GoalControl.is_canceling`. A goal whose `execute` fails ends Aborted with an empty result, and
-## the server goes on. A request that cannot be decoded is dropped, and an answer that cannot be
+## the server goes on; a defect in `execute` aborts the goal and then ends the program. A failure
+## of `accept` ends the server. A request that cannot be decoded is dropped, and an answer that cannot be
 ## sent (the client is gone) is dropped too.
 pub fn serve[G, R, F: Message + Cdr.Struct, E, U](
   server: use ServeAction[G, R, F],
@@ -160,6 +163,7 @@ pub fn serve[G, R, F: Message + Cdr.Struct, E, U](
         request = server.receive_goal()
         id = request.goal_id
         goal = request.goal
+        change(|g| g)
         ok = !is_known(id) && accept(goal)
         stamp = now_stamp()
         answering(|| server.answer_goal(request, ok, stamp))
@@ -169,17 +173,14 @@ pub fn serve[G, R, F: Message + Cdr.Struct, E, U](
           tasks.start(|| {
             change(|g| step(g, id, Execute))
             publish(server)
-            ended = Exit.attempt(|| {
-              Some(with Executing(topic:, goal_id: id) { execute(goal) })
-            } escape {
-              Shutdown -> None
-            })
-            ended match {
-              Success(Some(Succeeded(r))) -> finish(server, id, Succeed, Some(r))
-              Success(Some(Canceled(r))) -> finish(server, id, Cancelled, Some(r))
-              Success(Some(Aborted(r))) -> finish(server, id, Abort, Some(r))
-              Success(None) -> ()
-              Failure(_) -> finish(server, id, Abort, None)
+            Exit.attempt(|| with Executing(topic:, goal_id: id) { execute(goal) }) match {
+              Success(Succeeded(r)) -> finish(server, id, Succeed, Some(r))
+              Success(Canceled(r)) -> finish(server, id, Cancelled, Some(r))
+              Success(Aborted(r)) -> finish(server, id, Abort, Some(r))
+              Failure(cause) -> {
+                finish(server, id, Abort, None)
+                if Cause.kind(cause) == Die { Cause.raise(cause) }
+              }
             }
           } escape {
             Shutdown -> ()
@@ -326,6 +327,7 @@ fn settle(id: Bytes, answer: ResultAnswer) -> List[ResultRequest] uses { State[G
 
 fn answer_cancels[G, R, F](server: use ServeAction[G, R, F]) -> () fails Shutdown | CdrError | RclError {
   request = server.receive_cancel()
+  change(|g| g)
   st <- State[Goals]
   (response, canceling) = decide_cancel(st.get(), request.info)
   change(|g| List.fold(canceling, from: g, f: |acc, id| step(acc, id, CancelGoal)))

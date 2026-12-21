@@ -27,7 +27,8 @@ with fib = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name:
 - `Action.serve` is the server loop, like `Rcl.serve`. `accept` decides each goal. `execute` runs each
   accepted goal in its own task and returns `Succeeded`, `Canceled` or `Aborted` with the result.
   It ends normally at shutdown. A goal whose `execute` fails ends Aborted with an empty result, and
-  the server goes on. A request that does not decode is dropped, and so is an answer the client is
+  the server goes on. A defect in `execute` aborts the goal and then ends the program. A request
+  that does not decode is dropped, and so is an answer the client is
   no longer there to take. rclcpp logs both.
 - Inside `execute`, `GoalControl[F]` publishes feedback and says whether a cancel request was
   accepted. The server accepts every cancel request for a goal that is still running, so `execute`
@@ -42,7 +43,8 @@ with fib = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name:
 - One task at a time may run `send` on a client, the rule for every subscription. A second is a
   defect on `Rcl`. `send_goal` and `result` may run in several tasks at once.
 - `wait_for_server` waits for the three services and for a publisher on the feedback topic, as
-  `rcl_action_server_is_available` does for the feedback and status topics.
+  `rcl_action_server_is_available` does. The client opens no status subscription, so it checks
+  only feedback.
 
 ## The shape
 

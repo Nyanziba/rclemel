@@ -9,6 +9,8 @@ export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-57} FASTDDS_BUILTIN_TRANSPORTS=SHM RMW_IMP
 M=target/emela/native/main
 P=target/action_peers
 fails=0
+S=
+trap '[ -n "$S" ] && kill $S 2>/dev/null' EXIT
 check() { if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
 step() { echo "=== $*"; }
 
