@@ -101,13 +101,16 @@
  *               changed. Ready -> the wait thread takes it (rcl_take_event under ws_lock, so no
  *               closer can finalize it: closers wait in ws_leave) into event_stash under the slot's
  *               calls_lock, then notifies; rclem_slot_take_event reads the stash. rcl_event_fini
- *               does not disable the status either, so a subscription's event outlives its watcher
- *               (event_kept) until the subscription or its node closes, and the next watcher of
+ *               does not disable the status either, so an event outlives its watcher (event_kept)
+ *               until its publisher or subscription or their node closes, and the next watcher of
  *               that kind takes it over. The same StatusCondition also carries the subscription's
  *               data_available: with the subscription unwatched and data unread, rcl_wait returns
  *               at once with nothing ready. After such a return, the events of unwatched
  *               subscriptions sit out of the wait set for EVENT_POLL_MS and are then taken by
- *               polling, so such an event arrives up to EVENT_POLL_MS late.
+ *               polling, so such an event arrives up to EVENT_POLL_MS late. A writer has no
+ *               data_available, so a publisher's events never sit out. If a second wait in that
+ *               window also returns with nothing ready, the rest of the window waits on the guard
+ *               condition and timers only, so no other cause can spin the wait thread past it.
  *               Data: the kind's current totals (the total, or the alive and not alive counts;
  *               one rcl_take_event under Events), copied to event_fields (getter
  *               rclem_slot_event_field) with the change since the totals last reported for this

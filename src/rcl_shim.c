@@ -1286,15 +1286,14 @@ int64_t rclem_event_open(int64_t parent_h, int32_t kind) {
 /* The release of an entity handler. */
 void rclem_slot_close(int64_t h) { close_slot(h, false); }
 
-/* final: the parent or the node is closing. A subscription's event in the wait set outlives its
- * watcher until then (see "qos event" in rcl_shim.h). */
+/* final: the parent or the node is closing. An event in the wait set outlives its watcher until
+ * then (see "qos event" in rcl_shim.h). */
 static void close_slot(int64_t h, bool final) {
   rclem_slot *s = lookup(h);
   if (!s) return;
   rcl_node_t *node = s->node ? &s->node->rcl.node : NULL;
   int kind = atomic_load(&s->kind);
-  if (kind == RCLEM_EVENT && !final && s->readiness == RCLEM_BY_WAIT_SET &&
-      !offered_kind(s->event_kind)) {
+  if (kind == RCLEM_EVENT && !final && s->readiness == RCLEM_BY_WAIT_SET) {
     shutdown_slot(s);
     s->event_kept = true;
     return;
