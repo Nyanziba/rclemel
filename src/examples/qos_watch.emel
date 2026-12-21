@@ -19,6 +19,9 @@
 #                                                    subscription starts printing
 #   main qos_watch sub_unread chatter reliable 0     an incompatible QoS watcher waiting for events
 #                                                    beside a subscription nobody takes from
+#   main qos_watch pub_closed chatter best_effort 100 400
+#                                                    as pub, but the incompatible QoS watcher closes
+#                                                    first while the deadline watcher keeps waiting
 #
 # A time of 0 is Unlimited (and Automatic liveliness for the lease). `qos_watch_ws` runs the same
 # node on the WaitSet executor.
@@ -48,7 +51,7 @@ import Std.Process.{Process}
 import Std.State.{State}
 import Std.Task.{Task}
 
-const USAGE: String = "usage: main qos_watch[_ws] sub|sub_late|sub_reopen|sub_idle|sub_closed|sub_unread|pub TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS [LIFESPAN_MS [LEASE_MS]]]"
+const USAGE: String = "usage: main qos_watch[_ws] sub|sub_late|sub_reopen|sub_idle|sub_closed|sub_unread|pub|pub_closed TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS [LIFESPAN_MS [LEASE_MS]]]"
 
 pub fn main(executor: Executor, args: List[String]) {
   with Process {
@@ -80,6 +83,7 @@ pub fn main(executor: Executor, args: List[String]) {
           "sub_closed" -> subscribe_idle(executor, topic, qos, True)
           "sub_unread" -> subscribe_unread(executor, topic, qos)
           "pub" -> publish(executor, topic, qos, period_ms)
+          "pub_closed" -> publish_closed(executor, topic, qos, period_ms)
           _ -> console.print_error_line(USAGE)
         }
       }
@@ -151,6 +155,24 @@ fn publish(executor: Executor, topic: String, qos: Qos, period_ms: Int) {
           } else {
             report_offered(late, clash, lost)
           }
+        }
+      }
+    }
+  }
+}
+
+fn publish_closed(executor: Executor, topic: String, qos: Qos, period_ms: Int) {
+  console <- Console
+  with Rcl(executor:), Node(name: "qos_watch") {
+    with out = Publisher[StringMsg](topic:, qos:) {
+      with late = PublisherWatch[DeadlineMissed](of: out.id()) {
+        with _clash = PublisherWatch[IncompatibleQos](of: out.id()) { () }
+        with tick = Timer(period: Duration.milliseconds(Int64.from_int(period_ms))) {
+          Task.all([
+            || talk(out, tick),
+            || Rcl.each_event(late, |e| console.print_line("emela offered deadline missed total #{e.total} change #{e.change}")),
+          ])
+          ()
         }
       }
     }
