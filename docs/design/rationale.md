@@ -300,5 +300,14 @@ Ran on the WSL machine (ROS 2 Lyrical, emela 0.29.1+2ab6892) in `/tmp/arena-rcle
   protocol (cancels racing completions, SIGINT mid-stream, a backlog beside a timer) and found the
   `ws_leave` hang; a TSan build under it reports no lock cycle through the shim; `faults.sh` drives
   the `rcl_wait` failure and the `context_start` unwind by fault injection.
-- Not verified: the rmw-UNSUPPORTED fallback path (Fast DDS supports every setter), leak check
-  (`EMELA_LEAK_CHECK`).
+- Since then (#20): `faults.sh` makes the setters return `RCL_RET_UNSUPPORTED` by fault injection
+  (Fast DDS supports every setter, and it is the only RMW installed). Events then serves
+  subscriptions, services and clients from the wait thread: a listener hears a talker, a call is
+  answered, reopening subscribers keep taking, and the wait thread is finalized at the end.
+  `leaks.sh` found no leak at exit (`EMELA_LEAK_CHECK`, LeakSanitizer) over open/close cycles on
+  Events, WaitSet and the fallback. memcheck is not in it: on this WSL a busy process under valgrind
+  often never takes SIGINT (and vgdb cannot attach), so its runs end killed; the runs that did end
+  reported only two blocks lost once inside the first `rcl_node_init` (rmw_fastrtps). `leaks.sh`'s
+  growth check found that a call cut by its timeout was freed only when its response arrived, so a
+  client calling a missing server grew without bound (`sweep_calls`, from the pre-merge review of
+  #3, fixed the same thing; the growth check now guards it).

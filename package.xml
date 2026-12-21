@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>rclemel</name>
+  <version>0.1.0</version>
+  <description>ROS 2 client library for the Emela language. Installs the Pome for colcon-emela packages.</description>
+  <maintainer email="noreply@example.com">Nyanziba</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rcl</depend>
+  <depend>rcl_yaml_param_parser</depend>
+  <depend>rcutils</depend>
+  <depend>rmw</depend>
+  <depend>rmw_implementation</depend>
+  <depend>rosidl_runtime_c</depend>
+  <depend>rosidl_parser</depend>
+  <depend>rosidl_pycommon</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

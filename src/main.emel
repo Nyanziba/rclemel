@@ -5,6 +5,7 @@
 import Examples.AddTwoInts
 import Examples.EchoDriven
 import Examples.Fusion
+import Examples.LifecycleTalker
 import Examples.Listener
 import Examples.ParamEcho
 import Examples.ParamTune
@@ -49,6 +50,8 @@ fn main() {
       Some("add_client") -> AddTwoInts.client_main()
       Some("add_client_forever") -> client_waiting_forever()
       Some("fusion") -> Fusion.main()
+      Some("lifecycle_talker") -> LifecycleTalker.main(Events)
+      Some("lifecycle_talker_ws") -> LifecycleTalker.main(WaitSet)
       Some("turtle") -> Turtle.main()
       Some("turtle_ros") -> TurtleRos.main()
       Some("param_echo") -> ParamEcho.main()
@@ -60,13 +63,14 @@ fn main() {
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
       Some("stress_call") -> Stress.hammer(executor_named(args.get(1)), 8)
+      Some("stress_reopen") -> Stress.reopen(executor_named(args.get(1)))
       Some("stress_slow_adds") -> Stress.slow_adds(executor_named(args.get(1)))
       Some("stress_lost_wakeup") -> Stress.lost_wakeup(executor_named(args.get(1)))
       Some("driven") -> console.print_error_line(
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|turtle|turtle_ros|param_echo|param_tune|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup} [ws]|driven echo|turtle",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|param_tune|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
       )
     }
   }

@@ -1,12 +1,13 @@
 # stress: load for the wake protocol (stress.sh drives it). `flood` publishes as fast as it can;
 # `churn` runs subscribers that cut every wait short with a 1 ms Task.timeout (a cancel racing the
 # DDS thread's completion) and reopen their subscription every round (the callback is cleared while
-# samples arrive), next to a 10 ms timer; `drain` takes from a 1000-deep queue and spends about
-# 0.15 ms of arithmetic on each message, next to a 10 ms timer (a backlog it cannot clear must not
-# starve the timer); `hammer` calls add_two_ints with 1 ms timeouts. SIGINT may land anywhere: each
-# mode prints its counts and exits 0 when it ends on Shutdown. `late_us` is the mean of a tick's
-# actual minus expected call time. `lost_wakeup` calls `slow_adds` twice at once and interrupts the
-# call that the response wakes before it runs; the other call must still be answered.
+# samples arrive), next to a 10 ms timer; `drain` takes from a 1000-deep queue and spends about 0.15
+# ms of arithmetic on each message, next to a 10 ms timer (a backlog it cannot clear must not starve
+# the timer); `hammer` calls add_two_ints with 1 ms timeouts; `reopen` opens and closes a node with
+# a service, a client and a timer every round (leaks.sh watches its memory). SIGINT may land
+# anywhere: each mode prints its counts and exits 0 when it ends on Shutdown. `late_us` is the mean
+# of a tick's actual minus expected call time. `lost_wakeup` calls `slow_adds` twice at once and
+# interrupts the call that the response wakes before it runs; the other call must still be answered.
 
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
 import Rcl.{
@@ -16,6 +17,7 @@ import Rcl.{
   Node,
   Publisher,
   Rcl,
+  Serve,
   Service,
   Shutdown,
   Subscribe,
@@ -180,6 +182,46 @@ fn calling(add: use Call[AddTwoIntsRequest, AddTwoIntsResponse]) {
       None          -> (answered, cut)
     }
   }
+}
+
+pub fn reopen(executor: Executor) {
+  with Process, Rcl(executor:) {
+    console <- Console
+    rounds = loop next(n: 0) {
+      go_on = {
+        with Node(name: "stress_reopen") {
+          with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_reopen", qos: Qos.services()), ask = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_reopen", qos: Qos.services()), tick = Timer(period: Duration.milliseconds(1)) {
+            reopen_round(add, ask, tick)
+          }
+        }
+        True
+      } escape {
+        Shutdown -> False
+      }
+      if go_on { next(n: n + 1) } else { n }
+    }
+    console.print_line("reopen: rounds #{rounds}")
+  }
+}
+
+## One tick, one answered call, and one call cut at once by its timeout.
+fn reopen_round(
+  add: use Serve[AddTwoIntsRequest, AddTwoIntsResponse],
+  ask: use Call[AddTwoIntsRequest, AddTwoIntsResponse],
+  tick: use Tick,
+) {
+  tick.tick()
+  Task.both(
+    || {
+      incoming = add.receive()
+      add.respond(incoming, AddTwoIntsResponse(sum: incoming.request.a + incoming.request.b))
+    },
+    || {
+      ask.wait_for_service()
+      ask.call(AddTwoIntsRequest(a: 2, b: 3))
+    },
+  )
+  Task.timeout(0, || ask.call(AddTwoIntsRequest(a: 1, b: 1)))
 }
 
 ## Answers a == 1 after 200 ms; never answers anything else.
