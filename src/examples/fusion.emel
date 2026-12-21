@@ -51,7 +51,7 @@ pub fn fuse(
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "fusion") {
+  with Process, Rcl(executor: Events), Node(name: "fusion", namespace: "/") {
     sensors = Qos.sensor_data()
     with left = Subscription[Int32](topic: "range/left", qos: sensors), right = Subscription[Int32](topic: "range/right", qos: sensors) {
       with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)) {

@@ -1,0 +1,27 @@
+# The JSON codecs of the hand-written interface types, for `Rcl.Rosbridge`. rosidl_generator_emela
+# (#5) can generate this list with the types.
+
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import GeometryMsgs.{Twist}
+import Rcl.Interface.{Message, TypeName}
+import Rcl.JsonCodec
+import Rcl.JsonCodec.{JsonCodec}
+import StdMsgs.{Int32, StringMsg}
+import TurtlesimMsgs.{Pose}
+
+pub fn all() -> List[JsonCodec] {
+  string_msg: TypeName[StringMsg] = Message.type_name()
+  int32: TypeName[Int32] = Message.type_name()
+  twist: TypeName[Twist] = Message.type_name()
+  pose: TypeName[Pose] = Message.type_name()
+  add_request: TypeName[AddTwoIntsRequest] = Message.type_name()
+  add_response: TypeName[AddTwoIntsResponse] = Message.type_name()
+  [
+    JsonCodec.of(string_msg),
+    JsonCodec.of(int32),
+    JsonCodec.of(twist),
+    JsonCodec.of(pose),
+    JsonCodec.of(add_request),
+    JsonCodec.of(add_response),
+  ]
+}

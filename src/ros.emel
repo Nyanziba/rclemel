@@ -13,10 +13,12 @@
 # A `Topic[M]` is a value (name and QoS); nothing is opened until a call uses it inside `Ros.run`.
 # `Ros.run` opens the context, one node and a task group, runs the body, and keeps going until
 # shutdown (Ctrl-C, `Ros.shutdown()`). The node's entities are opened lazily, on first use, and kept
-# in `State[Graph]`: per topic one reader (`latest`, `last_received` and `publishers` drain it) and
-# one writer (`publish`, `subscribers`); per callback its own subscription or timer and the task
-# that waits on it. `close` and `cancel` close them early; everything left is closed when `Ros.run`
-# ends. `Ros.simulate` runs the same body on TestRos, without ROS.
+# in `State[Graph]`: per topic one reader (`latest` and `last_received` drain it, `publishers`
+# counts its matches) and one writer (`publish`, `subscribers`); per callback its own subscription
+# or timer and the task that waits on it; per QoS event callback (`on_deadline_missed`, ...) a
+# watcher on the topic's reader or writer. `close` and `cancel` close them early; everything left
+# is closed when `Ros.run` ends. `Ros.param` reads the node's parameters given at launch
+# (`--ros-args -p`, `--params-file`). `Ros.simulate` runs the same body on TestRos, without ROS.
 
 import Std.Bytes.{Bytes}
 import Std.Clock.{Clock}
@@ -29,8 +31,10 @@ import Std.Process.{Args}
 import Std.State.{State}
 import Std.Task.{TaskGroup}
 import Rcl.{
+  EventSpec,
   Events,
   Executor,
+  Faults,
   NO_KEY,
   Node,
   NodeScope,
@@ -40,14 +44,28 @@ import Rcl.{
   RclError,
   Shutdown,
   Slot,
+  Subscription,
   SubscriptionSpec,
   TimerSpec,
   Wait,
 }
 import Rcl.Interface.{CdrError, Message, TypeName}
 import Rcl.Log.{Severity}
+import Rcl.Params.{MissingParam, ParamType, ParamTypeMismatch, ParamValue, Section}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
+import Rcl.QosEvent.{
+  DeadlineMissed,
+  EventKind,
+  IncompatibleQos,
+  KindOf,
+  LivelinessChanged,
+  LivelinessLost,
+  MessageLost,
+  OfferedEvent,
+  QosStatus,
+  RequestedEvent,
+}
 import Rcl.Sim.{World}
 
 ## A topic: its name, its QoS and the type of its messages. A plain value: bind it, keep it in a
@@ -57,7 +75,8 @@ pub type Topic[M](name: String, qos: Qos) derive Eq, Show
 ## The topic `name` with `Qos.keep_last(10)`. For another QoS: `Topic(name, qos: q)`.
 pub fn topic[M](name: String) -> Topic[M] { Topic(name:, qos: Qos.keep_last(10)) }
 
-## A callback registered by `on`, `every`, `on_lost` or `on_found`. `cancel` removes it.
+## A callback registered by `on`, `every`, `on_lost`, `on_found` or a QoS event `on_*`. `cancel`
+## removes it.
 pub opaque type Callback(id: Int)
 
 # ---- Running a node ----
@@ -101,8 +120,8 @@ pub fn run_on[E, R](
 }
 
 ## `run` on TestRos: an in-memory graph on virtual time, for tests without ROS. The body is the
-## node's code plus the test's own inputs; it ends the run with `Ros.shutdown()`. Returns the world
-## (`Rcl.Sim.messages` reads what was published).
+## node's code plus the test's own inputs (`Faults` among them); it ends the run with
+## `Ros.shutdown()`. Returns the world (`Rcl.Sim.messages` reads what was published).
 pub fn simulate[E, R](
   name: String,
   body: fn() -> () fails E uses {
@@ -111,12 +130,33 @@ pub fn simulate[E, R](
     NodeScope,
     Rcl.Ros,
     State[Graph],
-    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Clock, R }],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Faults, Clock, R }],
+    Faults,
     Clock,
     R,
   },
 ) -> World fails E | RclError uses { Async, R } {
-  (_, world) = Rcl.simulate(|| serve(name, body))
+  simulate_with(name, [], body)
+}
+
+## `simulate`, with the node's parameters given as `params`, as `--ros-args -p name:=value` would
+## give them: `Ros.simulate_with("emela_turtle", [("speed", DoubleParam(0.5))], body)`.
+pub fn simulate_with[E, R](
+  name: String,
+  params: List[(String, ParamValue)],
+  body: fn() -> () fails E uses {
+    Port,
+    Wait,
+    NodeScope,
+    Rcl.Ros,
+    State[Graph],
+    TaskGroup[E, { Port, Wait, NodeScope, Rcl.Ros, State[Graph], Faults, Clock, R }],
+    Faults,
+    Clock,
+    R,
+  },
+) -> World fails E | RclError uses { Async, R } {
+  (_, world) = Rcl.simulate_with([Section(node: "/**", values: params)], || serve(name, body))
   world
 }
 
@@ -124,6 +164,21 @@ pub fn simulate[E, R](
 pub fn shutdown() -> () uses { Rcl.Ros } {
   ros <- Rcl.Ros
   ros.shutdown()
+}
+
+# ---- Parameters ----
+
+## The node's parameter `name` as a `T`, or `default` if it was not given at launch. The default
+## fixes the type: `Ros.param("speed", default: 0.3)` reads a double, and `-p speed:=1` (an
+## integer) fails with ParamTypeMismatch.
+pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatch uses { NodeScope } {
+  Rcl.param(name, default:)
+}
+
+## The node's parameter `name` as a `T`; fails with MissingParam if it was not given. The expected
+## type picks `T`: `robot: String = Ros.required_param("robot")`.
+pub fn required_param[T: ParamType](name: String) -> T fails MissingParam | ParamTypeMismatch uses { NodeScope } {
+  Rcl.required_param(name)
 }
 
 fn serve[E, R](
@@ -142,7 +197,7 @@ fn serve[E, R](
   # The node's release closes every entity still open in it (rclem_node_close, Sim.remove_node), after
   # the task group has stopped, however the run ends. Shutdown before the node is open ends the run
   # like shutdown at any other time.
-  with Node(name:) {
+  with Node(name:, namespace: "/") {
     State.run(empty(), || {
       ros <- Rcl.Ros
       with Task.Group {
@@ -173,7 +228,7 @@ pub fn latest[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclE
   ros <- Rcl.Ros
   clock <- Clock
   cdr = loop again() {
-    drain(topic) match {
+    drain(topic, clock.now()) match {
       Some(r) -> r.cdr
       None -> {
         if ros.is_shutdown() { fail Shutdown }
@@ -185,12 +240,21 @@ pub fn latest[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclE
   Message.decode(cdr)
 }
 
+## The next message: opens a subscription of its own, waits for one message and closes the
+## subscription. Unlike `latest`, it never returns a message stored before the call, but under
+## transient_local QoS it returns the oldest one a publisher keeps. A time limit is
+## `Task.timeout(ms, || topic.once())`; the subscription closes however the wait ends.
+pub fn once[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclError {
+  with sub = Subscription[M](topic: topic.name, qos: topic.qos) { sub.take() }
+}
+
 ## How long ago the newest message arrived (by the middleware's receive time); None before the first
 ## one since the node's reader of this topic opened.
 pub fn last_received[M: Message](topic: Topic[M]) -> Option[Duration] fails Shutdown | RclError {
   clock <- Clock
-  drain(topic) |> Option.map(|r| {
-    ago = Instant.since(clock.now(), r.at)
+  now = clock.now()
+  drain(topic, now) |> Option.map(|r| {
+    ago = Instant.since(now, r.at)
     if Duration.to_milliseconds(ago) < 0 { Duration.milliseconds(0) } else { ago }
   })
 }
@@ -231,6 +295,55 @@ pub fn on_lost[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback {
 ## Calls `f` when the publisher count rises from 0, each time it does (polled every 100 ms).
 pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback {
   watch(topic, |before, now| before == 0 && now > 0, f)
+}
+
+# ---- QoS events (rmw's, as Fast DDS reports them) ----
+#
+# Each calls `f` in a task of its own until `cancel`, `close` or shutdown. The reader-side ones watch
+# the topic's reader (opened on first use, as for `latest`), the writer-side ones its writer (as for
+# `publish`). One callback per topic and kind: a second is an RclError. Only `latest` and
+# `last_received` drain that reader, so on a KeepAll + Reliable topic it can fill.
+
+## Each deadline (`topic.qos.deadline`) that passes with no message, from the first message on.
+pub fn on_deadline_missed[M: Message](topic: Topic[M], f: fn(DeadlineMissed) -> ()) -> Callback fails Shutdown | RclError {
+  on_requested(topic, f)
+}
+
+## Each change in how many matched publishers are alive. Reported only when the topic's QoS has a
+## liveliness lease: Fast DDS judges publishers by the subscription's own lease.
+pub fn on_liveliness_changed[M: Message](topic: Topic[M], f: fn(LivelinessChanged) -> ()) -> Callback fails Shutdown | RclError {
+  on_requested(topic, f)
+}
+
+## Each publisher found whose QoS does not satisfy the topic's.
+pub fn on_incompatible_qos[M: Message](topic: Topic[M], f: fn(IncompatibleQos) -> ()) -> Callback fails Shutdown | RclError {
+  on_requested(topic, f)
+}
+
+## Each loss of messages the middleware reports before the reader saw them.
+pub fn on_message_lost[M: Message](topic: Topic[M], f: fn(MessageLost) -> ()) -> Callback fails Shutdown | RclError {
+  on_requested(topic, f)
+}
+
+## Each deadline that passes without a `publish` on the topic, from the first one on.
+pub fn on_offered_deadline_missed[M: Message](topic: Topic[M], f: fn(DeadlineMissed) -> ()) -> Callback fails Shutdown | RclError {
+  on_offered(topic, f)
+}
+
+## Each lease the writer let pass without a `publish` or `assert_liveliness` (ManualByTopic).
+pub fn on_liveliness_lost[M: Message](topic: Topic[M], f: fn(LivelinessLost) -> ()) -> Callback fails Shutdown | RclError {
+  on_offered(topic, f)
+}
+
+## Each subscription found whose QoS the topic's does not satisfy.
+pub fn on_offered_incompatible_qos[M: Message](topic: Topic[M], f: fn(IncompatibleQos) -> ()) -> Callback fails Shutdown | RclError {
+  on_offered(topic, f)
+}
+
+## Shows the node's writer of the topic is alive without publishing (opens it on first use).
+pub fn assert_liveliness[M: Message](topic: Topic[M]) -> () fails Shutdown | RclError {
+  port <- Port
+  port.assert_liveliness(writer(topic))
 }
 
 ## Closes the node's entities for this topic: its reader, its writer and the callbacks registered
@@ -308,7 +421,8 @@ pub opaque type Graph(next_id: Int, topics: Map[String, Opened], callbacks: Map[
 ## The node's entities for one topic (by `key`).
 type Opened(reader: Option[Reader], writer: Option[Slot])
 
-## A subscription that `latest`, `last_received` and `publishers` drain, keeping the newest message.
+## A subscription that `latest` and `last_received` drain, keeping the newest message (`publishers`
+## counts its matches).
 type Reader(slot: Slot, newest: Option[Received])
 
 type Received(cdr: Bytes, at: Instant)
@@ -321,6 +435,8 @@ enum Registered {
   Ticks(slot: Slot)
   ## `on_lost`, `on_found`: polls the publisher count of the topic `key`.
   Peers(key: String)
+  ## A QoS event `on_*`: its watcher on the reader or writer of the topic `key`.
+  QosEvents(key: String, slot: Slot)
 }
 
 fn empty() -> Graph { Graph(next_id: 1, topics: Map.empty(), callbacks: Map.empty()) }
@@ -335,6 +451,7 @@ fn key_of(c: Registered) -> Option[String] {
     Messages(key:, ..) -> Some(key)
     Ticks(_)           -> None
     Peers(key:)        -> Some(key)
+    QosEvents(key:, ..) -> Some(key)
   }
 }
 
@@ -343,6 +460,7 @@ fn slot_of(c: Registered) -> Option[Slot] {
     Messages(slot:, ..) -> Some(slot)
     Ticks(slot:)        -> Some(slot)
     Peers(_)            -> None
+    QosEvents(slot:, ..) -> Some(slot)
   }
 }
 
@@ -406,17 +524,21 @@ fn reader[M: Message](topic: Topic[M]) -> Slot fails Shutdown | RclError {
 }
 
 ## Takes everything that has arrived on the node's reader of `topic` and returns the newest message
-## it has ever taken. Never waits, and starts no task (a task that starts tasks of its own group
-## from inside a callback does not type-check in emela 0.29.1).
-fn drain[M: Message](topic: Topic[M]) -> Option[Received] fails Shutdown | RclError {
+## it has ever taken; a message without the middleware's receive time arrived `now`. Immediate, so
+## no `close` comes between finding the reader and taking from it. Never waits, and starts no task
+## (a task that starts tasks of its own group from inside a callback does not type-check in emela
+## 0.29.1).
+fn drain[M: Message](
+  topic: Topic[M],
+  now: Instant,
+) -> Option[Received] fails Shutdown | RclError uses { Port, NodeScope, State[Graph] } {
   port <- Port
-  clock <- Clock
   slot = reader(topic)
   k = key(topic)
   loop next() {
     port.take(slot, False) match {
       Some(cdr) -> {
-        at = Option.or(port.taken_at(slot), clock.now())
+        at = Option.or(port.taken_at(slot), now)
         o = opened(k)
         set_opened(k, Opened(reader: Some(Reader(slot:, newest: Some(Received(cdr:, at:)))), ..o))
         next()
@@ -463,6 +585,59 @@ fn tick(id: Int, slot: Slot, f: fn() -> ()) {
         port.fire(slot) match {
           Some(_) -> f()
           None    -> waits.wait(slot, NO_KEY)
+        }
+        True
+      } escape {
+        Shutdown -> False
+      }
+      if go_on { next() } else { () }
+    }
+  }
+}
+
+fn on_requested[M: Message, S: RequestedEvent](topic: Topic[M], f: fn(S) -> ()) -> Callback fails Shutdown | RclError {
+  k: KindOf[S] = RequestedEvent.requested_kind()
+  on_event(key(topic), reader(topic), k.kind, |status| {
+    RequestedEvent.from_requested(status) match {
+      Some(s) -> f(s)
+      None -> ()
+    }
+  })
+}
+
+fn on_offered[M: Message, S: OfferedEvent](topic: Topic[M], f: fn(S) -> ()) -> Callback fails Shutdown | RclError {
+  k: KindOf[S] = OfferedEvent.offered_kind()
+  on_event(key(topic), writer(topic), k.kind, |status| {
+    OfferedEvent.from_offered(status) match {
+      Some(s) -> f(s)
+      None -> ()
+    }
+  })
+}
+
+## Opens a watcher of `kind` on `parent` and starts the task that calls `f` with each status.
+fn on_event(key: String, parent: Slot, kind: EventKind, f: fn(QosStatus) -> ()) -> Callback fails Shutdown | RclError {
+  port <- Port
+  node <- NodeScope
+  tasks <- TaskGroup
+  slot = port.open(node.id(), EventSpec(of: parent, kind:))
+  id = register(QosEvents(key:, slot:))
+  tasks.start(|| notice(id, slot, f))
+  Callback(id:)
+}
+
+## The task of a QoS event callback: as `listen`, with `take_event`.
+fn notice(id: Int, slot: Slot, f: fn(QosStatus) -> ()) {
+  port <- Port
+  waits <- Wait
+  loop next() {
+    if !registered(id) {
+      ()
+    } else {
+      go_on = {
+        port.take_event(slot) match {
+          Some(status) -> f(status)
+          None         -> waits.wait(slot, NO_KEY)
         }
         True
       } escape {

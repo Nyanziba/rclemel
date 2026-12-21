@@ -28,6 +28,13 @@ pub fn code(s: Severity) -> Int {
   }
 }
 
+## The name of the logger of the node `name` in `namespace`, as rcl names it: the namespace's
+## segments and the name, joined by dots (`talker` in `/`, `robot.talker` in `/robot`).
+pub fn logger_name(name: String, namespace: String) -> String {
+  segments = String.split(namespace, "/") |> List.filter(|s| s != "")
+  String.join(List.append(segments, [name]), ".")
+}
+
 ## Whether a record of `severity` from `logger` passes, given the levels set by logger name. A
 ## logger without a level of its own has its nearest ancestor's (`a.b` is a child of `a`), else
 ## DEFAULT_LEVEL.

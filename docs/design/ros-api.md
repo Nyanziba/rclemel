@@ -18,6 +18,7 @@ import TurtlesimMsgs.{Pose}
 import Std.Console.{Console}
 import Std.Duration
 import Std.Process.{Process}
+import Std.Task.{Task}
 
 const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")   # a topic as a const, Qos.keep_last(10)
 
@@ -36,6 +37,7 @@ pub fn main() {
       n = pose.publishers()       # matched publishers (rcl_subscription_get_publisher_count)
       m = cmd.subscribers()       # matched subscriptions (rcl_publisher_get_subscription_count)
       ago = pose.last_received()  # Option[Duration]: None until a message has arrived
+      next = Task.timeout(1000, || pose.once())   # Option[Pose]: the next message, within 1 s
       console.print_line("#{n} publishers, #{m} subscribers, last message #{ago}")
       sub.cancel()                # removes this callback only
       Topic(qos: Qos.sensor_data(), ..pose).close()   # another QoS is another reader and writer
@@ -65,7 +67,7 @@ fn it_steers_from_the_newest_pose_and_notices_turtlesim_come_and_go() {
       Ros.simulate("emela_turtle", || {
         clock <- Clock
         TurtleRos.node()
-        with Node(name: "turtlesim"), turtlesim = Publisher[Pose](topic: POSE.name, qos: POSE.qos) {
+        with Node(name: "turtlesim", namespace: "/"), turtlesim = Publisher[Pose](topic: POSE.name, qos: POSE.qos) {
           clock.sleep(150)
           turtlesim.publish(pose(5.0, 5.0, 0.0))
           clock.sleep(100)
@@ -104,12 +106,21 @@ pub fn shutdown() -> () uses { Rcl.Ros }
 # Methods: `x.f(a)` is `Ros.f(x, a)` because `Topic` and `Callback` are types of this module.
 pub fn publish[M: Message](topic: Topic[M], message: M) -> () fails Shutdown | RclError
 pub fn latest[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclError
+pub fn once[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclError
 pub fn last_received[M: Message](topic: Topic[M]) -> Option[Duration] fails Shutdown | RclError
 pub fn publishers[M: Message](topic: Topic[M]) -> Int fails Shutdown | RclError
 pub fn subscribers[M: Message](topic: Topic[M]) -> Int fails Shutdown | RclError
 pub fn on[M: Message](topic: Topic[M], f: fn(M) -> ()) -> Callback fails Shutdown | RclError
 pub fn on_lost[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback
 pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback
+pub fn on_deadline_missed[M: Message](topic: Topic[M], f: fn(DeadlineMissed) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_liveliness_changed[M: Message](topic: Topic[M], f: fn(LivelinessChanged) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_incompatible_qos[M: Message](topic: Topic[M], f: fn(IncompatibleQos) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_message_lost[M: Message](topic: Topic[M], f: fn(MessageLost) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_offered_deadline_missed[M: Message](topic: Topic[M], f: fn(DeadlineMissed) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_liveliness_lost[M: Message](topic: Topic[M], f: fn(LivelinessLost) -> ()) -> Callback fails Shutdown | RclError
+pub fn on_offered_incompatible_qos[M: Message](topic: Topic[M], f: fn(IncompatibleQos) -> ()) -> Callback fails Shutdown | RclError
+pub fn assert_liveliness[M: Message](topic: Topic[M]) -> () fails Shutdown | RclError
 pub fn close[M: Message](topic: Topic[M]) -> ()
 pub fn every(period: Duration, f: fn() -> ()) -> Callback fails Shutdown | RclError
 pub fn cancel(callback: Callback) -> ()
@@ -131,6 +142,7 @@ enum Registered {
   Messages(key: String, slot: Slot)   # on: its own subscription
   Ticks(slot: Slot)                   # every: its timer
   Peers(key: String)                  # on_lost, on_found: poll the publisher count
+  QosEvents(key: String, slot: Slot)  # on_deadline_missed, ...: its watcher on the reader or writer
 }
 ```
 
@@ -143,7 +155,7 @@ one reader and one writer. The same name with another QoS is another reader and 
 `Rcl.simulate(|| serve(name, body))`. `serve` is the same code in both:
 
 ```emela
-with Node(name:) {
+with Node(name:, namespace: "/") {
   State.run(empty(), || {
     ros <- Rcl.Ros
     with Task.Group {
@@ -200,7 +212,9 @@ the node has closed its entities.
 
 Each topic has one reader, opened on the first `latest`, `last_received` or `publishers`. These
 calls drain it: they take everything that has arrived, without waiting, and store the newest
-message with its arrival time. `latest` returns the stored message. Before the first one, it looks
+message with its arrival time. The drain uses only Immediate effects. `latest` and `last_received`
+read `Clock` before it and pass the time in, so no `close` comes between finding the reader and
+taking from it. `latest` returns the stored message. Before the first one, it looks
 again every 5 ms (of `Clock`), and it fails with `Shutdown` if the context shuts down meanwhile. No
 task ever waits on the reader, so any number of tasks can call `latest` at once without breaking
 the shim's rule of one waiting task per entity.
@@ -234,6 +248,19 @@ fn main() {
 }
 ```
 
+### once() is wait_for_message
+
+`once` is rclcpp's `wait_for_message`. It opens a `Subscription[M]` of its own in a `with`, takes one
+message and leaves the `with`, which closes the subscription however the wait ends: a message,
+`Shutdown`, or `Task.timeout` interrupting it. It starts no task and needs no entry in
+`State[Graph]`, so it also works inside a callback. Its timeout is `Task.timeout`, as for `call`.
+
+It returns the first message that its new subscription receives, never the one that `latest` has
+stored. On a real graph the subscription must first be discovered, so messages published in that
+moment are missed, as with rclcpp. Under transient_local QoS it returns the oldest message a
+publisher keeps. For a stream of messages, use `on`: `once` in a loop misses the messages between
+calls.
+
 ### Liveness of peers
 
 `publishers` and `subscribers` call a new port operation, `matched(slot)`. In C it is
@@ -248,6 +275,17 @@ The count includes the node's own publisher or subscription on that topic.
 0, the first discovery included. The count drops when the peer leaves the graph: at once when the
 peer shuts down cleanly, after the DDS lease duration when it is killed. On a real graph, discovery
 takes a moment, so a `publishers()` right after the run starts usually returns 0.
+
+### QoS events
+
+Each QoS event `on_*` opens one watcher (`Rcl.EventSpec`) on the topic's reader, for the reader-side
+kinds, or on its writer, for `on_offered_*` and `on_liveliness_lost`. Both are opened on first use,
+as `latest` and `publish` open them. Its task loops `take_event` and `wait`, as `on` loops `take`.
+A second callback of the same kind on the topic fails with `RclError`, because rmw keeps one
+callback per entity and kind. `cancel` closes the watcher only; `close` closes the topic's watchers
+before its reader and writer, and C closes them first anyway.
+
+`Ros.simulate`'s body may also use `Faults`, which `TestRos` provides, to cause message loss.
 
 ### Cancel and close
 

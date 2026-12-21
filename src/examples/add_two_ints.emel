@@ -24,7 +24,7 @@ pub fn ask(add: use Call[AddTwoIntsRequest, AddTwoIntsResponse], a: Int64, b: In
 }
 
 pub fn server_main() {
-  with Process, Rcl(executor: Events), Node(name: "add_two_ints_server") {
+  with Process, Rcl(executor: Events), Node(name: "add_two_ints_server", namespace: "/") {
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       serve_adds(add)
     }
@@ -32,7 +32,7 @@ pub fn server_main() {
 }
 
 pub fn client_main() {
-  with Process, Rcl(executor: Events), Node(name: "add_two_ints_client") {
+  with Process, Rcl(executor: Events), Node(name: "add_two_ints_client", namespace: "/") {
     console <- Console
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       ask(add, 2, 3) match {

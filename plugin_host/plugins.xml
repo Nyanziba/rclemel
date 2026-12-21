@@ -1,0 +1,5 @@
+<library path="emela_controller">
+  <class type="rclemel_plugin_host::EmelaController" base_class_type="rclemel_plugin_host::Controller">
+    <description>A controller whose computeVelocityCommands is an Emela fn in a shared library.</description>
+  </class>
+</library>

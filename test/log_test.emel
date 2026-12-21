@@ -18,7 +18,7 @@ fn kept(logs: List[Logged]) -> List[(String, String)] {
 fn records_below_info_are_dropped_by_default() {
   (_, world) = Rcl.simulate(|| {
     clock <- Clock
-    with Node(name: "talker") {
+    with Node(name: "talker", namespace: "/") {
       Rcl.log_debug("d")
       Rcl.log_info("i")
       clock.sleep(5)
@@ -39,14 +39,14 @@ fn records_below_info_are_dropped_by_default() {
 @test
 fn a_node_sets_its_own_level() {
   (_, world) = Rcl.simulate(|| {
-    with Node(name: "talker") {
+    with Node(name: "talker", namespace: "/") {
       Rcl.set_log_level(Debug)
       Rcl.log_debug("shown")
       Rcl.set_log_level(Error)
       Rcl.log_warn("hidden")
       Rcl.log(Error, "shown too")
     }
-    with Node(name: "other") { Rcl.log_info("other keeps the default") }
+    with Node(name: "other", namespace: "/") { Rcl.log_info("other keeps the default") }
   })
   assert kept(Sim.logs(world)) == [
     ("talker", "Debug shown"),
@@ -80,4 +80,18 @@ fn the_ros_layer_logs_from_callbacks() {
     ("emela_logs", "Info tick"),
     ("emela_logs", "Info tick"),
   ]
+}
+
+@test
+fn a_node_in_a_namespace_logs_on_its_dotted_name() {
+  (_, world) = Rcl.simulate(|| {
+    with Node(name: "talker", namespace: "/robot/arm") {
+      Rcl.set_log_level(Warn)
+      Rcl.log_info("hidden")
+      Rcl.log_warn("shown")
+    }
+  })
+  assert kept(Sim.logs(world)) == [("robot.arm.talker", "Warn shown")]
+  assert Log.logger_name("talker", "/") == "talker"
+  assert Log.logger_name("talker", "/robot") == "robot.talker"
 }
