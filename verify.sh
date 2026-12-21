@@ -1,5 +1,5 @@
 #!/bin/bash
-# What the candidate's verification ran (on the WSL machine, ROS 2 Lyrical, emela 0.29.1).
+# What the candidate's verification ran (on the WSL machine, ROS 2 Lyrical, emela 0.29.2).
 # Exits 1 when any check fails (CI runs it).
 cd "$(dirname "$0")"
 E=$HOME/.emela/bin/emela

@@ -30,7 +30,9 @@ fn int64_fields_are_aligned_to_eight() {
 
 @test
 fn pose_is_five_float32s() {
-  cdr = Message.encode(Pose(x: 1.0, y: 2.0, theta: 0.5, linear_velocity: 0.0, angular_velocity: 0.0))
+  cdr = Message.encode(
+    Pose(x: 1.0, y: 2.0, theta: 0.5, linear_velocity: 0.0, angular_velocity: 0.0),
+  )
   assert Bytes.to_hex(cdr) == "000100000000803f000000400000003f0000000000000000"
   back: Pose = Message.decode(cdr)
   assert back == Pose(x: 1.0, y: 2.0, theta: 0.5, linear_velocity: 0.0, angular_velocity: 0.0)

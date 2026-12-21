@@ -110,8 +110,9 @@ fn round(sub: use Subscribe[StringMsg]) {
 pub fn drain(executor: Executor) {
   with Process, Rcl(executor:), Node(name: "stress_drain") {
     console <- Console
-    with sub = Subscription[StringMsg](topic: "stress", qos: Qos.keep_last(1000)), tick = Timer(
-      period: Duration.milliseconds(10),
+    with (
+      sub = Subscription[StringMsg](topic: "stress", qos: Qos.keep_last(1000)),
+      tick = Timer(period: Duration.milliseconds(10)),
     ) {
       ((taken, sum), (ticks, late_us)) = Task.both(|| draining(sub), || ticking(tick))
       console.print_line("drain: taken #{taken} sum #{sum} ticks #{ticks} late_us #{late_us}")
@@ -190,7 +191,17 @@ pub fn reopen(executor: Executor) {
     rounds = loop next(n: 0) {
       go_on = {
         with Node(name: "stress_reopen") {
-          with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_reopen", qos: Qos.services()), ask = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_reopen", qos: Qos.services()), tick = Timer(period: Duration.milliseconds(1)) {
+          with (
+            add = Service[AddTwoIntsRequest, AddTwoIntsResponse](
+              name: "stress_reopen",
+              qos: Qos.services(),
+            ),
+            ask = Client[AddTwoIntsRequest, AddTwoIntsResponse](
+              name: "stress_reopen",
+              qos: Qos.services(),
+            ),
+            tick = Timer(period: Duration.milliseconds(1)),
+          ) {
             reopen_round(add, ask, tick)
           }
         }
@@ -228,7 +239,10 @@ fn reopen_round(
 pub fn slow_adds(executor: Executor) {
   with Process, Rcl(executor:), Node(name: "stress_slow_adds") {
     clock <- Clock
-    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_slow_add", qos: Qos.services()) {
+    with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](
+      name: "stress_slow_add",
+      qos: Qos.services(),
+    ) {
       loop next() {
         go_on = {
           incoming = add.receive()
@@ -256,33 +270,30 @@ pub fn lost_wakeup(executor: Executor) {
   with Process, Rcl(executor:), Node(name: "stress_lost_wakeup") {
     console <- Console
     clock <- Clock
-    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_slow_add", qos: Qos.services()) {
+    with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](
+      name: "stress_slow_add",
+      qos: Qos.services(),
+    ) {
       add.wait_for_service()
       clock.sleep(500)
       t0 = now_ms()
-      (a, b) = Task.both(
-        || Task.timeout(3000, || add.call(AddTwoIntsRequest(a: 1, b: 0)).sum),
-        || {
-          clock.sleep(50)
-          {
-            Task.both(
-              || add.call(AddTwoIntsRequest(a: 2, b: 0)).sum,
-              || {
-                clock.sleep(100)
-                n = spin_until(t0 + Int64.from_int(700))
-                if n >= 0 { fail SiblingFailed } else { Int64.from_int(n) }
-              },
-            )
-            "B was not interrupted"
-          } escape {
-            SiblingFailed -> "B interrupted"
-          }
-        },
-      )
+      (a, b) = Task.both(|| Task.timeout(3000, || add.call(AddTwoIntsRequest(a: 1, b: 0)).sum), || {
+        clock.sleep(50)
+        {
+          Task.both(|| add.call(AddTwoIntsRequest(a: 2, b: 0)).sum, || {
+            clock.sleep(100)
+            n = spin_until(t0 + Int64.from_int(700))
+            if n >= 0 { fail SiblingFailed } else { Int64.from_int(n) }
+          })
+          "B was not interrupted"
+        } escape {
+          SiblingFailed -> "B interrupted"
+        }
+      })
       dt = now_ms() - t0
       a match {
         Some(_) -> console.print_line("lost_wakeup: A answered at #{dt} ms; #{b}")
-        None -> console.print_line("lost_wakeup: A TIMED OUT at #{dt} ms; #{b}")
+        None    -> console.print_line("lost_wakeup: A TIMED OUT at #{dt} ms; #{b}")
       }
     }
   }

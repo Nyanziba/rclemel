@@ -55,7 +55,7 @@ pub fn best_effort(qos: Qos) -> Qos {
 pub fn history_code(qos: Qos) -> Int {
   qos.history match {
     KeepLast(_) -> 0
-    KeepAll -> 1
+    KeepAll     -> 1
   }
 }
 
@@ -63,14 +63,14 @@ pub fn history_code(qos: Qos) -> Int {
 pub fn depth(qos: Qos) -> Int {
   qos.history match {
     KeepLast(depth:) -> depth
-    KeepAll -> 0
+    KeepAll          -> 0
   }
 }
 
 ## 0 reliable, 1 best effort.
 pub fn reliability_code(qos: Qos) -> Int {
   qos.reliability match {
-    Reliable -> 0
+    Reliable   -> 0
     BestEffort -> 1
   }
 }
@@ -78,7 +78,7 @@ pub fn reliability_code(qos: Qos) -> Int {
 ## 0 volatile, 1 transient local.
 pub fn durability_code(qos: Qos) -> Int {
   qos.durability match {
-    Volatile -> 0
+    Volatile       -> 0
     TransientLocal -> 1
   }
 }

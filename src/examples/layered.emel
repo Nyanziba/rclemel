@@ -32,14 +32,17 @@ pub fn main(path: String, node: String) {
     })
     "ticker" -> Layers.run(config, || {
       with Node(name: "ticker") {
-        with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
+        with (
+          chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)),
+          tick = Timer(period: Duration.milliseconds(500)),
+        ) {
           Ticker.tick_talk(chatter, tick)
         }
       }
     })
-    "echo" -> Layers.run(config, echo)
+    "echo"  -> Layers.run(config, echo)
     "bench" -> Layers.run(config, bench)
-    other -> console.print_error_line("unknown node #{other}: listener, ticker, echo or bench")
+    other   -> console.print_error_line("unknown node #{other}: listener, ticker, echo or bench")
   }
 }
 
@@ -88,7 +91,9 @@ fn bench() {
           })
         })
         ns = watch.now_ns() - start
-        console.print_line("bench #{ROUNDS * BURST} messages #{ns / Int64.from_int(ROUNDS * BURST)} ns/message")
+        console.print_line(
+          "bench #{ROUNDS * BURST} messages #{ns / Int64.from_int(ROUNDS * BURST)} ns/message",
+        )
       }
     }
   }

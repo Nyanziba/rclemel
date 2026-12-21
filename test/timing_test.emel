@@ -153,13 +153,13 @@ fn runs_that_overlap_on_two_topics_are_kept_apart() {
     ros <- Ros
     clock <- Clock
     with Node(name: "fusion") {
-      with a = Subscription[Int32](topic: "a", qos: Qos.keep_last(10)), b = Subscription[Int32](
-        topic: "b",
-        qos: Qos.keep_last(10),
+      with (
+        a = Subscription[Int32](topic: "a", qos: Qos.keep_last(10)),
+        b = Subscription[Int32](topic: "b", qos: Qos.keep_last(10)),
       ) {
-        with to_a = Publisher[Int32](topic: "a", qos: Qos.keep_last(10)), to_b = Publisher[Int32](
-          topic: "b",
-          qos: Qos.keep_last(10),
+        with (
+          to_a = Publisher[Int32](topic: "a", qos: Qos.keep_last(10)),
+          to_b = Publisher[Int32](topic: "b", qos: Qos.keep_last(10)),
         ) {
           with tasks = Task.Group {
             tasks.start(|| Rcl.each(a, |msg| clock.sleep(msg.data)))
@@ -208,9 +208,9 @@ fn handle_each(sleeps: List[Int], f: fn(Int32) -> () uses { Measure, Clock }) ->
   ros <- Ros
   clock <- Clock
   with Node(name: "scan") {
-    with sub = Subscription[Int32](topic: "/scan", qos: Qos.keep_last(10)), out = Publisher[Int32](
-      topic: "/scan",
-      qos: Qos.keep_last(10),
+    with (
+      sub = Subscription[Int32](topic: "/scan", qos: Qos.keep_last(10)),
+      out = Publisher[Int32](topic: "/scan", qos: Qos.keep_last(10)),
     ) {
       List.each(sleeps, |ms| out.publish(Int32(data: ms)))
       with tasks = Task.Group {

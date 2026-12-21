@@ -31,6 +31,6 @@ pub trait Message {
 pub fn service_type_name[Q, A](request: TypeName[Q], response: TypeName[A]) -> Option[String] {
   String.split(request.name, "_Request") match {
     [base, ""] where "#{base}_Response" == response.name -> Some(base)
-    _ -> None
+    _                                                    -> None
   }
 }

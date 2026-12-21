@@ -6,7 +6,19 @@ import Examples.Fusion
 import Examples.Listener
 import Examples.Ticker
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
-import Rcl.{Client, ContentFilter, FilteredSubscription, GuardCondition, Node, Publisher, Ros, Service, Shutdown, Subscription, Timer}
+import Rcl.{
+  Client,
+  ContentFilter,
+  FilteredSubscription,
+  GuardCondition,
+  Node,
+  Publisher,
+  Ros,
+  Service,
+  Shutdown,
+  Subscription,
+  Timer,
+}
 import Rcl.Qos
 import Rcl.Sim
 import StdMsgs.{Int32, StringMsg}
@@ -22,7 +34,10 @@ fn ticker_publishes_once_per_period() {
     ros <- Ros
     clock <- Clock
     with Node(name: "ticker") {
-      with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
+      with (
+        chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)),
+        tick = Timer(period: Duration.milliseconds(500)),
+      ) {
         with tasks = Task.Group {
           tasks.start(|| Ticker.tick_talk(chatter, tick))
           clock.sleep(1600)
@@ -32,7 +47,12 @@ fn ticker_publishes_once_per_period() {
     }
   })
   sent: List[StringMsg] = Sim.messages(world, "chatter")
-  assert sent == [StringMsg(data: "Hello World: 1"), StringMsg(data: "Hello World: 2"), StringMsg(data: "Hello World: 3")]
+  assert sent
+    == [
+      StringMsg(data: "Hello World: 1"),
+      StringMsg(data: "Hello World: 2"),
+      StringMsg(data: "Hello World: 3"),
+    ]
 }
 
 @test
@@ -42,7 +62,10 @@ fn listener_prints_what_it_hears() {
       ros <- Ros
       clock <- Clock
       with TestConsole, Node(name: "listener") {
-        with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+        with (
+          chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)),
+          feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)),
+        ) {
           with tasks = Task.Group {
             tasks.start(|| Listener.listen(chatter))
             feed.publish(StringMsg(data: "one"))
@@ -61,11 +84,17 @@ fn listener_prints_what_it_hears() {
 fn add_two_ints_answers_a_client() {
   (sum, _) = Rcl.simulate(|| {
     with Node(name: "server") {
-      with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+      with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](
+        name: "add_two_ints",
+        qos: Qos.services(),
+      ) {
         with tasks = Task.Group {
           tasks.start(|| AddTwoInts.serve_adds(add))
           with Node(name: "client") {
-            with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+            with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](
+              name: "add_two_ints",
+              qos: Qos.services(),
+            ) {
               AddTwoInts.ask(client, 2, 3)
             }
           }
@@ -80,7 +109,10 @@ fn add_two_ints_answers_a_client() {
 fn a_client_without_a_server_times_out() {
   (sum, _) = Rcl.simulate(|| {
     with Node(name: "client") {
-      with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "nobody", qos: Qos.services()) {
+      with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](
+        name: "nobody",
+        qos: Qos.services(),
+      ) {
         AddTwoInts.ask(client, 2, 3)
       }
     }
@@ -95,9 +127,18 @@ fn fusion_publishes_the_nearest_reading_on_each_tick() {
     clock <- Clock
     with Node(name: "fusion") {
       q = Qos.sensor_data()
-      with left = Subscription[Int32](topic: "l", qos: q), right = Subscription[Int32](topic: "r", qos: q) {
-        with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "out", qos: q) {
-          with feed_l = Publisher[Int32](topic: "l", qos: q), feed_r = Publisher[Int32](topic: "r", qos: q) {
+      with (
+        left = Subscription[Int32](topic: "l", qos: q),
+        right = Subscription[Int32](topic: "r", qos: q),
+      ) {
+        with (
+          tick = Timer(period: Duration.milliseconds(100)),
+          out = Publisher[Int32](topic: "out", qos: q),
+        ) {
+          with (
+            feed_l = Publisher[Int32](topic: "l", qos: q),
+            feed_r = Publisher[Int32](topic: "r", qos: q),
+          ) {
             with tasks = Task.Group {
               tasks.start(|| Fusion.fuse(left, right, tick, out))
               feed_l.publish(Int32(data: 700))
@@ -174,7 +215,14 @@ fn a_filtered_subscription_on_testros_gets_every_message_and_says_it_is_not_filt
     clock <- Clock
     with Node(name: "listener") {
       above_five = ContentFilter(expression: "data > %0", parameters: ["5"])
-      with numbers = FilteredSubscription[Int32](topic: "numbers", qos: Qos.keep_last(10), filter: above_five), feed = Publisher[Int32](topic: "numbers", qos: Qos.keep_last(10)) {
+      with (
+        numbers = FilteredSubscription[Int32](
+          topic: "numbers",
+          qos: Qos.keep_last(10),
+          filter: above_five,
+        ),
+        feed = Publisher[Int32](topic: "numbers", qos: Qos.keep_last(10)),
+      ) {
         List.each([4, 6], |n| feed.publish(Int32(data: n)))
         clock.sleep(10)
         (numbers.is_filtered(), [numbers.take().data, numbers.take().data])

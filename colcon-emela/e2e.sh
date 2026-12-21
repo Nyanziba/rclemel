@@ -35,7 +35,7 @@ cat > "$pkg/Pome.toml" <<'X'
 [pome]
 name = "example.com/emela_talker"
 version = "0.1.0"
-emela = "0.29.1"
+emela = "0.29.2"
 
 [build]
 target = "native"

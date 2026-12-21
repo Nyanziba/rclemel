@@ -18,7 +18,7 @@ pub type Latest(left: Option[Int], right: Option[Int]) derive Eq, Show
 pub fn nearest(l: Latest) -> Option[Int] {
   (l.left, l.right) match {
     (Some(a), Some(b)) -> Some(Int.min(a, b))
-    _ -> None
+    _                  -> None
   }
 }
 
@@ -29,23 +29,25 @@ pub fn fuse(
   out: use Publish[Int32],
 ) {
   State.run(Latest(left: None, right: None), || {
-    Task.all([
-      || Rcl.each(left, |m| {
-        st <- State[Latest]
-        st.update(|l| Latest(left: Some(m.data), ..l))
-      }),
-      || Rcl.each(right, |m| {
-        st <- State[Latest]
-        st.update(|l| Latest(right: Some(m.data), ..l))
-      }),
-      || Rcl.every(tick, |_| {
-        st <- State[Latest]
-        nearest(st.get()) match {
-          Some(d) -> out.publish(Int32(data: d))
-          None -> ()
-        }
-      }),
-    ])
+    Task.all(
+      [
+        || Rcl.each(left, |m| {
+          st <- State[Latest]
+          st.update(|l| Latest(left: Some(m.data), ..l))
+        }),
+        || Rcl.each(right, |m| {
+          st <- State[Latest]
+          st.update(|l| Latest(right: Some(m.data), ..l))
+        }),
+        || Rcl.every(tick, |_| {
+          st <- State[Latest]
+          nearest(st.get()) match {
+            Some(d) -> out.publish(Int32(data: d))
+            None    -> ()
+          }
+        }),
+      ],
+    )
   })
   ()
 }
@@ -53,8 +55,14 @@ pub fn fuse(
 pub fn main() {
   with Process, Rcl(executor: Events), Node(name: "fusion") {
     sensors = Qos.sensor_data()
-    with left = Subscription[Int32](topic: "range/left", qos: sensors), right = Subscription[Int32](topic: "range/right", qos: sensors) {
-      with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)) {
+    with (
+      left = Subscription[Int32](topic: "range/left", qos: sensors),
+      right = Subscription[Int32](topic: "range/right", qos: sensors),
+    ) {
+      with (
+        tick = Timer(period: Duration.milliseconds(100)),
+        out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)),
+      ) {
         fuse(left, right, tick, out)
       }
     }

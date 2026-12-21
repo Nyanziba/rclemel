@@ -1,0 +1,77 @@
+# Custom press prototype: tools/gen_interfaces.sh as Runner.make_directory + write_to.
+#
+# Verified against emela-lang/cidery v0.1.0:
+# - Directory output needs make_directory (tool() is one-file only; decisions/0013).
+# - Request supports with_env / without_env (src/core/command.emel), so a press can
+#   set RMW_IMPLEMENTATION and PYTHONPATH. EmelaOptions / tool() cannot.
+# - write_to has no --check mode (gen_interfaces.sh --check); plan shows the diff
+#   but exits 0 (Runner.write skips work in plan).
+# - Sourcing /opt/ros/*/setup.bash is still an outer-shell concern (AMENT_PREFIX_PATH).
+
+import Cidery.Core.Command
+import Std.Env.{Env}
+import Std.FileSystem.{FileSystem}
+import Std.Path
+
+import Cidery.Core.Generated.{Generated}
+import Cidery.Core.Options.{NO_OPTIONS, Options, Variable}
+import Cidery.Core.Runner.{Runner}
+import Cidery.Core.Workspace
+import Cidery.Core.Workspace.{StepFailed, Workspace, files_under}
+
+## Packages that tools/gen_interfaces.sh regenerates (keep in sync with that script).
+pub const PACKAGES: List[String] = [
+  "std_msgs",
+  "geometry_msgs",
+  "example_interfaces",
+  "turtlesim_msgs",
+  "rcl_interfaces",
+  "lifecycle_msgs",
+]
+
+## Runs `python3 -m rosidl_generator_emela` into a fresh directory under .cidery.
+## Requires AMENT_PREFIX_PATH (typically from `source /opt/ros/lyrical/setup.bash`).
+pub fn generate_interfaces() -> Generated
+  fails StepFailed
+  uses { Env, FileSystem, Runner, Workspace } {
+  ws <- Workspace
+  runner <- Runner
+  env <- Env
+  if env.get("AMENT_PREFIX_PATH") == None {
+    fail StepFailed(
+      step: "rosidl_generator_emela",
+      message: "AMENT_PREFIX_PATH is unset: source /opt/ros/lyrical/setup.bash first",
+    )
+  }
+  root = ws.locate(ws.file("."))
+  out = Path.join(
+    ws.output("rosidl_generator_emela", ["python3", "-m", "rosidl_generator_emela"]),
+    "src",
+  )
+  args = List.flatten([["-m", "rosidl_generator_emela", "--out", out, "--prune"], PACKAGES])
+  request = Command.new("python3", args)
+    |> Command.with_env("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp")
+    |> Command.with_env("PYTHONPATH", pythonpath(root, env.get("PYTHONPATH")))
+  # The generator reads the ROS install tree, not repo sources. unknown: True so a
+  # change there is never mistaken for a cache hit. AMENT_* still go in the key.
+  known = Options(
+    args: PACKAGES,
+    reads: [
+      Variable(name: "AMENT_PREFIX_PATH"),
+      Variable(name: "RMW_IMPLEMENTATION"),
+      Variable(name: "PYTHONPATH"),
+    ],
+    unknown: True,
+    ..NO_OPTIONS,
+  )
+  made = runner.make_directory("rosidl_generator_emela", request, [], known, out)
+  Generated(dir: made, names: files_under(out))
+}
+
+fn pythonpath(root: String, existing: Option[String]) -> String {
+  tools = Path.join(root, "tools")
+  existing match {
+    Some(path) -> "#{tools}:#{path}"
+    None       -> tools
+  }
+}

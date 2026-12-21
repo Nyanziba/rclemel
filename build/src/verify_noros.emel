@@ -1,0 +1,22 @@
+# Same as verify_static.emel, without emela_native (needs ROS headers via EMELA_CC_ARGS).
+# Use this on machines that have Emela but not /opt/ros/lyrical.
+#
+#   env -u EMELA_CC_ARGS emela run build/src/verify_noros.emel
+#   env -u EMELA_CC_ARGS emela run build/src/verify_noros.emel -- plan
+
+import Cidery.Emela.{Js, Native, emela_check, emela_format_check, emela_project, emela_test}
+import Cidery.Core.Checks.{check, checks}
+import Cidery.Core.Local.{Local}
+import Cidery.Core.Report.{require_success}
+
+fn main() {
+  with Local {
+    checks(|| {
+      app = emela_project(".")
+      check("emela_check", || emela_check(app))
+      check("emela_format_check", || emela_format_check(app))
+      check("emela_test(Js)", || app |> emela_test(Js) |> require_success)
+      check("emela_test(Native)", || app |> emela_test(Native) |> require_success)
+    })
+  }
+}

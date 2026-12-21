@@ -16,7 +16,7 @@ from .binding import GenerationError
 
 __all__ = ["GenerationError", "Layout", "generate"]
 
-EMELA_VERSION = "0.29.1"
+EMELA_VERSION = "0.29.2"
 
 
 @dataclass(frozen=True)

@@ -24,26 +24,31 @@ pub fn steer(p: Pose) -> Twist {
 
 pub fn drive(pose: use Subscribe[Pose], tick: use Tick, cmd: use Publish[Twist]) {
   State.run(None, || {
-    Task.all([
-      || Rcl.each(pose, |p| {
-        st <- State[Option[Pose]]
-        st.set(Some(p))
-      }),
-      || Rcl.every(tick, |_| {
-        st <- State[Option[Pose]]
-        st.get() match {
-          Some(p) -> cmd.publish(steer(p))
-          None -> ()
-        }
-      }),
-    ])
+    Task.all(
+      [
+        || Rcl.each(pose, |p| {
+          st <- State[Option[Pose]]
+          st.set(Some(p))
+        }),
+        || Rcl.every(tick, |_| {
+          st <- State[Option[Pose]]
+          st.get() match {
+            Some(p) -> cmd.publish(steer(p))
+            None    -> ()
+          }
+        }),
+      ],
+    )
   })
   ()
 }
 
 pub fn main() {
   with Process, Rcl(executor: Events), Node(name: "emela_turtle") {
-    with pose = Subscription[Pose](topic: "/turtle1/pose", qos: Qos.keep_last(10)), cmd = Publisher[Twist](topic: "/turtle1/cmd_vel", qos: Qos.keep_last(10)) {
+    with (
+      pose = Subscription[Pose](topic: "/turtle1/pose", qos: Qos.keep_last(10)),
+      cmd = Publisher[Twist](topic: "/turtle1/cmd_vel", qos: Qos.keep_last(10)),
+    ) {
       with tick = Timer(period: Duration.milliseconds(100)) {
         drive(pose, tick, cmd)
       }

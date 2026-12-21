@@ -1,0 +1,14 @@
+[pome]
+name = "github.com/Nyanziba/rclemela/build"
+version = "0.1.0"
+emela = "0.29.2"
+targets = ["js", "native"]
+
+# Minimal Cidery PoC for verify.sh's static stages. Isolated from the root Pome and
+# from the existing *.sh scripts (see docs/cidery-poc.md).
+
+[dependencies]
+"github.com/emela-lang/cidery" = "v0.1.0"
+
+[external]
+allow = ["github.com/emela-lang/cidery"]

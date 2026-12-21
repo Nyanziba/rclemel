@@ -1,0 +1,19 @@
+# Prototype pipeline for tools/gen_interfaces.sh (directory output + write_to).
+#
+# From the repository root, with ROS 2 sourced:
+#   source /opt/ros/lyrical/setup.bash
+#   emela run build/src/gen_interfaces.emel          # regenerate src/*.emel
+#   emela run build/src/gen_interfaces.emel -- plan  # show would-be writes (no --check exit)
+#
+# Without ROS this fails at AMENT_PREFIX_PATH / the Python generator. That is expected;
+# the point of this file is the press shape and the Cidery gaps it hits.
+
+import Cidery.Core.Generated.{write_to}
+import Cidery.Core.Local.{Local}
+import Rosidl.{generate_interfaces}
+
+fn main() {
+  with Local {
+    generate_interfaces() |> write_to("src")
+  }
+}

@@ -163,7 +163,7 @@ handler TimingLayer(topic: String, period_ns: Int64): Port + Measure {
     t = st.get()
     out = t.out match {
       Some(o) -> Some(o)
-      None -> publisher(node, self.topic)
+      None    -> publisher(node, self.topic)
     }
     since_ns = if t.out == None { watch.now_ns() } else { t.since_ns }
     st.set(Timings(out:, nodes: [(node, name), ..t.nodes], since_ns:, ..t))
@@ -321,7 +321,12 @@ handler TimingLayer(topic: String, period_ns: Int64): Port + Measure {
 fn publisher(node: NodeId, topic: String) -> Option[(NodeId, Slot)] uses { Port, Stderr } {
   port <- Port
   {
-    Some((node, port.open(node, PublisherSpec(topic:, type_name: DIAGNOSTIC_ARRAY, qos: Qos.keep_last(10)))))
+    Some(
+      (
+        node,
+        port.open(node, PublisherSpec(topic:, type_name: DIAGNOSTIC_ARRAY, qos: Qos.keep_last(10))),
+      ),
+    )
   } escape {
     Shutdown -> None
     RclError(message:) -> {
@@ -334,13 +339,13 @@ fn publisher(node: NodeId, topic: String) -> Option[(NodeId, Slot)] uses { Port,
 
 fn source(spec: Spec) -> Option[String] {
   spec match {
-    SubscriptionSpec(topic:, ..) -> Some(relative(topic))
+    SubscriptionSpec(topic:, ..)         -> Some(relative(topic))
     FilteredSubscriptionSpec(topic:, ..) -> Some(relative(topic))
-    ServiceSpec(name:, ..)       -> Some(relative(name))
-    TimerSpec(period_ms:)        -> Some("timer_#{period_ms}ms")
-    PublisherSpec(..)            -> None
-    ClientSpec(..)               -> None
-    GuardSpec                    -> None
+    ServiceSpec(name:, ..)               -> Some(relative(name))
+    TimerSpec(period_ms:)                -> Some("timer_#{period_ms}ms")
+    PublisherSpec(..)                    -> None
+    ClientSpec(..)                       -> None
+    GuardSpec                            -> None
   }
 }
 

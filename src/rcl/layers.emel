@@ -87,15 +87,19 @@ pub fn parse(text: String) -> Config
   doc = Json.parse(text)
   only(doc, "config", ["executor", "layers"])
   base = Dynamic.field(doc, "executor", Dynamic.string) match {
-    "events" -> Real(executor: Events)
+    "events"  -> Real(executor: Events)
     "waitset" -> Real(executor: WaitSet)
-    "test" -> Simulated
-    other -> fail UnknownExecutor(name: other)
+    "test"    -> Simulated
+    other     -> fail UnknownExecutor(name: other)
   }
   layers = Dynamic.lookup(doc, "layers") match {
     None -> []
     Some(Items(items)) -> List.map(items, parse_layer)
-    Some(other) -> fail DecodeError(expected: "a list of layers", actual: other, path: [Dynamic.Key("layers")])
+    Some(other) -> fail DecodeError(
+      expected: "a list of layers",
+      actual: other,
+      path: [Dynamic.Key("layers")],
+    )
   }
   Config(base:, layers:)
 }
@@ -103,7 +107,7 @@ pub fn parse(text: String) -> Config
 fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer | UnknownField {
   one_key = d match {
     Fields(m) -> Map.to_list(m)
-    _ -> []
+    _         -> []
   }
   one_key match {
     [("trace", v)] -> {
@@ -125,11 +129,11 @@ fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer | UnknownFi
 fn only(d: Dynamic, of: String, fields: List[String]) -> () fails UnknownField {
   keys = d match {
     Fields(m) -> List.map(Map.to_list(m), |(k, _)| k)
-    _ -> []
+    _         -> []
   }
   List.find(keys, |k| !List.any(fields, |f| f == k)) match {
     Some(name) -> fail UnknownField(name:, of:)
-    None -> ()
+    None       -> ()
   }
 }
 
@@ -163,7 +167,10 @@ pub fn simulate[A, E, R](
 
 ## Runs `body` inside `layers`, the first outermost. `Measure` does nothing unless a timing layer
 ## is among them.
-pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, Measure, R }) -> A
+pub fn stack[A, E, R](
+  layers: List[Layer],
+  body: fn() -> A fails E uses { Port, Wait, Measure, R },
+) -> A
   fails E
   uses { Port, Wait, Stopwatch, Stderr, R } {
   with Unmeasured { nest(layers, body) }
@@ -173,8 +180,8 @@ fn nest[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait,
   fails E
   uses { Port, Wait, Measure, Stopwatch, Stderr, R } {
   layers match {
-    [] -> body()
-    [Trace(tag:), ..rest] -> with Tracer(tag:) { nest(rest, body) }
+    []                                  -> body()
+    [Trace(tag:), ..rest]               -> with Tracer(tag:) { nest(rest, body) }
     [Timed(topic:, period_ms:), ..rest] -> Timing.timed(topic, period_ms, || nest(rest, body))
   }
 }
@@ -222,7 +229,7 @@ pub handler Tracer(tag: String): Port {
     got = outer.take(slot, capped)
     got match {
       Some(cdr) -> note(self.tag, "take #{slot} #{Bytes.size(cdr)} bytes")
-      None -> ()
+      None      -> ()
     }
     got
   }
@@ -232,7 +239,7 @@ pub handler Tracer(tag: String): Port {
     got = outer.take_request(slot)
     got match {
       Some((_, cdr)) -> note(self.tag, "take_request #{slot} #{Bytes.size(cdr)} bytes")
-      None -> ()
+      None           -> ()
     }
     got
   }
@@ -255,7 +262,7 @@ pub handler Tracer(tag: String): Port {
     got = outer.take_response(slot, seq)
     got match {
       Some(cdr) -> note(self.tag, "take_response #{slot} seq #{seq} #{Bytes.size(cdr)} bytes")
-      None -> ()
+      None      -> ()
     }
     got
   }
@@ -265,7 +272,7 @@ pub handler Tracer(tag: String): Port {
     got = outer.fire(slot)
     got match {
       Some(_) -> note(self.tag, "fire #{slot}")
-      None -> ()
+      None    -> ()
     }
     got
   }
@@ -328,12 +335,12 @@ fn note(tag: String, line: String) -> () uses { Stderr } {
 
 fn describe(spec: Spec) -> String {
   spec match {
-    PublisherSpec(topic:, ..) -> "publisher #{topic}"
-    SubscriptionSpec(topic:, ..) -> "subscription #{topic}"
+    PublisherSpec(topic:, ..)            -> "publisher #{topic}"
+    SubscriptionSpec(topic:, ..)         -> "subscription #{topic}"
     FilteredSubscriptionSpec(topic:, ..) -> "filtered subscription #{topic}"
-    ServiceSpec(name:, ..) -> "service #{name}"
-    ClientSpec(name:, ..) -> "client #{name}"
-    TimerSpec(period_ms:) -> "timer #{period_ms} ms"
-    GuardSpec -> "guard"
+    ServiceSpec(name:, ..)               -> "service #{name}"
+    ClientSpec(name:, ..)                -> "client #{name}"
+    TimerSpec(period_ms:)                -> "timer #{period_ms} ms"
+    GuardSpec                            -> "guard"
   }
 }

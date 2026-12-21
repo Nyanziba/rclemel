@@ -232,8 +232,8 @@ fn last_received_racing_close(offset: Int) -> String {
     "ended normally"
   } escape {
     RclError(message:) -> "failed with #{message}"
-    Shutdown -> "failed with Shutdown"
-    CdrError(..) -> "failed with CdrError"
+    Shutdown           -> "failed with Shutdown"
+    CdrError(..)       -> "failed with CdrError"
   }
 }
 

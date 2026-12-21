@@ -287,7 +287,9 @@ impl GetAvailableStatesRequest: Cdr.Struct {
   }
 }
 
-pub fn default_get_available_states_request() -> GetAvailableStatesRequest { GetAvailableStatesRequest }
+pub fn default_get_available_states_request() -> GetAvailableStatesRequest {
+  GetAvailableStatesRequest
+}
 
 ## lifecycle_msgs/srv/GetAvailableStates_Response
 pub type GetAvailableStatesResponse(available_states: List[State]) derive Eq, Show
@@ -333,7 +335,9 @@ impl GetAvailableTransitionsRequest: Cdr.Struct {
   }
 }
 
-pub fn default_get_available_transitions_request() -> GetAvailableTransitionsRequest { GetAvailableTransitionsRequest }
+pub fn default_get_available_transitions_request() -> GetAvailableTransitionsRequest {
+  GetAvailableTransitionsRequest
+}
 
 ## lifecycle_msgs/srv/GetAvailableTransitions_Response
 pub type GetAvailableTransitionsResponse(available_transitions: List[TransitionDescription])

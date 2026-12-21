@@ -1,0 +1,41 @@
+# Static stages of ./verify.sh, as a Cidery checks() pipeline.
+#
+# Covers: emela check, emela fmt --check, emela test --target js,
+# emela test --target native (without ROS flags — see docs/cidery-poc.md).
+# Native build with rcl and DDS smoke stay in ./verify.sh (need ROS 2).
+#
+# From the repository root (emela on PATH; unset EMELA_CC_ARGS for native tests):
+#   (cd build && emela pome install)
+#   env -u EMELA_CC_ARGS emela run build/src/verify_static.emel
+#   env -u EMELA_CC_ARGS emela run build/src/verify_static.emel -- plan
+
+import Cidery.Emela.{
+  Js,
+  Native,
+  emela_check,
+  emela_format_check,
+  emela_native,
+  emela_project,
+  emela_test,
+}
+import Cidery.Core.Checks.{check, checks}
+import Cidery.Core.Local.{Local}
+import Cidery.Core.Report.{require_success}
+
+fn main() {
+  with Local {
+    checks(|| {
+      app = emela_project(".")
+      check("emela_check", || emela_check(app))
+      check("emela_format_check", || emela_format_check(app))
+      check("emela_test(Js)", || app |> emela_test(Js) |> require_success)
+      # verify.sh runs this as `env -u EMELA_CC_ARGS emela test --target native`.
+      # EmelaOptions has no per-step env, so the caller must unset EMELA_CC_ARGS
+      # (and any ROS link flags) in the outer shell before this pipeline.
+      check("emela_test(Native)", || app |> emela_test(Native) |> require_success)
+      # Feasible only with ROS headers/libs in EMELA_CC_ARGS. Without them the
+      # step fails at compile time (rcl/rcl.h). Left as a check so plan/CI show it.
+      check("emela_native", || app |> emela_native)
+    })
+  }
+}

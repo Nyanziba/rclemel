@@ -26,11 +26,11 @@ fn responses_go_back_to_the_caller_by_sequence() {
   (w, r2) = Sim.take_request(w, srv)
   w = r2 match {
     Some((h, _)) -> Sim.send_response(w, srv, h, Bytes.hex("22"))
-    None -> w
+    None         -> w
   }
   w = r1 match {
     Some((h, _)) -> Sim.send_response(w, srv, h, Bytes.hex("11"))
-    None -> w
+    None         -> w
   }
   (w, first) = Sim.take_response(w, cli, seq1)
   (_, second) = Sim.take_response(w, cli, seq2)
