@@ -327,8 +327,9 @@ descriptors and a check, and prints them each time `ros2 param set` changes them
   a description, `read_only`, an integer or floating point range, `dynamic_typing`. Write it as
   `ParameterDescriptor(read_only: True, ..RclInterfaces.default_parameter_descriptor())`. Declaring
   a declared parameter with another descriptor fails with `ParamRejected`.
-- An Int (or List[Int]) parameter without an integer range gets Int's 32-bit range, so `ros2 param
-  set` cannot give it a value that the next Int read would refuse.
+- An Int (or List[Int]) parameter without an integer range gets Int's 32-bit range, and one declared
+  with a range beyond 32 bits is refused, so `ros2 param set` cannot give it a value that the next
+  Int read would refuse. Read a wider integer as Int64.
 - A set is checked as rclcpp checks it: the parameter is declared, it is not read-only, the value
   has the declared type (unless `dynamic_typing`), and it is in the range. Then each check added by
   `Rcl.on_set_params` sees the values, with the current values of every parameter, and may

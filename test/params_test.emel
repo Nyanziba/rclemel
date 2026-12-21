@@ -235,26 +235,25 @@ fn an_int_parameter_refuses_a_set_beyond_32_bits() {
 }
 
 @test
-fn an_int_parameter_keeps_its_integer_range_within_32_bits() {
+fn an_int_parameter_refuses_an_integer_range_beyond_32_bits() {
   (_, notes) = State.run([], || {
     Ros.simulate("emela_params", || {
       wide = ParameterDescriptor(
         integer_range: [IntegerRange(from_value: 0, to_value: 10000000000, step: 0)],
         ..RclInterfaces.default_parameter_descriptor(),
       )
-      ticks: Int = Ros.declare("ticks", default: 0, descriptor: wide)
       refused = {
-        Ros.set_param("ticks", Int64.from_int(2147483647) + 1)
-        "set"
+        ticks: Int = Ros.declare("ticks", default: 0, descriptor: wide)
+        "declared #{ticks}"
       } escape {
         ParamRejected(reason:) -> reason
       }
       note(refused)
-      Ros.set_param("ticks", 2147483647)
-      again: Int = Ros.param("ticks", default: 0)
-      note("#{ticks} #{again}")
+      wide_ticks: Int64 = Ros.declare("wide_ticks", default: Int64.from_int(0), descriptor: wide)
+      Ros.set_param("wide_ticks", Int64.from_int(2147483647) + 1)
+      note("#{wide_ticks} #{Ros.param("wide_ticks", default: Int64.from_int(0))}")
       Ros.shutdown()
     })
   })
-  assert notes == ["Parameter {ticks} doesn't comply with integer range.", "0 2147483647"]
+  assert notes == ["parameter 'ticks' is read as an Int, so its integer range must be within 32 bits", "0 2147483648"]
 }

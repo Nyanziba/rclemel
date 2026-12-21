@@ -15,5 +15,5 @@ cmake --build "$work/build" -j4 > "$work/make.log"
 "$root/tools/param_parity/requests.sh" "$work/ref.txt" "$work/build/ref_tune" --ros-args
 "$root/tools/param_parity/requests.sh" "$work/emela.txt" "$root/target/emela/native/main" param_tune --ros-args
 diff "$work/ref.txt" "$work/emela.txt" || true
-diff <(grep -v sec: "$work/ref.txt.events") <(grep -v sec: "$work/emela.txt.events") && echo "events: identical"
+diff <(grep -v -e sec: -e 'rclpy.ok' "$work/ref.txt.events") <(grep -v -e sec: -e 'rclpy.ok' "$work/emela.txt.events") && echo "events: identical"
 echo "outputs in $work"

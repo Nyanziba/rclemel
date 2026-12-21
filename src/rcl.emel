@@ -282,9 +282,9 @@ pub fn param[T: ParamType](name: String, default: T) -> T fails ParamTypeMismatc
 }
 
 ## `param`, declaring the parameter with `descriptor` (its description, `read_only`, a range). The
-## descriptor's `name` and `type_` are filled in, and the integer range of an Int parameter is kept
-## within Int's 32 bits (or is that range, if there is none), so that no set can give it a value an
-## Int read refuses. Declaring a declared
+## descriptor's `name` and `type_` are filled in. An Int parameter without an integer range gets
+## Int's 32-bit one, and one whose range goes beyond 32 bits is refused, so that no set can give it a
+## value an Int read refuses. Declaring a declared
 ## parameter with another descriptor fails with ParamRejected.
 pub fn declare[T: ParamType](name: String, default: T, descriptor: ParameterDescriptor) -> T
   fails ParamTypeMismatch | ParamRejected
@@ -292,7 +292,7 @@ pub fn declare[T: ParamType](name: String, default: T, descriptor: ParameterDesc
   params <- Parameters
   v = Option.or(params.get(name), Option.or(params.given(name), default.to_param()))
   value: T = ParamType.from_param(name, v)
-  params.declare(name, v, bounded(value, descriptor))
+  params.declare(name, v, bounded(name, value, descriptor))
   value
 }
 
@@ -308,21 +308,22 @@ pub fn required_param[T: ParamType](name: String) -> T
     None -> {
       v = Option.or_fail(params.given(name), MissingParam(name:))
       value: T = ParamType.from_param(name, v)
-      params.declare(name, v, bounded(value, RclInterfaces.default_parameter_descriptor()))
+      params.declare(name, v, bounded(name, value, RclInterfaces.default_parameter_descriptor()))
       value
     }
   }
 }
 
-## The descriptor, with its integer range kept within what `T` holds.
-fn bounded[T: ParamType](value: T, d: ParameterDescriptor) -> ParameterDescriptor {
+## The descriptor of a parameter read as `T`. An Int parameter without an integer range gets Int's
+## 32-bit one; one with a range outside 32 bits is refused. A dynamically typed one is left as it is.
+fn bounded[T: ParamType](name: String, value: T, d: ParameterDescriptor) -> ParameterDescriptor fails ParamRejected {
   (value.bounds(), d.integer_range) match {
+    (Some(_), _) where d.dynamic_typing -> d
     (Some((lo, hi)), []) -> ParameterDescriptor(integer_range: [IntegerRange(from_value: lo, to_value: hi, step: 0)], ..d)
-    (Some((lo, hi)), [r, ..rest]) -> {
-      inside = IntegerRange(from_value: Int64.max(r.from_value, lo), to_value: Int64.min(r.to_value, hi), step: r.step)
-      ParameterDescriptor(integer_range: [inside, ..rest], ..d)
+    (Some((lo, hi)), [r, ..rest]) where r.from_value < lo || r.to_value > hi -> {
+      fail ParamRejected(reason: "parameter '#{name}' is read as an Int, so its integer range must be within 32 bits")
     }
-    (None, _) -> d
+    _ -> d
   }
 }
 
