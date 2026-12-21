@@ -100,6 +100,16 @@ pub effect Subscribe[M] {
   fn try_take() -> Option[M] fails Shutdown | CdrError | RclError
 }
 
+## Whether the middleware applies a subscription's content filter.
+pub effect Filtered {
+  ## False when the middleware delivers every message (TestRos, or an RMW without content filters).
+  fn is_filtered() -> Bool
+}
+
+## A content filter: the WHERE part of a DDS SQL query over the message's fields, such as
+## `data > %0`, and the values of its `%0`, `%1`... parameters. The middleware evaluates it.
+pub type ContentFilter(expression: String, parameters: List[String]) derive Eq, Show
+
 ## One call of a timer: when it was due and when it ran, in nanoseconds of the timer's clock.
 pub type TimerEvent(expected_ns: Int64, actual_ns: Int64) derive Eq, Show
 
@@ -148,6 +158,7 @@ pub opaque type Slot(raw: Int64) derive Eq
 pub enum Spec {
   PublisherSpec(topic: String, type_name: String, qos: Qos)
   SubscriptionSpec(topic: String, type_name: String, qos: Qos)
+  FilteredSubscriptionSpec(topic: String, type_name: String, qos: Qos, filter: ContentFilter)
   ServiceSpec(name: String, type_name: String, qos: Qos)
   ClientSpec(name: String, type_name: String, qos: Qos)
   TimerSpec(period_ms: Int64)
@@ -187,6 +198,8 @@ pub effect Port {
   ## When the message that the last `take` of a subscription returned arrived (rmw's
   ## received_timestamp); None if the middleware did not say.
   fn taken_at(slot: Slot) -> Option[Instant]
+  ## Whether the middleware applies the content filter of a filtered subscription.
+  fn filtered(slot: Slot) -> Bool
 }
 
 pub effect Wait {
@@ -300,6 +313,52 @@ pub handler Subscription[M: Message](slot: Slot): Subscribe[M] {
       Some(b) -> Some(Message.decode(b))
       None -> None
     }
+  }
+}
+
+## A subscription that receives only the messages its content filter selects, where the middleware
+## supports content filters (Fast DDS does). `is_filtered()` says whether it does; elsewhere every
+## message arrives.
+pub handler FilteredSubscription[M: Message](slot: Slot): Subscribe[M] + Filtered {
+  init(topic: String, qos: Qos, filter: ContentFilter) {
+    port <- Port
+    node <- NodeScope
+    t: TypeName[M] = Message.type_name()
+    Self(slot: port.open(node.id(), FilteredSubscriptionSpec(topic:, type_name: t.name, qos:, filter:)))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  suspend fn take(resume) {
+    port <- Port
+    waits <- Wait
+    slot = self.slot
+    cdr = loop next() {
+      port.take(slot, True) match {
+        Some(b) -> b
+        None -> {
+          waits.wait(slot, NO_KEY)
+          next()
+        }
+      }
+    }
+    resume(Message.decode(cdr))
+  }
+
+  fn try_take() {
+    port <- Port
+    port.take(self.slot, False) match {
+      Some(b) -> Some(Message.decode(b))
+      None -> None
+    }
+  }
+
+  fn is_filtered() {
+    port <- Port
+    port.filtered(self.slot)
   }
 }
 
@@ -534,6 +593,19 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
       SubscriptionSpec(topic:, type_name:, qos:) -> {
         subscription_open(node.raw, topic, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
       }
+      FilteredSubscriptionSpec(topic:, type_name:, qos:, filter:) -> {
+        filtered_subscription_open(
+          node.raw,
+          topic,
+          type_name,
+          history(qos),
+          Qos.depth(qos),
+          reliability(qos),
+          durability(qos),
+          filter.expression,
+          nul_terminated(filter.parameters),
+        )
+      }
       ServiceSpec(name:, type_name:, qos:) -> {
         service_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
       }
@@ -591,6 +663,8 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
     if ns > 0 { Some(Instant.from_unix_milliseconds(ns / 1000000)) } else { None }
   }
 
+  fn filtered(slot) { slot_filtered(slot.raw) }
+
   suspend fn wait(slot, key, resume) {
     check(slot_park(slot.raw, key))
     resume(())
@@ -637,6 +711,11 @@ fn taken(b: Bytes) -> Option[Bytes] fails Shutdown | RclError {
   } else {
     Some(b)
   }
+}
+
+## The strings one after another, each ending in a 0 byte, for C.
+fn nul_terminated(strings: List[String]) -> Bytes {
+  Bytes.concat(List.map(strings, |x| Bytes.concat([Bytes.encode_utf8(x), Bytes.encode_utf8("\u{0}")])))
 }
 
 ## A request from C is `[n][n bytes of header][CDR]`; the header is opaque here.
@@ -702,6 +781,20 @@ fn subscription_open(
   depth: Int,
   reliability: Int,
   durability: Int,
+) -> Int64
+
+## `parameters` is the parameters, each ending in a 0 byte.
+@external(c, "./rcl_shim.c", "rclem_filtered_subscription_open")
+fn filtered_subscription_open(
+  node: Int64,
+  topic: String,
+  type_name: String,
+  history: Int,
+  depth: Int,
+  reliability: Int,
+  durability: Int,
+  expression: String,
+  parameters: Bytes,
 ) -> Int64
 
 @external(c, "./rcl_shim.c", "rclem_service_open")
@@ -774,6 +867,9 @@ fn slot_matched(slot: Int64) -> Int
 
 @external(c, "./rcl_shim.c", "rclem_slot_taken_at")
 fn slot_taken_at(slot: Int64) -> Int64
+
+@external(c, "./rcl_shim.c", "rclem_slot_filtered")
+fn slot_filtered(slot: Int64) -> Bool
 
 @external(c, "./rcl_shim.c", "rclem_slot_park")
 suspend fn slot_park(slot: Int64, key: Int64) -> Int
@@ -865,6 +961,7 @@ pub handler TestRos: Ros + Port + Wait {
     (kind, name, type_name, depth, period) = spec match {
       PublisherSpec(topic:, type_name:, qos:) -> (PublisherKind, topic, type_name, Qos.depth(qos), 0)
       SubscriptionSpec(topic:, type_name:, qos:) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
+      FilteredSubscriptionSpec(topic:, type_name:, qos:, ..) -> (SubscriptionKind, topic, type_name, Qos.depth(qos), 0)
       ServiceSpec(name:, type_name:, qos:) -> (ServiceKind, name, type_name, Qos.depth(qos), 0)
       ClientSpec(name:, type_name:, qos:) -> (ClientKind, name, type_name, Qos.depth(qos), 0)
       TimerSpec(period_ms:) -> (TimerKind, "", "", 0, period_ms)
@@ -939,6 +1036,10 @@ pub handler TestRos: Ros + Port + Wait {
   }
 
   fn matched(slot) { Sim.matched(open_world(slot), Int64.to_int(slot.raw)) }
+
+  # The simulated graph has no SQL evaluator: like an RMW without content filters, it delivers every
+  # message and says so.
+  fn filtered(_slot) { False }
 
   fn taken_at(slot) {
     st <- State[World]
