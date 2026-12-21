@@ -1,0 +1,46 @@
+# param_echo: reads its parameters and prints them, then ends.
+#
+#   ./run.sh run -- param_echo --ros-args -p robot:=r1 -p speed:=0.5 -p waypoints:="[1, 2, 3]"
+#   ./run.sh run -- param_echo --ros-args --params-file params.yaml
+#
+# `robot` is required; the others have defaults. A missing `robot`, or a value of another type,
+# ends the run with MissingParam or ParamTypeMismatch.
+
+import Ros
+import Rcl.{NodeScope}
+import Rcl.Params.{MissingParam, ParamTypeMismatch}
+import Std.Console.{Console}
+import Std.Process.{Process}
+
+## What the node is configured with.
+pub type Settings(
+  robot: String,
+  speed: Float,
+  enabled: Bool,
+  waypoints: List[Int],
+  gains: List[Float],
+  frames: List[String],
+)
+  derive Eq, Show
+
+## Reads the settings from the node's parameters.
+pub fn settings() -> Settings fails MissingParam | ParamTypeMismatch uses { NodeScope } {
+  Settings(
+    robot: Ros.required_param("robot"),
+    speed: Ros.param("speed", default: 0.3),
+    enabled: Ros.param("enabled", default: True),
+    waypoints: Ros.param("waypoints", default: []),
+    gains: Ros.param("gains", default: [1.0, 0.0, 0.1]),
+    frames: Ros.param("frames", default: ["map", "base_link"]),
+  )
+}
+
+pub fn main() {
+  with Process {
+    Ros.run("emela_params", || {
+      console <- Console
+      console.print_line("#{settings()}")
+      Ros.shutdown()
+    })
+  }
+}

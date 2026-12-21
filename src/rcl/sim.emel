@@ -11,6 +11,8 @@ import Std.Bytes.{Bytes}
 import Std.Map.{Map}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message}
+import Rcl.Params
+import Rcl.Params.{ParamValue, Section}
 
 ## Virtual milliseconds a waiter sleeps before it looks at the World again, when nothing it waits
 ## for has a due time. Delivery inside a test therefore takes at most this long in virtual time.
@@ -22,6 +24,7 @@ pub enum Kind {
   ServiceKind
   ClientKind
   TimerKind
+  GuardKind
 }
   derive Eq
 
@@ -52,6 +55,7 @@ pub opaque type World(
   inbox: Map[Int, List[Sample]],
   sent: List[Sent],
   shutdown: Bool,
+  overrides: List[Section],
 )
 
 pub fn empty() -> World {
@@ -63,7 +67,19 @@ pub fn empty() -> World {
     inbox: Map.empty(),
     sent: [],
     shutdown: False,
+    overrides: [],
   )
+}
+
+## The world in which nodes see the parameter overrides `sections`, as if given at launch.
+pub fn with_overrides(w: World, sections: List[Section]) -> World {
+  World(overrides: sections, ..w)
+}
+
+## The parameters the node `id` sees. A simulated node is named `/name`, in no namespace.
+pub fn parameters(w: World, id: Int) -> Map[String, ParamValue] {
+  name = Option.or(Map.get(w.nodes, id), "")
+  Params.resolve(w.overrides, "/#{name}")
 }
 
 pub fn add_node(w: World, name: String) -> (World, Int) {
@@ -195,6 +211,20 @@ pub fn fire_timer(w: World, id: Int, now: Int64) -> (World, Option[(Int64, Int64
     }
     _ -> (w, None)
   }
+}
+
+## Triggers guard `id`. Its inbox keeps one sample (depth 1), so triggers before a take count as one.
+pub fn trigger(w: World, id: Int) -> World {
+  Map.get(w.entities, id) match {
+    Some(g) -> World(inbox: push(w.inbox, id, Sample(seq: 0, header: Bytes.empty(), cdr: Bytes.empty(), at_ms: 0), g.depth), ..w)
+    None -> w
+  }
+}
+
+## Clears the trigger of guard `id`; whether it was set.
+pub fn take_trigger(w: World, id: Int) -> (World, Bool) {
+  (w2, got) = pop(w, id, |_| True)
+  (w2, Option.is_some(got))
 }
 
 pub fn cancel_timer(w: World, id: Int) -> World {

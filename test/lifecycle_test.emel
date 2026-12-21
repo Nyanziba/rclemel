@@ -1,0 +1,322 @@
+# Lifecycle nodes on TestRos: a client in the same graph drives the lifecycle services, as
+# `ros2 lifecycle set` does. Times are virtual milliseconds.
+
+import Lifecycle
+import Lifecycle.{Activating, Configuring, Error, ErrorProcessing, Failure, LifecyclePublisher, Outcome, ShuttingDown, Step, Success}
+import LifecycleMsgs
+import LifecycleMsgs.{
+  ChangeStateRequest,
+  ChangeStateResponse,
+  GetAvailableTransitionsRequest,
+  GetAvailableTransitionsResponse,
+  GetStateRequest,
+  GetStateResponse,
+  TransitionEvent,
+}
+import Rcl.{Client, Node, NodeScope, Port, RclError, Ros, Shutdown, Timer, Wait}
+import Rcl.Interface.{CdrError}
+import Rcl.Qos
+import Rcl.Sim
+import StdMsgs.{Int32}
+import Std.Clock.{Clock}
+import Std.Duration
+import Std.Instant
+import Std.State.{State}
+import Std.Task.{Task}
+
+fn now_ms() -> Int uses { Clock } {
+  clock <- Clock
+  Int64.to_int(Instant.to_unix_milliseconds(clock.now()))
+}
+
+fn to_int(s: String) -> Int { Int.parse(s) escape { ParseError(..) -> -1 } }
+
+fn note(line: String) -> () uses { State[List[String]] } {
+  st <- State[List[String]]
+  st.update(|l| List.append(l, [line]))
+}
+
+## Asks the node for the transition `label`, among those valid from its state.
+fn set(label: String) { request(0, label) }
+
+## Asks for the transition with `id` and `label`, and notes the answer.
+fn request(id: Int, label: String) {
+  with change = Client[ChangeStateRequest, ChangeStateResponse](name: "~/change_state", qos: Qos.services()) {
+    change.wait_for_service()
+    ok = change.call(ChangeStateRequest(transition: LifecycleMsgs.Transition(id:, label:))).success
+    note("#{label} #{ok}")
+  }
+}
+
+fn get() {
+  with state = Client[GetStateRequest, GetStateResponse](name: "~/get_state", qos: Qos.services()) {
+    state.wait_for_service()
+    s = state.call(GetStateRequest).current_state
+    note("#{s.label} [#{s.id}]")
+  }
+}
+
+## Runs a lifecycle node named "lc" with `on_transition`, publishing Int32 every 100 ms on "out"
+## through a LifecyclePublisher, and runs `drive` beside it in the same node.
+fn with_node(
+  on_transition: fn(Step) -> Outcome uses { State[List[String]], Clock },
+  drive: fn() -> () fails CdrError | Shutdown | RclError uses { State[List[String]], Clock, Async, Port, Wait, NodeScope, Ros },
+) -> (List[String], Sim.World) fails CdrError | Shutdown | RclError uses { Async } {
+  ((_, world), notes) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      with Node(name: "lc") {
+        with tasks = Task.Group {
+          tasks.start(|| {
+            Lifecycle.run(on_transition, || {
+              with out = LifecyclePublisher[Int32](topic: "out", qos: Qos.keep_last(100)), tick = Timer(period: Duration.milliseconds(100)) {
+                Rcl.every(tick, |_| out.publish(Int32(data: now_ms())))
+              }
+            })
+          })
+          drive()
+          ros.shutdown()
+        }
+      }
+    })
+  })
+  (notes, world)
+}
+
+fn recording(step: Step) -> Outcome {
+  note("step #{step}")
+  Success
+}
+
+@test
+fn a_client_walks_the_node_through_its_lifecycle() {
+  (notes, _) = with_node(recording, || {
+    get()
+    set("configure")
+    get()
+    set("activate")
+    get()
+    set("deactivate")
+    set("cleanup")
+    get()
+    set("shutdown")
+    get()
+  })
+  assert notes == [
+    "unconfigured [1]",
+    "step Configuring",
+    "configure True",
+    "inactive [2]",
+    "step Activating",
+    "activate True",
+    "active [3]",
+    "step Deactivating",
+    "deactivate True",
+    "step CleaningUp",
+    "cleanup True",
+    "unconfigured [1]",
+    "step ShuttingDown(from: Unconfigured)",
+    "shutdown True",
+    "finalized [4]",
+  ]
+}
+
+@test
+fn the_publisher_sends_only_while_the_node_is_active() {
+  (notes, world) = with_node(|_| Success, || {
+    clock <- Clock
+    set("configure")
+    clock.sleep(450)
+    set("activate")
+    note("#{now_ms()}")
+    clock.sleep(450)
+    note("#{now_ms()}")
+    set("deactivate")
+    clock.sleep(450)
+  })
+  (activated, deactivated) = notes match {
+    [_, _, a, d, _] -> (to_int(a), to_int(d))
+    _ -> (0, 0)
+  }
+  sent: List[Int32] = Sim.messages(world, "out")
+  assert List.length(sent) >= 4
+  assert List.all(sent, |m| m.data >= activated && m.data <= deactivated)
+}
+
+@test
+fn a_transition_that_is_not_valid_now_is_refused_and_runs_nothing() {
+  (notes, _) = with_node(recording, || {
+    set("activate")
+    set("cleanup")
+    get()
+  })
+  assert notes == ["activate False", "cleanup False", "unconfigured [1]"]
+}
+
+@test
+fn a_failed_step_goes_back_to_the_state_it_started_in() {
+  refuse_activate = |step| {
+    note("step #{step}")
+    if step == Activating { Failure } else { Success }
+  }
+  (notes, _) = with_node(refuse_activate, || {
+    set("configure")
+    set("activate")
+    get()
+  })
+  assert notes == ["step Configuring", "configure True", "step Activating", "activate False", "inactive [2]"]
+}
+
+@test
+fn an_error_runs_error_processing_whose_outcome_picks_unconfigured_or_finalized() {
+  recover = |step| {
+    note("step #{step}")
+    step match {
+      Activating -> Error
+      _ -> Success
+    }
+  }
+  (recovered, _) = with_node(recover, || {
+    set("configure")
+    set("activate")
+    get()
+  })
+  assert recovered == [
+    "step Configuring",
+    "configure True",
+    "step Activating",
+    "step ErrorProcessing(from: Inactive)",
+    "activate False",
+    "unconfigured [1]",
+  ]
+  give_up = |step| {
+    step match {
+      Configuring -> Error
+      ErrorProcessing(_) -> Failure
+      _ -> Success
+    }
+  }
+  (gave_up, _) = with_node(give_up, || {
+    set("configure")
+    get()
+  })
+  assert gave_up == ["configure False", "finalized [4]"]
+}
+
+@test
+fn get_state_answers_with_the_step_while_it_runs() {
+  slow = |_| {
+    clock <- Clock
+    clock.sleep(200)
+    Success
+  }
+  (notes, _) = with_node(slow, || {
+    with tasks = Task.Group {
+      configuring = tasks.start(|| set("configure"))
+      clock <- Clock
+      clock.sleep(100)
+      get()
+      Task.join(configuring)
+    }
+    get()
+  })
+  assert notes == ["configuring [10]", "configure True", "inactive [2]"]
+}
+
+@test
+fn shutdown_by_label_takes_the_transition_of_the_current_state_and_events_tell_each_move() {
+  (_, world) = with_node(|_| Success, || {
+    set("configure")
+    set("shutdown")
+  })
+  events: List[TransitionEvent] = Sim.messages(world, "~/transition_event")
+  moves = List.map(events, |e| "#{e.start_state.label} -#{e.transition.label} [#{e.transition.id}]-> #{e.goal_state.label}")
+  assert moves == [
+    "unconfigured -configure [1]-> configuring",
+    "configuring -transition_success [10]-> inactive",
+    "inactive -shutdown [6]-> shuttingdown",
+    "shuttingdown -transition_success [50]-> finalized",
+  ]
+}
+
+@test
+fn available_transitions_are_those_from_the_current_state() {
+  (labels, _) = Rcl.simulate(|| {
+    ros <- Ros
+    with Node(name: "lc") {
+      with tasks = Task.Group {
+        tasks.start(|| Lifecycle.run(|_| Success, || ()))
+        with available = Client[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_available_transitions", qos: Qos.services()) {
+          available.wait_for_service()
+          r = available.call(GetAvailableTransitionsRequest)
+          ros.shutdown()
+          List.map(r.available_transitions, |d| "#{d.transition.label} [#{d.transition.id}]")
+        }
+      }
+    }
+  })
+  assert labels == ["configure [1]", "shutdown [5]"]
+}
+
+@test
+fn a_request_names_its_transition_by_label_and_by_id_only_when_the_label_is_empty() {
+  (notes, _) = with_node(|_| Success, || {
+    request(1, "activate")
+    get()
+    request(1, "")
+    get()
+  })
+  assert notes == ["activate False", "unconfigured [1]", " True", "inactive [2]"]
+}
+
+@test
+fn an_error_while_shutting_down_from_active_is_processed_from_active() {
+  (notes, _) = with_node(|step| {
+    note("step #{step}")
+    step match {
+      ShuttingDown(_) -> Error
+      _ -> Success
+    }
+  }, || {
+    set("configure")
+    set("activate")
+    set("shutdown")
+    get()
+  })
+  assert List.drop(notes, 4) == [
+    "step ShuttingDown(from: Active)",
+    "step ErrorProcessing(from: Active)",
+    "shutdown False",
+    "unconfigured [1]",
+  ]
+}
+
+@test
+fn shutdown_ends_the_run_and_interrupts_a_step_and_a_body_that_still_wait() {
+  stuck = |_| {
+    clock <- Clock
+    note("step started")
+    clock.sleep(5000)
+    note("step finished")
+    Success
+  }
+  ((ended_at, _), notes) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with Node(name: "lc") {
+        Lifecycle.run(stuck, || {
+          with tasks = Task.Group {
+            tasks.start(|| set("configure") escape { Shutdown -> () })
+            clock.sleep(100)
+            ros.shutdown()
+            clock.sleep(20000)
+          }
+        })
+      }
+      now_ms()
+    })
+  })
+  assert ended_at < 1000
+  assert notes == ["step started"]
+}

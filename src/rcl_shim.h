@@ -35,13 +35,15 @@
  *      em_on_cancel(T, cancel_cb)                   (all registrations BEFORE T is published, so no
  *                                                    other thread can have completed T yet)
  *   4. if cancel_cb ran on the spot (T already cancelled) -> complete T with CANCELLED
+ *      (a server wait that another task already holds: this task polls on its own instead, see
+ *      "server wait")
  *   5. CAS(task, NULL -> T); failure = a second task waiting on the same entity -> defect
  *   6. arm the readiness source: WaitSet: watched = 1 and trigger the wait set's guard condition
  *   7. recheck: if pending or closed now, CAS(task, T -> NULL); if that wins, complete T in-call
  * cancel_cb (runtime thread):    cancelled = 1; CAS(task, T -> NULL) wins -> complete T with
  *                                CANCELLED; loses -> a notifier owns T and completes it (the
  *                                runtime discards the value). A cancelled client call is freed by
- *                                the next drain, and its response dropped.
+ *                                the next send or drain, and its response dropped.
  * shutdown (any thread):         closed = 1 on every slot; xchg(task, NULL) -> SHUTDOWN, for every
  *                                waiter (calls too); trigger the wait set's guard condition
  *
@@ -71,11 +73,16 @@
  *               into a struct allocated with introspection size_of/init, rmw_serialize to CDR,
  *               returned as [n][request header (gid, sequence)][CDR]. The header round-trips
  *               through Emela, so C keeps no table of pending requests.
- * client        Readiness wakes ONE parked call (under calls_lock); that call's next
- *               rclem_slot_take_response drains every available response (rcl_take_response, no
- *               lock held while calling rcl), files each under its sequence number, and completes
- *               the other calls whose responses arrived. A cancelled call is marked abandoned; its
- *               response is dropped when it arrives, or freed at close.
+ * client        Readiness wakes every parked call (under calls_lock). The first to run drains
+ *               every available response in rclem_slot_take_response (rcl_take_response, no lock
+ *               held while calling rcl), files each under its sequence number, and completes the
+ *               calls whose responses arrived; the others find nothing and park again. Waking one
+ *               call is not enough: it may be interrupted before it runs (the runtime discards its
+ *               completion), and then nobody drains. WaitSet: a call that parks again watches the
+ *               client again, and so does a take that leaves calls parked (the wait thread stopped
+ *               watching when it woke them). A cancelled call is freed by the next send or drain;
+ *               its response, if it comes, matches no call and is dropped. A call whose request
+ *               could not be sent is freed at once.
  * timer         Events: a timerfd (CLOCK_MONOTONIC, the clock of RCL_STEADY_TIME) armed with
  *               rcl_timer_get_time_until_next_call in ns, or disarmed while the timer is cancelled.
  *               park registers em_on_readable on it; the callback checks rcl_timer_is_ready
@@ -83,8 +90,16 @@
  *               re-arm the fd, so a parked task follows the new deadline. No thread.
  *               WaitSet: rcl timer in the wait set while watched. Data: rclem_slot_timer_fire calls
  *               rcl_timer_call_with_info on the runtime thread, never on another thread.
- * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available.
- * shutdown wait the context's own waiter; completed by rclem_request_shutdown.
+ * guard         No readiness source: rclem_slot_trigger sets `triggered` and notifies. The waiting
+ *               loop clears `triggered` (rclem_slot_take_trigger) before it parks, so `pending`
+ *               stays a hint, as for the other kinds. No rcl guard condition: nothing else waits on
+ *               it, and the wake word already does what one would.
+ * server wait   em_after polling every SERVER_POLL_MS of rcl_service_server_is_available. The first
+ *               task parks on server_wake (shutdown completes it at once); a task that comes while
+ *               another waits polls on its own (park_polling), sees closed within a poll, and a
+ *               cancel completes it.
+ * shutdown wait the context's own waiter; completed by rclem_request_shutdown. Further waiting tasks
+ *               poll ctx->shutdown every SERVER_POLL_MS (park_polling).
  *
  * ==== Lifetimes ====
  *
@@ -157,11 +172,12 @@ typedef enum rclem_kind {
   RCLEM_SERVICE,
   RCLEM_CLIENT,
   RCLEM_TIMER,
+  RCLEM_GUARD,
 } rclem_kind;
 
 /* What wakes a slot's waiter. */
 typedef enum rclem_readiness {
-  RCLEM_BY_NOTHING = 0, /* publishers, nodes */
+  RCLEM_BY_NOTHING = 0, /* publishers, nodes, guards */
   RCLEM_BY_RMW,         /* rmw on-new-data callback (Events) */
   RCLEM_BY_WAIT_SET,    /* the wait thread (WaitSet, or Events fallback) */
   RCLEM_BY_TIMERFD,     /* the slot's timerfd, watched by the runtime (Events timers) */
@@ -172,6 +188,7 @@ typedef enum rclem_readiness {
 #define RCLEM_SERVER_POLL_MS 50
 #define RCLEM_CHUNK 256
 #define RCLEM_MAX_CHUNKS 4096
+#define RCLEM_MAX_FILTER_PARAMS 100 /* rcl_subscription_options_set_content_filter_options */
 
 typedef struct rclem_waiter {
   _Atomic(em_task *) task;
@@ -189,7 +206,7 @@ typedef struct rclem_call {
   uint8_t *response; /* malloc'd CDR once it arrived */
   size_t response_len;
   bool arrived;
-  bool abandoned; /* the waiting task was cancelled */
+  bool failed;  /* arrived, but could not be serialized: its take reports the error */
   struct rclem_call *next;
 } rclem_call;
 
@@ -239,6 +256,7 @@ typedef struct rclem_slot {
   rcl_timer_call_info_t timer_info;               /* last fire, runtime thread only */
   int timer_fd;                                   /* Events timers; -1 otherwise */
   uint32_t burst;                                 /* takes in a row, runtime thread only */
+  atomic_int triggered; /* guards: set by trigger, cleared by take_trigger */
   int64_t taken_at; /* received_timestamp of the last message taken, ns; runtime thread only */
   bool yield;                                     /* the next park yields, runtime thread only */
 } rclem_slot;
@@ -283,17 +301,23 @@ void rclem_context_park(void *ctx, em_task *task);
 
 int64_t rclem_node_open(void *ctx, const char *name);
 void rclem_node_close(int64_t node);
+em_bytes rclem_node_params(int64_t node);
 
 int64_t rclem_publisher_open(int64_t node, const char *topic, const char *type_name, int32_t history,
                              int32_t depth, int32_t reliability, int32_t durability);
 int64_t rclem_subscription_open(int64_t node, const char *topic, const char *type_name,
                                 int32_t history, int32_t depth, int32_t reliability,
                                 int32_t durability);
+int64_t rclem_filtered_subscription_open(int64_t node, const char *topic, const char *type_name,
+                                         int32_t history, int32_t depth, int32_t reliability,
+                                         int32_t durability, const char *expression,
+                                         const uint8_t *params, size_t params_len);
 int64_t rclem_service_open(int64_t node, const char *name, const char *type_name, int32_t history,
                            int32_t depth, int32_t reliability, int32_t durability);
 int64_t rclem_client_open(int64_t node, const char *name, const char *type_name, int32_t history,
                           int32_t depth, int32_t reliability, int32_t durability);
 int64_t rclem_timer_open(int64_t node, int64_t period_ms);
+int64_t rclem_guard_open(int64_t node);
 void rclem_slot_close(int64_t slot);
 
 int32_t rclem_slot_publish(int64_t slot, const uint8_t *data, size_t len);
@@ -309,8 +333,11 @@ int64_t rclem_slot_timer_actual(int64_t slot);
 void rclem_slot_timer_cancel(int64_t slot);
 void rclem_slot_timer_reset(int64_t slot);
 bool rclem_slot_server_ready(int64_t slot);
+int32_t rclem_slot_trigger(int64_t slot);
+int32_t rclem_slot_take_trigger(int64_t slot);
 int32_t rclem_slot_matched(int64_t slot);
 int64_t rclem_slot_taken_at(int64_t slot);
+bool rclem_slot_filtered(int64_t slot);
 void rclem_slot_park(int64_t slot, int64_t key, em_task *task);
 void rclem_slot_park_server(int64_t slot, em_task *task);
 
