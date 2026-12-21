@@ -3,8 +3,8 @@
 # (the functions below that take and give rcl_interfaces messages), and publishes each `Change` on
 # `/parameter_events`.
 #
-# A set is checked in rclcpp's order: every name is declared, none is read-only, none asks to be
-# undeclared, each value has the declared type (unless the descriptor allows dynamic typing) and is
+# A set is checked in rclcpp's order: each name is not empty, declared and not read-only, none asks
+# to be undeclared, each value has the declared type (unless the descriptor allows dynamic typing) and is
 # in the descriptor's range, then the checks of `add_check` see the values. A set of several values
 # is all or nothing.
 
@@ -93,17 +93,21 @@ pub fn declare(s: Store, name: String, value: ParamValue, descriptor: ParameterD
 
 ## Sets the declared parameters in `values`, all of them or none.
 pub fn set(s: Store, values: List[(String, ParamValue)]) -> (Store, Change) fails ParamRejected {
-  apply(s, List.map(values, |(n, v)| (n, Value(v))), "parameter '#{first_undeclared(s, List.map(values, |(n, _)| n))}' cannot be set because it was not declared")
+  apply(s, List.map(values, |(n, v)| (n, Value(v))), False)
 }
 
-fn apply(s: Store, wanted: List[(String, Wanted)], undeclared_reason: String) -> (Store, Change) fails ParamRejected {
-  if List.any(wanted, |(n, _)| n == "") { fail ParamRejected(reason: "parameter name must not be empty") }
-  if List.any(wanted, |(n, _)| !Map.contains(s.declared, n)) { fail ParamRejected(reason: undeclared_reason) }
-  entries = List.filter_map(wanted, |(n, w)| Map.get(s.declared, n) |> Option.map(|d| (n, w, d.descriptor)))
-  List.find(entries, |(_, _, d)| d.read_only) match {
-    Some((n, _, _)) -> fail ParamRejected(reason: "parameter '#{n}' cannot be set because it is read-only")
-    None -> ()
-  }
+## `atomic` picks rclcpp's reason for an undeclared name: `set_parameters_atomically` does not name it.
+fn apply(s: Store, wanted: List[(String, Wanted)], atomic: Bool) -> (Store, Change) fails ParamRejected {
+  entries = List.map(wanted, |(n, w)| {
+    if n == "" { fail ParamRejected(reason: "parameter name must not be empty") }
+    d = Map.get(s.declared, n) match {
+      Some(found) -> found.descriptor
+      None where atomic -> fail ParamRejected(reason: "One or more parameters were not declared before setting")
+      None -> fail ParamRejected(reason: "parameter '#{n}' cannot be set because it was not declared")
+    }
+    if d.read_only { fail ParamRejected(reason: "parameter '#{n}' cannot be set because it is read-only") }
+    (n, w, d)
+  })
   List.each(entries, |(_, w, d)| {
     if w == Unset {
       fail ParamRejected(reason: if d.dynamic_typing { "rclemel cannot undeclare a parameter" } else { "cannot undeclare a statically typed parameter" })
@@ -125,15 +129,11 @@ fn apply(s: Store, wanted: List[(String, Wanted)], undeclared_reason: String) ->
   run_checks(s, values)
   declared = List.fold(values, from: s.declared, f: |m, (name, value)| {
     Map.get(m, name) match {
-      Some(d) -> Map.insert(m, name, Declared(value:, ..d))
+      Some(d) -> Map.insert(m, name, Declared(value:, descriptor: ParameterDescriptor(type_: type_code(value), ..d.descriptor)))
       None -> m
     }
   })
   (Store(declared:, ..s), Change(new: [], changed: values))
-}
-
-fn first_undeclared(s: Store, names: List[String]) -> String {
-  Option.or(List.find(names, |n| !Map.contains(s.declared, n)), "")
 }
 
 fn wrong_type(name: String, declared: Int, given: Int) -> String {
@@ -198,10 +198,13 @@ fn whole(q: Float) -> Float {
   if Float.abs(q) >= big { q } else if q >= 0.0 { (q + big) - big } else { (q - big) + big }
 }
 
-## rclcpp's `__are_doubles_equal`: within 100 ULP of the pair's magnitude.
+## rclcpp's `__are_doubles_equal`: within 100 ULP of the pair's magnitude, and exactly equal when
+## either is infinite or NaN, so that no range takes an infinity.
 fn nearly_equal(x: Float, y: Float) -> Bool {
-  Float.abs(x - y) <= 2.220446049250313e-16 * Float.abs(x + y) * 100.0
+  if finite(x) && finite(y) { Float.abs(x - y) <= 2.220446049250313e-16 * Float.abs(x + y) * 100.0 } else { x == y }
 }
+
+fn finite(x: Float) -> Bool { x - x == 0.0 }
 
 # ---- The parameter services ----
 
@@ -263,7 +266,7 @@ fn rest_after(name: String, prefix: String) -> String {
 pub fn set_each(s: Store, params: List[Parameter]) -> (Store, List[SetParametersResult], List[Change]) {
   (store, results, changes) = List.fold(params, from: (s, [], []), f: |(st, rs, cs), p| {
     {
-      (st2, change) = apply(st, [(p.name, wanted(p.value))], "parameter '#{p.name}' cannot be set because it was not declared")
+      (st2, change) = apply(st, [(p.name, wanted(p.value))], False)
       (st2, [ok(), ..rs], [change, ..cs])
     } escape {
       ParamRejected(reason:) -> (st, [refused(reason), ..rs], cs)
@@ -281,7 +284,7 @@ pub fn set_atomically(s: Store, params: List[Parameter]) -> (Store, SetParameter
       )
     }
     asked = List.map(params, |p| (p.name, wanted(p.value)))
-    (st, change) = apply(s, asked, "One or more parameters were not declared before setting")
+    (st, change) = apply(s, asked, True)
     (st, ok(), change)
   } escape {
     ParamRejected(reason:) -> (s, refused(reason), no_change())

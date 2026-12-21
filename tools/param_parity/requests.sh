@@ -63,6 +63,7 @@ p set $N gains "[0.5, 3.0]"
 p set $N gains "[0.5, 2.0]"
 p set $N speed 1000000000.0
 p set $N speed .nan
+p set $N speed .inf
 p set $N count 3000000000
 p dump $N
 sleep 1

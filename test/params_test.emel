@@ -7,9 +7,12 @@ import Rcl.{Client, Node, NodeScope}
 import Rcl.ParamStore
 import Rcl.Qos
 import Rcl.Sim
+import RclInterfaces
 import RclInterfaces.{
+  IntegerRange,
   ListParametersRequest,
   ListParametersResponse,
+  ParameterDescriptor,
   ParameterEvent,
   SetParametersRequest,
   SetParametersResponse,
@@ -229,4 +232,29 @@ fn an_int_parameter_refuses_a_set_beyond_32_bits() {
     })
   })
   assert notes == ["Parameter {count} doesn't comply with integer range.", "4 4"]
+}
+
+@test
+fn an_int_parameter_keeps_its_integer_range_within_32_bits() {
+  (_, notes) = State.run([], || {
+    Ros.simulate("emela_params", || {
+      wide = ParameterDescriptor(
+        integer_range: [IntegerRange(from_value: 0, to_value: 10000000000, step: 0)],
+        ..RclInterfaces.default_parameter_descriptor(),
+      )
+      ticks: Int = Ros.declare("ticks", default: 0, descriptor: wide)
+      refused = {
+        Ros.set_param("ticks", Int64.from_int(2147483647) + 1)
+        "set"
+      } escape {
+        ParamRejected(reason:) -> reason
+      }
+      note(refused)
+      Ros.set_param("ticks", 2147483647)
+      again: Int = Ros.param("ticks", default: 0)
+      note("#{ticks} #{again}")
+      Ros.shutdown()
+    })
+  })
+  assert notes == ["Parameter {ticks} doesn't comply with integer range.", "0 2147483647"]
 }

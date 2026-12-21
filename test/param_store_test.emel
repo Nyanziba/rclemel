@@ -133,6 +133,9 @@ fn a_huge_or_not_a_number_double_is_refused_by_the_range() {
   assert refusal(s, [("q", DoubleParam(1000000000.0))]) == Some("Parameter {q} doesn't comply with floating point range.")
   nan = 0.0 / 0.0
   assert refusal(s, [("q", DoubleParam(nan))]) == Some("Parameter {q} doesn't comply with floating point range.")
+  infinity = 1.0 / 0.0
+  assert refusal(s, [("q", DoubleParam(infinity))]) == Some("Parameter {q} doesn't comply with floating point range.")
+  assert refusal(s, [("q", DoubleParam(0.0 - infinity))]) == Some("Parameter {q} doesn't comply with floating point range.")
 }
 
 @test
@@ -176,6 +179,8 @@ fn dynamic_typing_lets_a_set_change_the_type() {
   (s2, change) = ParamStore.set(s, [("any", StringParam("one"))])
   assert change == Change(new: [], changed: [("any", StringParam("one"))])
   assert ParamStore.get(s2, "any") == Some(StringParam("one"))
+  assert Bytes.to_list(ParamStore.types(s2, ["any"])) == [4]
+  assert List.map(ParamStore.describe(s2, ["any"]), |d| d.type_) == [4]
 }
 
 fn only_even(values: List[(String, ParamValue)], _current: Map[String, ParamValue]) -> Verdict {
@@ -248,6 +253,12 @@ fn a_batch_is_checked_name_by_name_first_as_rclcpp_checks_it() {
   )
   assert atomic_reason(s, [set_one("background_r", StringParam("x")), set_one(depth, IntegerParam(5))]) == (
     "parameter '#{depth}' cannot be set because it is read-only"
+  )
+  assert atomic_reason(s, [set_one(depth, IntegerParam(5)), set_one("nope", IntegerParam(1))]) == (
+    "parameter '#{depth}' cannot be set because it is read-only"
+  )
+  assert atomic_reason(s, [set_one("nope", IntegerParam(1)), set_one("", IntegerParam(1))]) == (
+    "One or more parameters were not declared before setting"
   )
   unset = Parameter(name: depth, value: RclInterfaces.default_parameter_value())
   assert atomic_reason(s, [unset]) == "parameter '#{depth}' cannot be set because it is read-only"
