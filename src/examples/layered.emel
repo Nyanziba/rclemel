@@ -2,19 +2,21 @@
 #
 #   ./run.sh run -- layered config/trace.json listener
 #   ./run.sh run -- layered config/test.json echo
+#   ./run.sh run -- layered config/record.json fusion     then: layered config/replay.json fusion
 
+import Examples.Fusion
 import Examples.Listener
 import Examples.Ticker
 import Rcl.{Node, Publisher, Subscription, Timer}
 import Rcl.Layers
 import Rcl.Qos
-import StdMsgs.{StringMsg}
+import StdMsgs.{Int32, StringMsg}
 import Std.Clock.{Clock}
 import Std.Console.{Console}
 import Std.Duration
 import Std.FileSystem.{FileSystem}
 
-## Reads the config at `path`, then runs `node` (listener, ticker or echo) under it. A config that
+## Reads the config at `path`, then runs `node` (listener, ticker, fusion or echo) under it. A config that
 ## names an unknown executor, layer or key fails here, before the context opens.
 pub fn main(path: String, node: String) {
   fs <- FileSystem
@@ -35,8 +37,18 @@ pub fn main(path: String, node: String) {
         }
       }
     })
+    "fusion" -> Layers.run(config, || {
+      with Node(name: "fusion") {
+        sensors = Qos.sensor_data()
+        with left = Subscription[Int32](topic: "range/left", qos: sensors), right = Subscription[Int32](topic: "range/right", qos: sensors) {
+          with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)) {
+            Fusion.fuse(left, right, tick, out)
+          }
+        }
+      }
+    })
     "echo" -> Layers.run(config, echo)
-    other -> console.print_error_line("unknown node #{other}: listener, ticker or echo")
+    other -> console.print_error_line("unknown node #{other}: listener, ticker, fusion or echo")
   }
 }
 

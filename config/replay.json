@@ -1,0 +1,6 @@
+{
+  "executor": "test",
+  "layers": [
+    {"replay": {"path": "run.rec"}}
+  ]
+}

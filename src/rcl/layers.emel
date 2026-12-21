@@ -27,7 +27,10 @@ import Std.Dynamic.{DecodeError, Dynamic, Fields, Items}
 import Std.Json
 import Std.Json.{SyntaxError}
 import Std.Map
+import Std.FileSystem.{FileSystem}
 import Std.Process.{Args, Stderr}
+import Rcl.Record
+import Rcl.Record.{RecordFileError, ReplayDiverged}
 import Rcl.Sim.{World}
 import Rcl.{
   ClientSpec,
@@ -38,6 +41,7 @@ import Rcl.{
   Rcl,
   RclError,
   ServiceSpec,
+  Shutdown,
   Spec,
   SubscriptionSpec,
   TimerSpec,
@@ -59,6 +63,13 @@ pub enum Layer {
   ## Forwards each operation, then writes it to stderr as `[tag] ...` once it returns. Config:
   ## `{"trace": {}}` or `{"trace": {"tag": "wire"}}`; the tag defaults to `trace`.
   Trace(tag: String)
+  ## Writes every delivery to the node, every output of the node and every answer it gets to
+  ## `path`, one JSON line each (`Rcl.Record`). Config: `{"record": {"path": "run.rec"}}`.
+  Record(path: String)
+  ## Runs the node on the record at `path` instead of the wire: deliveries come from the record in
+  ## recorded order, and each output must equal the recorded one. Needs the `test` executor and must
+  ## be the only layer. Config: `{"replay": {"path": "run.rec"}}`.
+  Replay(path: String)
 } derive Eq, Show
 
 ## `layers` is in config order, from the outside in.
@@ -73,9 +84,14 @@ pub error UnknownLayer(name: String) derive Show
 ## The key `name` is not a field of `of`: the config, or the layer named `of`.
 pub error UnknownField(name: String, of: String) derive Show
 
+## A `replay` layer with an executor other than `test`, or with another layer. Replay serves the
+## node from the record: a layer inside it would change what the node sees or sends, and a layer
+## outside it sees only opens and closes (a `record` there would write an empty record).
+pub error MisplacedReplay(reason: String) derive Show
+
 ## Reads a config from JSON text: `executor` is required, `layers` defaults to none.
 pub fn parse(text: String) -> Config
-  fails SyntaxError | DecodeError | UnknownExecutor | UnknownLayer | UnknownField {
+  fails SyntaxError | DecodeError | UnknownExecutor | UnknownLayer | UnknownField | MisplacedReplay {
   doc = Json.parse(text)
   only(doc, "config", ["executor", "layers"])
   base = Dynamic.field(doc, "executor", Dynamic.string) match {
@@ -89,7 +105,21 @@ pub fn parse(text: String) -> Config
     Some(Items(items)) -> List.map(items, parse_layer)
     Some(other) -> fail DecodeError(expected: "a list of layers", actual: other, path: [Dynamic.Key("layers")])
   }
+  replays = List.filter(layers, is_replay)
+  if !List.is_empty(replays) && base != Simulated {
+    fail MisplacedReplay(reason: "replay needs the test executor")
+  }
+  if !List.is_empty(replays) && List.length(layers) > 1 {
+    fail MisplacedReplay(reason: "replay must be the only layer")
+  }
   Config(base:, layers:)
+}
+
+fn is_replay(l: Layer) -> Bool {
+  l match {
+    Replay(..) -> True
+    _ -> False
+  }
 }
 
 fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer | UnknownField {
@@ -101,6 +131,14 @@ fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer | UnknownFi
     [("trace", v)] -> {
       only(v, "trace", ["tag"])
       Trace(tag: Option.or(Option.map(Dynamic.lookup(v, "tag"), Dynamic.string), "trace"))
+    }
+    [("record", v)] -> {
+      only(v, "record", ["path"])
+      Record(path: Dynamic.field(v, "path", Dynamic.string))
+    }
+    [("replay", v)] -> {
+      only(v, "replay", ["path"])
+      Replay(path: Dynamic.field(v, "path", Dynamic.string))
     }
     [(name, _)] -> fail UnknownLayer(name:)
     _ -> fail DecodeError(expected: "an object with one key, the layer's name", actual: d, path: [])
@@ -122,8 +160,8 @@ fn only(d: Dynamic, of: String, fields: List[String]) -> () fails UnknownField {
 ## TestRos the final world is dropped; a test that reads it calls `simulate`. Calling `run` links
 ## rcl even for a `test` config, so tests under `emela test` call `simulate`.
 pub fn run[A, E, R](config: Config, body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, R }) -> A
-  fails E | RclError
-  uses { Args, Clock, Async, ProcessHost, Stderr, R } {
+  fails E | Shutdown | RclError | RecordFileError | ReplayDiverged
+  uses { Args, Clock, Async, ProcessHost, Stderr, FileSystem, R } {
   config.base match {
     Real(executor:) -> with Rcl(executor:) { stack(config.layers, body) }
     Simulated -> {
@@ -136,18 +174,20 @@ pub fn run[A, E, R](config: Config, body: fn() -> A fails E uses { Rcl.Ros, Port
 ## `layers` on TestRos: `Rcl.simulate` with the stack inside it. Returns the final world as well.
 pub fn simulate[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, R })
   -> (A, World)
-  fails E
-  uses { Async, Stderr, R } {
+  fails E | Shutdown | RecordFileError | ReplayDiverged
+  uses { Async, Stderr, FileSystem, R } {
   Rcl.simulate(|| stack(layers, body))
 }
 
 ## Runs `body` inside `layers`, the first outermost.
 pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, R }) -> A
-  fails E
-  uses { Port, Wait, Stderr, R } {
+  fails E | Shutdown | RecordFileError | ReplayDiverged
+  uses { Port, Wait, Clock, Stderr, FileSystem, R } {
   layers match {
     [] -> body()
     [Trace(tag:), ..rest] -> with Tracer(tag:) { stack(rest, body) }
+    [Record(path:), ..rest] -> Record.recording(path, || stack(rest, body))
+    [Replay(path:), ..rest] -> Record.replaying(path, || stack(rest, body))
   }
 }
 

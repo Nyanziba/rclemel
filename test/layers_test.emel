@@ -13,6 +13,7 @@ import Rcl.Sim
 import StdMsgs.{StringMsg}
 import Std.Clock.{Clock}
 import Std.Dynamic.{DecodeError}
+import Std.FileSystem.{FileSystem, TestFileSystem, TestFiles}
 import Std.Process.{StderrText, TestStderr}
 import Std.State.{State}
 import Std.Task.{Task}
@@ -31,12 +32,12 @@ fn layers_default_to_none() {
 @test
 fn an_unknown_layer_fails_with_its_name() {
   outcome = {
-    Layers.parse("{\"executor\": \"events\", \"layers\": [{\"record\": {\"path\": \"run.trace\"}}]}")
+    Layers.parse("{\"executor\": \"events\", \"layers\": [{\"drop\": {\"every\": 2}}]}")
     "parsed"
   } escape {
     UnknownLayer(name:) -> "unknown layer #{name}"
   }
-  assert outcome == "unknown layer record"
+  assert outcome == "unknown layer drop"
 }
 
 @test
@@ -88,7 +89,7 @@ fn the_config_stacks_the_layers_from_the_outside_in() {
   config = Layers.parse(
     "{\"executor\": \"test\", \"layers\": [{\"trace\": {\"tag\": \"outer\"}}, {\"trace\": {\"tag\": \"inner\"}}]}",
   )
-  ((heard, _), err) = State.run(StderrText(text: ""), || with TestStderr { Layers.simulate(config.layers, send_and_hear) })
+  ((heard, _), err) = State.run(StderrText(text: ""), || with TestStderr { in_files(|| Layers.simulate(config.layers, send_and_hear)) })
   assert heard == ["m1", "m2", "m3", "m4"]
   assert tags_of(err, "publish") == ["outer", "inner", "outer", "inner", "outer", "inner", "outer", "inner"]
 }
@@ -96,7 +97,7 @@ fn the_config_stacks_the_layers_from_the_outside_in() {
 @test
 fn a_trace_outside_a_dropping_layer_sees_only_what_reaches_the_wire() {
   (((heard, world), _), err) = State.run(StderrText(text: ""), || with TestStderr {
-    State.run(0, || Layers.simulate([Trace(tag: "wire")], || with DropEverySecond { send_and_hear() }))
+    State.run(0, || in_files(|| Layers.simulate([Trace(tag: "wire")], || with DropEverySecond { send_and_hear() })))
   })
   assert heard == ["m1", "m3"]
   assert List.length(Sim.sent_on(world, "/scan")) == 2
@@ -106,7 +107,7 @@ fn a_trace_outside_a_dropping_layer_sees_only_what_reaches_the_wire() {
 @test
 fn a_trace_inside_a_dropping_layer_sees_everything_the_node_sends() {
   (((heard, world), _), err) = State.run(StderrText(text: ""), || with TestStderr {
-    State.run(0, || Rcl.simulate(|| with DropEverySecond { Layers.stack([Trace(tag: "intent")], send_and_hear) }))
+    State.run(0, || in_files(|| Rcl.simulate(|| with DropEverySecond { Layers.stack([Trace(tag: "intent")], send_and_hear) })))
   })
   assert heard == ["m1", "m3"]
   assert List.length(Sim.sent_on(world, "/scan")) == 2
@@ -116,7 +117,7 @@ fn a_trace_inside_a_dropping_layer_sees_everything_the_node_sends() {
 @test
 fn a_service_call_goes_through_the_trace() {
   ((sum, _), err) = State.run(StderrText(text: ""), || with TestStderr {
-    Layers.simulate([Trace(tag: "t")], || {
+    in_files(|| Layers.simulate([Trace(tag: "t")], || {
       with Node(name: "server") {
         with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
           with tasks = Task.Group {
@@ -129,7 +130,7 @@ fn a_service_call_goes_through_the_trace() {
           }
         }
       }
-    })
+    }))
   })
   assert sum == Some(5)
   assert tags_of(err, "take_request") == ["t"]
@@ -154,6 +155,11 @@ fn send_and_hear() -> List[String] fails Shutdown | RclError | CdrError {
       }
     }
   }
+}
+
+fn in_files[A, E, R](body: fn() -> A fails E uses { FileSystem, R }) -> A fails E uses { R } {
+  (value, _) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem { body() })
+  value
 }
 
 fn tags_of(err: StderrText, op: String) -> List[String] {

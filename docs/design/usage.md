@@ -12,6 +12,7 @@ rclemela/
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
   src/rcl/sim.emel         Rcl.Sim: the in-memory graph behind TestRos, as pure functions
   src/rcl/layers.emel      Rcl.Layers: the executor and Port layers, chosen from a config file
+  src/rcl/record.emel      Rcl.Record: the record and replay layers
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
   src/std_msgs.emel, src/example_interfaces.emel   hand-written messages in the generated shape
   src/examples/*.emel      the programs below
@@ -299,8 +300,13 @@ to the `Port` outside it, so it sees every publish, take, request and timer of e
 - `executor` is `events`, `waitset` (`Rcl(executor:)`) or `test` (TestRos on virtual time).
 - `layers` lists the layers from the outside in. The node's operations reach the last one first.
   It defaults to none, which is the production setting.
-- The one layer so far is `trace`. It forwards each operation, then writes it to stderr as
-  `[tag] ...`. The tag defaults to `trace`.
+- `trace` forwards each operation, then writes it to stderr as `[tag] ...`. The tag defaults to
+  `trace`.
+- `record` (`{"record": {"path": "run.rec"}}`) writes what reached the node, what it sent and the
+  answers it got to `path`, one JSON line each.
+- `replay` (`{"replay": {"path": "run.rec"}}`) runs the node on that record instead of the wire. It
+  needs the `test` executor and must be the only layer, or `parse` fails with `MisplacedReplay`.
+  The next section shows it.
 - An unknown executor, layer or key fails with `UnknownExecutor(name:)`, `UnknownLayer(name:)` or
   `UnknownField(name:, of:)` before the context opens. A layer that is not an object with one key
   fails with `DecodeError`.
@@ -336,6 +342,33 @@ Rcl.simulate(|| with DropEverySecond { Layers.stack([Trace(tag: "intent")], send
 A program that calls `Layers.run` links rcl even when its config says `test`, because the `events`
 and `waitset` arms open `Rcl`. Under `emela test` (js, or native without ROS), call
 `Layers.simulate(layers, body)` instead. It is the `test` arm of `run` and also returns the world.
+
+## Recording a run and replaying it
+
+Record the node on ROS 2, then run the same node code on the record without ROS
+(`docs/design/record-replay.md`):
+
+```sh
+./run.sh run -- layered config/record.json fusion     # Ctrl-C to stop; writes run.rec
+./run.sh run -- layered config/replay.json fusion     # [replay] 42 events matched run.rec
+```
+
+Replay feeds each recorded delivery (message, request, response, timer call) to the node only after
+everything recorded before it has happened again, so the tasks of the node wake in the recorded
+order. It compares each publish, response and request with the record. At the first difference it
+prints `[replay] diverged at line n: expected ..., got ...` and fails with
+`ReplayDiverged(n:, expected:, actual:)`. In a test, record and replay on TestRos with
+`TestFileSystem` (`test/record_test.emel`):
+
+```emela
+Rcl.simulate(|| {
+  with tasks = Task.Group {
+    tasks.start(drive_sensors)                                  # outside the record: the world
+    Layers.stack([Record(path: "fusion.rec")], || fusion_node(Fusion.nearest))
+  }
+})
+Layers.simulate([Replay(path: "fusion.rec")], || fusion_node(farthest))   # ReplayDiverged at the first publish
+```
 
 ## Testing node logic without ROS
 
