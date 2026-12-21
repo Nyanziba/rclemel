@@ -6,7 +6,7 @@ import Examples.Fusion
 import Examples.Listener
 import Examples.Ticker
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
-import Rcl.{Client, ContentFilter, FilteredSubscription, Node, Publisher, Ros, Service, Subscription, Timer}
+import Rcl.{Client, ContentFilter, FilteredSubscription, GuardCondition, Node, Publisher, Ros, Service, Shutdown, Subscription, Timer}
 import Rcl.Qos
 import Rcl.Sim
 import StdMsgs.{Int32, StringMsg}
@@ -115,6 +115,57 @@ fn fusion_publishes_the_nearest_reading_on_each_tick() {
   })
   out: List[Int32] = Sim.messages(world, "out")
   assert out == [Int32(data: 300), Int32(data: 200)]
+}
+
+@test
+fn a_guard_wakes_its_waiter_and_keeps_early_triggers_as_one() {
+  (_, notes) = State.run([], || {
+    Rcl.simulate(|| {
+      clock <- Clock
+      st <- State[List[String]]
+      with Node(name: "guarded"), guard = GuardCondition {
+        guard.trigger()
+        guard.trigger()
+        guard.wait()
+        again = Task.timeout(50, || guard.wait())
+        st.update(|l| List.append(l, ["second wait returned #{Option.is_some(again)}"]))
+        with tasks = Task.Group {
+          tasks.start(|| {
+            guard.wait()
+            st.update(|l| List.append(l, ["woke"]))
+          })
+          clock.sleep(100)
+          st.update(|l| List.append(l, ["triggering"]))
+          guard.trigger()
+          clock.sleep(10)
+        }
+      }
+    })
+  })
+  assert notes == ["second wait returned False", "triggering", "woke"]
+}
+
+@test
+fn a_wait_on_a_guard_fails_with_shutdown_once_the_context_shuts_down() {
+  (ended, _) = Rcl.simulate(|| {
+    ros <- Ros
+    clock <- Clock
+    with Node(name: "guarded"), guard = GuardCondition {
+      with tasks = Task.Group {
+        tasks.start(|| {
+          clock.sleep(10)
+          ros.shutdown()
+        })
+        {
+          guard.wait()
+          "woke"
+        } escape {
+          Shutdown -> "shut down"
+        }
+      }
+    }
+  })
+  assert ended == "shut down"
 }
 
 @test

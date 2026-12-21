@@ -138,6 +138,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->burst = 0;
     s->yield = false;
     s->taken_at = 0;
+    atomic_store(&s->triggered, 0);
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -1116,6 +1117,11 @@ int64_t rclem_timer_open(int64_t node_h, int64_t period_ms) {
   return handle_of(s);
 }
 
+int64_t rclem_guard_open(int64_t node_h) {
+  rclem_slot *s = entity_slot(node_h, RCLEM_GUARD);
+  return s ? handle_of(s) : 0;
+}
+
 /* The release of an entity handler. */
 void rclem_slot_close(int64_t h) {
   rclem_slot *s = lookup(h);
@@ -1501,6 +1507,22 @@ void rclem_slot_timer_reset(int64_t h) {
   if (!s || atomic_load(&s->kind) != RCLEM_TIMER) return;
   ignore(rcl_timer_reset(&s->rcl.timer));
   if (s->timer_fd >= 0) timer_fd_arm(s);
+}
+
+int32_t rclem_slot_trigger(int64_t h) {
+  int32_t st;
+  rclem_slot *s = live_slot(h, RCLEM_GUARD, &st);
+  if (!s) return st;
+  atomic_store(&s->triggered, 1);
+  rclem_notify(&s->wake);
+  return RCLEM_OK;
+}
+
+int32_t rclem_slot_take_trigger(int64_t h) {
+  int32_t st;
+  rclem_slot *s = live_slot(h, RCLEM_GUARD, &st);
+  if (!s) return st;
+  return atomic_exchange(&s->triggered, 0) ? RCLEM_FIRED : set_status(RCLEM_EMPTY);
 }
 
 bool rclem_slot_server_ready(int64_t h) {

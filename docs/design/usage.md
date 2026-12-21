@@ -182,6 +182,26 @@ Without `Rcl.serve`, a server is `incoming = add.receive()` then `add.respond(in
 `Incoming[Q]` is a capability-bound type: it cannot outlive the service that received it, so a
 request cannot be answered by the wrong service or after the service is gone.
 
+## Guard condition
+
+`GuardCondition` is rclcpp's guard condition: one task calls `trigger()`, another waits in `wait()`.
+Triggers that come while nobody waits count as one, so a trigger before the wait is not lost. One
+task waits on a guard at a time, as on any entity; a second waiter is a defect under `Rcl`. Like
+every other operation, `trigger()` and `wait()` fail with `Shutdown` once the context shuts down, so
+a loop on them ends with the node.
+
+```emela
+with guard = GuardCondition {
+  with tasks = Task.Group {
+    tasks.start(|| {
+      guard.wait()
+      console.print_line("woken")
+    })
+    guard.trigger()
+  }
+}
+```
+
 ## Content-filtered subscription
 
 `FilteredSubscription[M]` provides `Subscribe[M]`, as `Subscription[M]` does, with a content filter: the WHERE part of a DDS SQL
@@ -276,6 +296,7 @@ ROS concepts map onto Emela's own tools rather than new API:
 | `rclcpp::shutdown()` | `ros <- Ros` then `ros.shutdown()` |
 | `create_publisher<T>(topic, qos)` | `with p = Publisher[T](topic:, qos:) { ... }` |
 | entity destruction | the end of its `with` |
+| `create_guard_condition()`, `trigger()` | `with g = GuardCondition { ... }`, `g.trigger()`, and `g.wait()` in the waiting task |
 | `SubscriptionOptions::content_filter_options` | `with s = FilteredSubscription[T](topic:, qos:, filter: ContentFilter(expression:, parameters:))` |
 | `is_cft_enabled()` | `s.is_filtered()` |
 | `wait_for_message(msg, node, topic, timeout)` | `Task.timeout(ms, \|\| { with s = Subscription[T](topic:, qos:) { s.take() } })`; in `Ros`, `topic.once()` |

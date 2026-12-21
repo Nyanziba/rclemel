@@ -24,6 +24,7 @@ pub enum Kind {
   ServiceKind
   ClientKind
   TimerKind
+  GuardKind
 }
   derive Eq
 
@@ -210,6 +211,20 @@ pub fn fire_timer(w: World, id: Int, now: Int64) -> (World, Option[(Int64, Int64
     }
     _ -> (w, None)
   }
+}
+
+## Triggers guard `id`. Its inbox keeps one sample (depth 1), so triggers before a take count as one.
+pub fn trigger(w: World, id: Int) -> World {
+  Map.get(w.entities, id) match {
+    Some(g) -> World(inbox: push(w.inbox, id, Sample(seq: 0, header: Bytes.empty(), cdr: Bytes.empty(), at_ms: 0), g.depth), ..w)
+    None -> w
+  }
+}
+
+## Clears the trigger of guard `id`; whether it was set.
+pub fn take_trigger(w: World, id: Int) -> (World, Bool) {
+  (w2, got) = pop(w, id, |_| True)
+  (w2, Option.is_some(got))
 }
 
 pub fn cancel_timer(w: World, id: Int) -> World {

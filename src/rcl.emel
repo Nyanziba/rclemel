@@ -37,7 +37,16 @@ import Rcl.Interface.{CdrError, Message, TypeName}
 import Rcl.Params
 import Rcl.Params.{MissingParam, ParamType, ParamTypeMismatch, ParamValue, Section}
 import Rcl.Qos.{Qos}
-import Rcl.Sim.{ClientKind, POLL_MS, PublisherKind, ServiceKind, SubscriptionKind, TimerKind, World}
+import Rcl.Sim.{
+  ClientKind,
+  GuardKind,
+  POLL_MS,
+  PublisherKind,
+  ServiceKind,
+  SubscriptionKind,
+  TimerKind,
+  World,
+}
 
 # ---- Errors ----
 
@@ -122,6 +131,15 @@ pub effect Tick {
   fn reset() -> ()
 }
 
+## rclcpp's guard condition: one task triggers it, another waits for it. Triggers that come while
+## nobody waits count as one. One task waits at a time.
+pub effect Guard {
+  ## Wakes the task waiting in `wait`, or else the next call of `wait`.
+  fn trigger() -> () fails Shutdown | RclError
+  ## Returns once the guard has been triggered since the last `wait` returned.
+  suspend fn wait() -> () fails Shutdown | RclError
+}
+
 ## A request received by a service, with what is needed to answer it. It lives only as long as the
 ## service that received it (a capability-bound type), so it cannot be answered by another service or
 ## after the service is gone.
@@ -162,6 +180,7 @@ pub enum Spec {
   ServiceSpec(name: String, type_name: String, qos: Qos)
   ClientSpec(name: String, type_name: String, qos: Qos)
   TimerSpec(period_ms: Int64)
+  GuardSpec
 }
 
 ## The key of a wait that is not a client call.
@@ -198,6 +217,10 @@ pub effect Port {
   ## When the message that the last `take` of a subscription returned arrived (rmw's
   ## received_timestamp); None if the middleware did not say.
   fn taken_at(slot: Slot) -> Option[Instant]
+  ## Sets the guard's trigger and wakes its waiter.
+  fn trigger(slot: Slot) -> () fails Shutdown | RclError
+  ## Clears the guard's trigger; whether it was set.
+  fn take_trigger(slot: Slot) -> Bool fails Shutdown | RclError
   ## Whether the middleware applies the content filter of a filtered subscription.
   fn filtered(slot: Slot) -> Bool
 }
@@ -397,6 +420,39 @@ pub handler Timer(slot: Slot): Tick {
   fn reset() {
     port <- Port
     port.reset_timer(self.slot)
+  }
+}
+
+pub handler GuardCondition(slot: Slot): Guard {
+  init {
+    port <- Port
+    node <- NodeScope
+    Self(slot: port.open(node.id(), GuardSpec))
+  }
+
+  release {
+    port <- Port
+    port.close(self.slot)
+  }
+
+  fn trigger() {
+    port <- Port
+    port.trigger(self.slot)
+  }
+
+  suspend fn wait(resume) {
+    port <- Port
+    waits <- Wait
+    slot = self.slot
+    loop next() {
+      if port.take_trigger(slot) {
+        ()
+      } else {
+        waits.wait(slot, NO_KEY)
+        next()
+      }
+    }
+    resume(())
   }
 }
 
@@ -613,6 +669,7 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
         client_open(node.raw, name, type_name, history(qos), Qos.depth(qos), reliability(qos), durability(qos))
       }
       TimerSpec(period_ms:) -> timer_open(node.raw, period_ms)
+      GuardSpec -> guard_open(node.raw)
     }
     if raw == 0 { raise(last_status()) }
     Slot(raw:)
@@ -651,6 +708,14 @@ pub handler Rcl(ctx: Context): Ros + Port + Wait {
   fn reset_timer(slot) { slot_timer_reset(slot.raw) }
 
   fn server_ready(slot) { slot_server_ready(slot.raw) }
+
+  fn trigger(slot) { check(slot_trigger(slot.raw)) }
+
+  fn take_trigger(slot) {
+    status = slot_take_trigger(slot.raw)
+    check(status)
+    status == FIRED
+  }
 
   fn matched(slot) {
     n = slot_matched(slot.raw)
@@ -822,6 +887,9 @@ fn client_open(
 @external(c, "./rcl_shim.c", "rclem_timer_open")
 fn timer_open(node: Int64, period_ms: Int64) -> Int64
 
+@external(c, "./rcl_shim.c", "rclem_guard_open")
+fn guard_open(node: Int64) -> Int64
+
 @external(c, "./rcl_shim.c", "rclem_slot_close")
 fn slot_close(slot: Int64) -> ()
 
@@ -868,6 +936,12 @@ fn slot_matched(slot: Int64) -> Int
 @external(c, "./rcl_shim.c", "rclem_slot_taken_at")
 fn slot_taken_at(slot: Int64) -> Int64
 
+@external(c, "./rcl_shim.c", "rclem_slot_trigger")
+fn slot_trigger(slot: Int64) -> Int
+
+## FIRED if the guard was triggered (and clears it), EMPTY if not, or a failure.
+@external(c, "./rcl_shim.c", "rclem_slot_take_trigger")
+fn slot_take_trigger(slot: Int64) -> Int
 @external(c, "./rcl_shim.c", "rclem_slot_filtered")
 fn slot_filtered(slot: Int64) -> Bool
 
@@ -965,6 +1039,7 @@ pub handler TestRos: Ros + Port + Wait {
       ServiceSpec(name:, type_name:, qos:) -> (ServiceKind, name, type_name, Qos.depth(qos), 0)
       ClientSpec(name:, type_name:, qos:) -> (ClientKind, name, type_name, Qos.depth(qos), 0)
       TimerSpec(period_ms:) -> (TimerKind, "", "", 0, period_ms)
+      GuardSpec -> (GuardKind, "", "", 1, 0)
     }
     (w2, id) = Sim.add_entity(w, Int64.to_int(node.raw), kind, name, type_name, depth, period, now)
     store(w2)
@@ -1033,6 +1108,14 @@ pub handler TestRos: Ros + Port + Wait {
   fn server_ready(slot) {
     st <- State[World]
     Sim.server_ready(st.get(), Int64.to_int(slot.raw))
+  }
+
+  fn trigger(slot) { store(Sim.trigger(open_world(slot), Int64.to_int(slot.raw))) }
+
+  fn take_trigger(slot) {
+    (w, got) = Sim.take_trigger(open_world(slot), Int64.to_int(slot.raw))
+    store(w)
+    got
   }
 
   fn matched(slot) { Sim.matched(open_world(slot), Int64.to_int(slot.raw)) }

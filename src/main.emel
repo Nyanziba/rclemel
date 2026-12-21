@@ -21,6 +21,7 @@ import Rcl.{
   Events,
   Executor,
   FilteredSubscription,
+  GuardCondition,
   Node,
   Publisher,
   Rcl,
@@ -63,6 +64,7 @@ fn main() {
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
+      Some("guard") -> guard_demo(executor_named(args.get(1)))
       Some("numbers") -> numbers()
       Some("numbers_above") -> numbers_above(executor_named(args.get(1)), Option.or(args.get(2), "5"))
       Some("wait_one") -> wait_one(executor_named(args.get(1)))
@@ -77,7 +79,7 @@ fn main() {
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
       )
     }
   }
@@ -121,6 +123,41 @@ fn client_waiting_forever() {
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "nobody_serves_this", qos: Qos.services()) {
       add.wait_for_service() escape {
         Shutdown -> console.print_line("shut down while waiting for the service")
+      }
+    }
+  }
+}
+
+## A task waits on a guard that is triggered three times, 100 ms apart, and goes on waiting until
+## Ctrl-C.
+fn guard_demo(executor: Executor) {
+  with Rcl(executor:), Node(name: "guard") {
+    ros <- Rcl.Ros
+    console <- Console
+    clock <- Clock
+    with guard = GuardCondition {
+      with tasks = Task.Group {
+        tasks.start(|| {
+          loop next(n: 1) {
+            woke = {
+              guard.wait()
+              True
+            } escape {
+              Shutdown -> False
+            }
+            if woke {
+              console.print_line("woke #{n}")
+              next(n + 1)
+            } else {
+              console.print_line("shut down while waiting")
+            }
+          }
+        })
+        List.each(List.range(1, 4), |_| {
+          clock.sleep(100)
+          guard.trigger()
+        })
+        ros.wait_for_shutdown()
       }
     }
   }
