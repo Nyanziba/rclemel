@@ -114,6 +114,9 @@ pub opaque type PublisherId(slot: Slot) derive Eq
 
 pub opaque type SubscriptionId(slot: Slot) derive Eq
 
+## The id of the publisher `slot`, for layers that implement `Publish` on their own handler.
+pub fn publisher_id(slot: Slot) -> PublisherId { PublisherId(slot:) }
+
 ## Publishes messages of type `M` on one topic.
 pub effect Publish[M] {
   fn publish(message: M) -> () fails Shutdown | RclError
