@@ -1,0 +1,141 @@
+# C-driven mode (docs/design/c-driven.md): C owns main and the rcl_wait loop and calls exported fns,
+# one launch per event. The exports are the entry adapters at the end of this file (spec 12.8): the
+# entry module writes `@entry(Driven.on_tick)` on a typed fn, and the adapter decodes the sample for
+# it and encodes its reply. The table and the replies are plain values, so all of it runs under
+# `emela test`.
+
+import Std.Bytes.{Bytes}
+import Std.Duration.{Duration}
+import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Qos.{Qos}
+import Rcl.Qos
+
+## A topic name tagged with its message type. The table and the handlers name a topic through the
+## same `Topic`, so what a handler sends to it has its type.
+pub type Topic[M](name: String)
+
+## What the C driver creates: the node name and its entities, one line each.
+pub opaque type Table(name: String, lines: List[String])
+
+## One entity of a node.
+pub opaque type Entry(line: String)
+
+## A message for the C driver to publish, made only by `send`.
+pub opaque type Out(topic: String, cdr: Bytes) derive Eq, Show
+
+pub fn table(name: String, entries: List[Entry]) -> Table {
+  Table(name:, lines: List.map(entries, |e| e.line))
+}
+
+pub fn publisher[M: Message](topic: Topic[M], qos: Qos) -> Entry {
+  t: TypeName[M] = Message.type_name()
+  Entry(line: "publisher #{topic.name} #{t.name} #{qos_fields(qos)}")
+}
+
+## A subscription whose latest sample the C driver keeps, for `every`.
+pub fn subscription[M: Message](topic: Topic[M], qos: Qos) -> Entry {
+  t: TypeName[M] = Message.type_name()
+  Entry(line: "subscription #{topic.name} #{t.name} #{qos_fields(qos)} -")
+}
+
+## A subscription whose every sample goes to the `@entry(Driven.on_message)` fn.
+pub fn each[M: Message](topic: Topic[M], qos: Qos) -> Entry {
+  t: TypeName[M] = Message.type_name()
+  Entry(line: "subscription #{topic.name} #{t.name} #{qos_fields(qos)} rclemel_on_message")
+}
+
+## `each` for a program's own adapter: the samples go to the export `adapter`, an `@export` fn that
+## calls `handle` (a program binds each adapter to one fn, so a second message handler needs one).
+pub fn each_to[M: Message](topic: Topic[M], qos: Qos, adapter: String) -> Entry {
+  t: TypeName[M] = Message.type_name()
+  Entry(line: "subscription #{topic.name} #{t.name} #{qos_fields(qos)} #{adapter}")
+}
+
+## A timer that hands the latest sample of `latest` to the `@entry(Driven.on_tick)` fn every
+## `period`. Ticks before the first sample are skipped.
+pub fn every[M](period: Duration, latest: Topic[M]) -> Entry {
+  Entry(
+    line: "every #{Int64.to_string(Duration.to_milliseconds(period))} #{latest.name} rclemel_on_tick",
+  )
+}
+
+pub fn send[M: Message](to: Topic[M], message: M) -> Out {
+  Out(topic: to.name, cdr: message.encode())
+}
+
+## The bytes of a handler's reply: one publish record per message, in order. The pieces go to one
+## concat, so each CDR is copied once.
+pub fn reply(outs: List[Out]) -> Bytes {
+  parts = List.fold(outs, from: [], f: |acc, o| {
+    topic = Bytes.encode_utf8(o.topic)
+    [o.cdr, le32(Bytes.size(o.cdr)), topic, le32(Bytes.size(topic)), tag("p"), ..acc]
+  })
+  Bytes.concat(List.reverse(parts))
+}
+
+# ---- Entry adapters: what C calls, one launch per call ----
+
+## Called once at start with the node named on the command line: its table, or "" for none.
+@export(c, "rclemel_on_start")
+pub fn on_start[E](app: fn(String) -> Option[Table] fails E uses {}, name: String) -> String {
+  found: Option[Table] = app(name) escape {
+    _ -> None
+  }
+  found match {
+    Some(t) -> List.join(["node #{t.name}", ..t.lines], "\n")
+    None    -> ""
+  }
+}
+
+## Called with each sample of an `each` subscription.
+@export(c, "rclemel_on_message")
+pub fn on_message[M: Message, E](app: fn(M) -> List[Out] fails E uses {}, cdr: Bytes) -> Bytes {
+  handle(app, cdr)
+}
+
+## Called on each tick of an `every` timer with the latest sample of its topic.
+@export(c, "rclemel_on_tick")
+pub fn on_tick[M: Message, E](app: fn(M) -> List[Out] fails E uses {}, latest: Bytes) -> Bytes {
+  handle(app, latest)
+}
+
+## The body of an adapter. Empty bytes ask which type the handler takes (C checks it against the
+## table before rcl_init); otherwise the sample is decoded as that type and the handler's messages
+## become the reply.
+pub fn handle[M: Message, E](app: fn(M) -> List[Out] fails E uses {}, cdr: Bytes) -> Bytes {
+  t: TypeName[M] = Message.type_name()
+  if Bytes.is_empty(cdr) {
+    record("t", t.name)
+  } else {
+    sample: Option[M] = Some(Message.decode(cdr)) escape {
+      CdrError(..) -> None
+    }
+    sample match {
+      Some(m) -> reply(app(m)) escape {
+        _ -> record("e", "the handler failed on a #{t.name}")
+      }
+      None -> record("e", "cannot decode a #{t.name}")
+    }
+  }
+}
+
+fn record(t: String, text: String) -> Bytes {
+  body = Bytes.encode_utf8(text)
+  Bytes.concat([tag(t), le32(Bytes.size(body)), body])
+}
+
+fn qos_fields(qos: Qos) -> String {
+  "#{Qos.history_code(qos)} #{Qos.depth(qos)} #{Qos.reliability_code(qos)} #{Qos.durability_code(qos)}"
+}
+
+fn tag(t: String) -> Bytes {
+  Bytes.encode_utf8(t)
+}
+
+## A length as a little-endian uint32.
+fn le32(n: Int) -> Bytes {
+  Bytes.from_list(List.map([0, 8, 16, 24], |s| Int.bit_and(Int.shift_right(n, s), 255))) match {
+    Some(b) -> b
+    None    -> panic("a byte out of range")
+  }
+}

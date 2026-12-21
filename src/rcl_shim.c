@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include <rcl/graph.h>
+#include <rcl_yaml_param_parser/parser.h>
 #include <rcutils/error_handling.h>
 #include <rmw/rmw.h>
 #include <rmw/serialized_message.h>
@@ -137,6 +138,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     s->burst = 0;
     s->yield = false;
     s->taken_at = 0;
+    atomic_store(&s->triggered, 0);
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -166,7 +168,8 @@ static void rclem_notify(rclem_waiter *w) {
   claim_and_complete(w, RCLEM_OK);
 }
 
-/* Any thread: the entity may have data. A client wakes ONE parked call, which drains for all. */
+/* Any thread: the entity may have data. A client wakes every parked call and the first to run
+ * drains for all: a call woken alone may be interrupted before it runs, stranding the rest. */
 static void notify_ready(rclem_slot *s) {
   if (atomic_load(&s->kind) != RCLEM_CLIENT) {
     rclem_notify(&s->wake);
@@ -174,13 +177,7 @@ static void notify_ready(rclem_slot *s) {
   }
   atomic_store(&s->wake.pending, 1);
   pthread_mutex_lock(&s->calls_lock);
-  for (rclem_call *c = s->calls; c; c = c->next) {
-    em_task *t = atomic_exchange(&c->waiter.task, NULL);
-    if (t) {
-      em_complete_int(t, RCLEM_OK);
-      break;
-    }
-  }
+  for (rclem_call *c = s->calls; c; c = c->next) claim_and_complete(&c->waiter, RCLEM_OK);
   pthread_mutex_unlock(&s->calls_lock);
 }
 
@@ -203,6 +200,36 @@ static void cancel_cb(em_task *task, void *ctx) {
 
 typedef void (*rclem_arm_fn)(rclem_slot *s, em_task *task);
 
+/* A task beside the one parked on a single-task waiter (server and shutdown waits): it polls on its
+ * own, every SERVER_POLL_MS, and a cancel completes it. Completing removes both registrations. */
+static void poll_cancel_cb(em_task *task, void *ctx) {
+  (void)ctx;
+  em_complete_int(task, RCLEM_CANCELLED);
+}
+
+static void park_polling(em_task *task, em_callback cb, void *ctx) {
+  em_on_cancel(task, poll_cancel_cb, NULL);
+  em_after(0, task, cb, ctx);
+}
+
+static void server_extra_cb(em_task *task, void *ctx) {
+  int64_t h = (int64_t)(intptr_t)ctx;
+  rclem_slot *s = lookup(h);
+  if (!s || atomic_load(&s->closed))
+    em_complete_int(task, RCLEM_SHUTDOWN);
+  else if (rclem_slot_server_ready(h))
+    em_complete_int(task, RCLEM_OK);
+  else
+    em_after(RCLEM_SERVER_POLL_MS, task, server_extra_cb, ctx);
+}
+
+static void shutdown_extra_cb(em_task *task, void *ctx) {
+  if (atomic_load(&((rclem_ctx *)ctx)->shutdown))
+    em_complete_int(task, RCLEM_OK);
+  else
+    em_after(RCLEM_SERVER_POLL_MS, task, shutdown_extra_cb, ctx);
+}
+
 /* Steps 1-7 of park. `closed` is the slot's or the context's flag; `arm_before` registers a
  * readiness timer before publication (Events timers, server polling); `arm_after` arms a source
  * that does not touch the task (the wait set). */
@@ -214,6 +241,12 @@ static void park_on(rclem_waiter *w, atomic_int *closed, em_task *task, rclem_sl
   }
   if (atomic_exchange(&w->pending, 0)) {
     em_complete_int(task, RCLEM_OK);
+    return;
+  }
+  /* Only this thread publishes a task, so an occupied waiter stays occupied or is emptied by a
+   * notifier, never refilled, while this runs. Several tasks may wait for one server. */
+  if (s && w == &s->server_wake && atomic_load(&w->task)) {
+    park_polling(task, server_extra_cb, (void *)(intptr_t)handle_of(s));
     return;
   }
   w->arming = task;
@@ -634,6 +667,10 @@ void rclem_context_park(void *p, em_task *task) {
     em_complete_int(task, RCLEM_OK);
     return;
   }
+  if (atomic_load(&ctx->shutdown_wake.task)) { /* another task waits already (see park_on) */
+    park_polling(task, shutdown_extra_cb, ctx);
+    return;
+  }
   static atomic_int never_closed; /* the waiter is completed by request_shutdown instead */
   park_on(&ctx->shutdown_wake, &never_closed, task, NULL, NULL, NULL);
   if (atomic_load(&ctx->shutdown)) claim_and_complete(&ctx->shutdown_wake, RCLEM_OK);
@@ -676,6 +713,144 @@ void rclem_node_close(int64_t h) {
   close_children(s);
   ignore(rcl_node_fini(&s->rcl.node));
   slot_free(s);
+}
+
+/* ---- Parameter overrides, encoded for Params.decode (src/rcl/params.emel) ---- */
+
+/* CDR_LE as Rcl.Cdr writes it: alignment counts from the end of the 4-byte encapsulation header. */
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "values are copied as CDR_LE");
+
+typedef struct cdr_out {
+  uint8_t *data;
+  size_t len, cap;
+  bool failed;
+} cdr_out;
+
+static void cdr_put(cdr_out *o, const void *p, size_t n) {
+  if (o->failed || n == 0) return;
+  if (o->len + n > o->cap) {
+    size_t cap = o->cap ? o->cap * 2 : 256;
+    while (cap < o->len + n) cap *= 2;
+    uint8_t *d = realloc(o->data, cap);
+    if (!d) {
+      o->failed = true;
+      return;
+    }
+    o->data = d;
+    o->cap = cap;
+  }
+  memcpy(o->data + o->len, p, n);
+  o->len += n;
+}
+
+static void cdr_align(cdr_out *o, size_t n) {
+  static const uint8_t zeros[8] = {0};
+  size_t off = o->len - 4;
+  cdr_put(o, zeros, (n - off % n) % n);
+}
+
+static void cdr_bool(cdr_out *o, bool v) {
+  uint8_t b = v ? 1 : 0;
+  cdr_put(o, &b, 1);
+}
+
+static void cdr_i32(cdr_out *o, int32_t v) {
+  cdr_align(o, 4);
+  cdr_put(o, &v, sizeof v);
+}
+
+static void cdr_i64(cdr_out *o, int64_t v) {
+  cdr_align(o, 8);
+  cdr_put(o, &v, sizeof v);
+}
+
+static void cdr_f64(cdr_out *o, double v) {
+  cdr_align(o, 8);
+  cdr_put(o, &v, sizeof v);
+}
+
+static void cdr_string(cdr_out *o, const char *s) {
+  size_t n = strlen(s) + 1;
+  cdr_i32(o, (int32_t)n);
+  cdr_put(o, s, n);
+}
+
+/* The rcl_interfaces/msg/ParameterType number of a value; 0 for byte arrays, which rcl's YAML
+ * parser never produces and Params leaves out. */
+static int32_t param_kind(const rcl_variant_t *v) {
+  if (v->bool_value) return 1;
+  if (v->integer_value) return 2;
+  if (v->double_value) return 3;
+  if (v->string_value) return 4;
+  if (v->bool_array_value) return 6;
+  if (v->integer_array_value) return 7;
+  if (v->double_array_value) return 8;
+  if (v->string_array_value) return 9;
+  return 0;
+}
+
+static void cdr_param(cdr_out *o, const char *name, const rcl_variant_t *v) {
+  int32_t kind = param_kind(v);
+  cdr_string(o, name);
+  cdr_i32(o, kind);
+  switch (kind) {
+  case 1: cdr_bool(o, *v->bool_value); break;
+  case 2: cdr_i64(o, *v->integer_value); break;
+  case 3: cdr_f64(o, *v->double_value); break;
+  case 4: cdr_string(o, v->string_value); break;
+  case 6:
+    cdr_i32(o, (int32_t)v->bool_array_value->size);
+    for (size_t i = 0; i < v->bool_array_value->size; i++) cdr_bool(o, v->bool_array_value->values[i]);
+    break;
+  case 7:
+    cdr_i32(o, (int32_t)v->integer_array_value->size);
+    for (size_t i = 0; i < v->integer_array_value->size; i++)
+      cdr_i64(o, v->integer_array_value->values[i]);
+    break;
+  case 8:
+    cdr_i32(o, (int32_t)v->double_array_value->size);
+    for (size_t i = 0; i < v->double_array_value->size; i++)
+      cdr_f64(o, v->double_array_value->values[i]);
+    break;
+  case 9:
+    cdr_i32(o, (int32_t)v->string_array_value->size);
+    for (size_t i = 0; i < v->string_array_value->size; i++)
+      cdr_string(o, v->string_array_value->data[i]);
+    break;
+  default: break;
+  }
+}
+
+/* The node's fully qualified name (after __ns and __node remapping), then every section of the
+ * context's overrides with its node name as rcl keeps it. Matching is Params.resolve's. */
+em_bytes rclem_node_params(int64_t h) {
+  rclem_slot *s = lookup(h);
+  if (!s || atomic_load(&s->kind) != RCLEM_NODE) return no_bytes(fail_msg("stale node handle"));
+  rcl_params_t *params = NULL;
+  if (rcl_arguments_get_param_overrides(&s->ctx->rcl.global_arguments, &params) != RCL_RET_OK)
+    return no_bytes(fail_rcl("rcl_arguments_get_param_overrides"));
+  static const uint8_t header[4] = {0, 1, 0, 0};
+  cdr_out o = {0};
+  cdr_put(&o, header, sizeof header);
+  cdr_string(&o, rcl_node_get_fully_qualified_name(&s->rcl.node));
+  size_t nodes = params ? params->num_nodes : 0;
+  cdr_i32(&o, (int32_t)nodes);
+  for (size_t i = 0; i < nodes; i++) {
+    const rcl_node_params_t *np = &params->params[i];
+    int32_t n = 0;
+    for (size_t j = 0; j < np->num_params; j++) n += param_kind(&np->parameter_values[j]) != 0;
+    cdr_string(&o, params->node_names[i]);
+    cdr_i32(&o, n);
+    for (size_t j = 0; j < np->num_params; j++)
+      if (param_kind(&np->parameter_values[j]))
+        cdr_param(&o, np->parameter_names[j], &np->parameter_values[j]);
+  }
+  if (params) rcl_yaml_node_struct_fini(params);
+  if (o.failed) {
+    free(o.data);
+    return no_bytes(fail_msg("out of memory encoding parameter overrides"));
+  }
+  return (em_bytes){o.data, o.len}; /* ownership passes to the runtime */
 }
 
 /* ---- Type support by name: "pkg/msg/Name", "pkg/srv/Name" (as `ros2 topic` finds it) ---- */
@@ -793,17 +968,31 @@ int64_t rclem_publisher_open(int64_t node_h, const char *topic, const char *type
   return handle_of(s);
 }
 
-int64_t rclem_subscription_open(int64_t node_h, const char *topic, const char *type_name,
-                                int32_t history, int32_t depth, int32_t reliability,
-                                int32_t durability) {
+/* rcl_subscription_init keeps `opts` by value once its node and topic name are valid, and then
+ * finalizes it with the subscription or on its own failure. Before that it returns without
+ * finalizing, so the topic name is resolved here first and `opts` is finalized on failures before
+ * the call. */
+static int64_t open_subscription(int64_t node_h, const char *topic, const char *type_name,
+                                 rcl_subscription_options_t *opts) {
   rclem_slot *s = entity_slot(node_h, RCLEM_SUBSCRIPTION);
-  if (!s) return 0;
-  if (!(s->msg_types = message_types(type_name, ""))) return slot_free(s), 0;
+  if (!s) return ignore(rcl_subscription_options_fini(opts)), 0;
+  char *resolved = NULL;
+  if (rcl_node_resolve_name(&s->node->rcl.node, topic, opts->allocator, false, false, &resolved) !=
+      RCL_RET_OK) {
+    fail_rcl("topic name");
+    ignore(rcl_subscription_options_fini(opts));
+    slot_free(s);
+    return 0;
+  }
+  opts->allocator.deallocate(resolved, opts->allocator.state);
+  if (!(s->msg_types = message_types(type_name, ""))) {
+    ignore(rcl_subscription_options_fini(opts));
+    slot_free(s);
+    return 0;
+  }
   s->rcl.subscription = rcl_get_zero_initialized_subscription();
-  rcl_subscription_options_t opts = rcl_subscription_get_default_options();
-  opts.qos = qos_of(history, depth, reliability, durability, opts.qos);
   if (rcl_subscription_init(&s->rcl.subscription, &s->node->rcl.node, s->msg_types, topic,
-                            &opts) != RCL_RET_OK) {
+                            opts) != RCL_RET_OK) {
     fail_rcl("rcl_subscription_init");
     slot_free(s);
     return 0;
@@ -814,6 +1003,46 @@ int64_t rclem_subscription_open(int64_t node_h, const char *topic, const char *t
     return 0;
   }
   return handle_of(s);
+}
+
+int64_t rclem_subscription_open(int64_t node_h, const char *topic, const char *type_name,
+                                int32_t history, int32_t depth, int32_t reliability,
+                                int32_t durability) {
+  rcl_subscription_options_t opts = rcl_subscription_get_default_options();
+  opts.qos = qos_of(history, depth, reliability, durability, opts.qos);
+  return open_subscription(node_h, topic, type_name, &opts);
+}
+
+/* `params` holds the expression's parameters, each ending in a 0 byte. The filter is part of the
+ * options, so no sample arrives unfiltered before it applies. */
+int64_t rclem_filtered_subscription_open(int64_t node_h, const char *topic, const char *type_name,
+                                         int32_t history, int32_t depth, int32_t reliability,
+                                         int32_t durability, const char *expression,
+                                         const uint8_t *params, size_t params_len) {
+  const char *argv[RCLEM_MAX_FILTER_PARAMS];
+  size_t argc = 0;
+  for (size_t i = 0; i < params_len; i++) {
+    if (i == 0 || params[i - 1] == 0) {
+      if (argc == RCLEM_MAX_FILTER_PARAMS) {
+        fail_msg("a content filter takes at most %d parameters", RCLEM_MAX_FILTER_PARAMS);
+        return 0;
+      }
+      argv[argc++] = (const char *)params + i;
+    }
+  }
+  if (params_len > 0 && params[params_len - 1] != 0) {
+    fail_msg("content filter parameters must each end in a 0 byte");
+    return 0;
+  }
+  rcl_subscription_options_t opts = rcl_subscription_get_default_options();
+  opts.qos = qos_of(history, depth, reliability, durability, opts.qos);
+  if (rcl_subscription_options_set_content_filter_options(expression, argc,
+                                                          argc ? argv : NULL, &opts) !=
+      RCL_RET_OK) {
+    fail_rcl("content filter options");
+    return 0;
+  }
+  return open_subscription(node_h, topic, type_name, &opts);
 }
 
 int64_t rclem_service_open(int64_t node_h, const char *name, const char *type_name,
@@ -886,6 +1115,11 @@ int64_t rclem_timer_open(int64_t node_h, int64_t period_ms) {
     ws_join(s->ctx, s);
   }
   return handle_of(s);
+}
+
+int64_t rclem_guard_open(int64_t node_h) {
+  rclem_slot *s = entity_slot(node_h, RCLEM_GUARD);
+  return s ? handle_of(s) : 0;
 }
 
 /* The release of an entity handler. */
@@ -1068,12 +1302,22 @@ int32_t rclem_slot_send_response(int64_t h, const uint8_t *hdr, size_t hdr_len,
   int32_t status = RCLEM_OK;
   if (rmw_deserialize(&cdr, s->srv_types.response, resp) != RMW_RET_OK)
     status = fail_rcl("rmw_deserialize");
-  else if (rcl_send_response(&s->rcl.service, &header, resp) != RCL_RET_OK)
-    status = fail_rcl("rcl_send_response");
+  else {
+    rcl_ret_t r = rcl_send_response(&s->rcl.service, &header, resp);
+    // TIMEOUT: no response reader matches the request's writer, as when the client exited mid-call.
+    // rclcpp drops the response the same way.
+    if (r == RCL_RET_TIMEOUT)
+      rcutils_reset_error();
+    else if (r != RCL_RET_OK)
+      status = fail_rcl("rcl_send_response");
+  }
   m->fini_function(resp);
   free(resp);
   return status;
 }
+
+static void unlink_call(rclem_slot *s, rclem_call *c);
+static void sweep_calls(rclem_slot *s);
 
 int64_t rclem_slot_send_request(int64_t h, const uint8_t *data, size_t len) {
   int32_t st;
@@ -1093,6 +1337,12 @@ int64_t rclem_slot_send_request(int64_t h, const uint8_t *data, size_t len) {
   } else {
     /* The call entry exists before the request leaves, so a response cannot beat it. */
     rclem_call *c = calloc(1, sizeof *c);
+    if (!c) {
+      m->fini_function(req);
+      free(req);
+      return fail_msg("out of memory"), -1;
+    }
+    sweep_calls(s);
     pthread_mutex_lock(&s->calls_lock); /* never held across rcl: insert, unlock, send, fill */
     c->seq = -1;
     c->next = s->calls;
@@ -1104,22 +1354,32 @@ int64_t rclem_slot_send_request(int64_t h, const uint8_t *data, size_t len) {
     }
     pthread_mutex_lock(&s->calls_lock);
     c->seq = seq;
-    if (seq < 0) c->abandoned = true; /* freed by the next drain */
+    if (seq < 0) unlink_call(s, c); /* the request never left: nobody will wait for it */
     pthread_mutex_unlock(&s->calls_lock);
+    if (seq < 0) free(c);
   }
   m->fini_function(req);
   free(req);
   return seq;
 }
 
-/* Runtime thread: take every response that has arrived, file it under its call, and wake the
- * calls whose responses arrived. rcl is called without calls_lock. */
-static void drain_responses(rclem_slot *s) {
-  const rosidl_typesupport_introspection_c__MessageMembers *m = s->srv_types.response_members;
-  pthread_mutex_lock(&s->calls_lock); /* free calls whose waiters were cancelled after arrival */
+/* calls_lock held. */
+static void unlink_call(rclem_slot *s, rclem_call *c) {
+  for (rclem_call **p = &s->calls; *p; p = &(*p)->next) {
+    if (*p == c) {
+      *p = c->next;
+      return;
+    }
+  }
+}
+
+/* Runtime thread: free the calls whose tasks were cancelled (Task.timeout, group end), whether or
+ * not their responses arrived; a response that comes later matches no call and is dropped. */
+static void sweep_calls(rclem_slot *s) {
+  pthread_mutex_lock(&s->calls_lock);
   for (rclem_call **p = &s->calls; *p;) {
     rclem_call *c = *p;
-    if (c->arrived && atomic_load(&c->waiter.cancelled)) {
+    if (atomic_load(&c->waiter.cancelled)) {
       *p = c->next;
       free(c->response);
       free(c);
@@ -1128,16 +1388,24 @@ static void drain_responses(rclem_slot *s) {
     }
   }
   pthread_mutex_unlock(&s->calls_lock);
+}
+
+/* Runtime thread: take every response that has arrived, file it under its call, and wake the
+ * calls whose responses arrived. rcl is called without calls_lock. RCLEM_ERROR if a take failed. */
+static int32_t drain_responses(rclem_slot *s) {
+  const rosidl_typesupport_introspection_c__MessageMembers *m = s->srv_types.response_members;
+  sweep_calls(s);
   for (;;) {
     void *resp = calloc(1, m->size_of_);
+    if (!resp) return fail_msg("out of memory");
     m->init_function(resp, ROSIDL_RUNTIME_C_MSG_INIT_ALL);
     rmw_request_id_t header;
     rcl_ret_t r = rcl_take_response(&s->rcl.client, &header, resp);
     if (r != RCL_RET_OK) {
-      if (r != RCL_RET_CLIENT_TAKE_FAILED) fail_rcl("rcl_take_response");
+      int32_t status = r == RCL_RET_CLIENT_TAKE_FAILED ? RCLEM_OK : fail_rcl("rcl_take_response");
       m->fini_function(resp);
       free(resp);
-      return;
+      return status;
     }
     rcl_serialized_message_t cdr = rmw_get_zero_initialized_serialized_message();
     rcl_allocator_t alloc = rcl_get_default_allocator();
@@ -1150,16 +1418,19 @@ static void drain_responses(rclem_slot *s) {
     for (; *p; p = &(*p)->next)
       if ((*p)->seq == header.sequence_number) break;
     rclem_call *c = *p;
-    if (c && (c->abandoned || atomic_load(&c->waiter.cancelled))) {
+    if (c && atomic_load(&c->waiter.cancelled)) {
       *p = c->next; /* nobody waits any more: drop it */
       free(c);
       c = NULL;
     }
-    if (c && ok) {
-      c->response = cdr.buffer;
-      c->response_len = cdr.buffer_length;
+    if (c) {
       c->arrived = true;
-      cdr.buffer = NULL;
+      c->failed = !ok; /* its take reports the error */
+      if (ok) {
+        c->response = cdr.buffer;
+        c->response_len = cdr.buffer_length;
+        cdr.buffer = NULL;
+      }
       claim_and_complete(&c->waiter, RCLEM_OK);
     }
     pthread_mutex_unlock(&s->calls_lock);
@@ -1171,19 +1442,28 @@ em_bytes rclem_slot_take_response(int64_t h, int64_t seq) {
   int32_t st;
   rclem_slot *s = live_slot(h, RCLEM_CLIENT, &st);
   if (!s) return no_bytes(st);
-  if (atomic_exchange(&s->wake.pending, 0)) drain_responses(s);
+  if (atomic_exchange(&s->wake.pending, 0) && drain_responses(s) != RCLEM_OK)
+    return no_bytes(RCLEM_ERROR);
   em_bytes out = {NULL, 0};
+  bool failed = false, others_parked = false;
   pthread_mutex_lock(&s->calls_lock);
-  for (rclem_call **p = &s->calls; *p; p = &(*p)->next) {
+  for (rclem_call **p = &s->calls; *p;) {
     rclem_call *c = *p;
     if (c->seq == seq && c->arrived) {
       out = (em_bytes){c->response, c->response_len};
+      failed = c->failed;
       *p = c->next;
       free(c);
-      break;
+      continue;
     }
+    if (atomic_load(&c->waiter.task)) others_parked = true;
+    p = &c->next;
   }
   pthread_mutex_unlock(&s->calls_lock);
+  /* The wait thread stops watching a ready client. Calls still parked when this one leaves need
+   * the client watched again, or their responses sit unread. */
+  if (others_parked && s->readiness == RCLEM_BY_WAIT_SET) arm_wait_set(s, NULL);
+  if (failed) return no_bytes(fail_msg("rmw_serialize: could not serialize the response"));
   if (!out.data) set_status(RCLEM_EMPTY);
   return out;
 }
@@ -1229,6 +1509,22 @@ void rclem_slot_timer_reset(int64_t h) {
   if (s->timer_fd >= 0) timer_fd_arm(s);
 }
 
+int32_t rclem_slot_trigger(int64_t h) {
+  int32_t st;
+  rclem_slot *s = live_slot(h, RCLEM_GUARD, &st);
+  if (!s) return st;
+  atomic_store(&s->triggered, 1);
+  rclem_notify(&s->wake);
+  return RCLEM_OK;
+}
+
+int32_t rclem_slot_take_trigger(int64_t h) {
+  int32_t st;
+  rclem_slot *s = live_slot(h, RCLEM_GUARD, &st);
+  if (!s) return st;
+  return atomic_exchange(&s->triggered, 0) ? RCLEM_FIRED : set_status(RCLEM_EMPTY);
+}
+
 bool rclem_slot_server_ready(int64_t h) {
   rclem_slot *s = lookup(h);
   if (!s || atomic_load(&s->kind) != RCLEM_CLIENT) return false;
@@ -1254,6 +1550,13 @@ int32_t rclem_slot_matched(int64_t h) {
                   : rcl_publisher_get_subscription_count(&s->rcl.publisher, &n);
   if (r != RCL_RET_OK) return fail_rcl("matched count"), -1;
   return (int32_t)n;
+}
+
+/* Whether the middleware applies the subscription's content filter. */
+bool rclem_slot_filtered(int64_t h) {
+  rclem_slot *s = lookup(h);
+  return s && atomic_load(&s->kind) == RCLEM_SUBSCRIPTION &&
+         rcl_subscription_is_cft_enabled(&s->rcl.subscription);
 }
 
 /* When the message that the last take returned arrived (rmw's received_timestamp, ns since the
@@ -1332,12 +1635,12 @@ void rclem_slot_park(int64_t h, int64_t key, em_task *task) {
       return;
     }
     /* `c` stays allocated while its waiter can be armed: only take_response (by this task, after
-     * completion), drain (abandoned, after cancel) or close (after shutdown_slot) free it. */
+     * completion), sweep_calls (after cancel) or close (after shutdown_slot) free it. */
     park_on(&c->waiter, &s->closed, task, s, NULL,
             s->readiness == RCLEM_BY_WAIT_SET ? arm_wait_set : NULL);
     if (atomic_load(&s->wake.pending)) claim_and_complete(&c->waiter, RCLEM_OK);
     /* A cancelled call (Task.timeout, group end) has waiter.cancelled set by cancel_cb; the next
-     * drain frees it, and drops its response if it ever comes. */
+     * send or drain frees it, and drops its response if it ever comes. */
     return;
   }
   if (s->yield) {

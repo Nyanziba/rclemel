@@ -160,6 +160,38 @@ export function timerOpen(b, node, periodMs) {
   return BigInt(id);
 }
 
+// A guard condition: `guardTrigger` sets it and wakes its waiter, `guardTake` clears it.
+export function guardOpen(b, node) {
+  if (status(b) !== OK) return 0n;
+  const id = b.nextSlot++;
+  b.slots.set(id, { node, kind: "guard", waiters: new Set(), triggered: false });
+  return BigInt(id);
+}
+
+export function guardTrigger(b, slot) {
+  const st = status(b);
+  if (st !== OK) return st;
+  const s = slotOf(b, slot);
+  if (!s) return ERROR;
+  s.triggered = true;
+  wake(s, OK);
+  return OK;
+}
+
+// 1 if the guard was triggered (and clears it), 0 if not, -1 on failure (`takeStatus`).
+export function guardTake(b, slot) {
+  b.taken = status(b);
+  if (b.taken !== OK) return -1;
+  const s = slotOf(b, slot);
+  if (!s) {
+    b.taken = ERROR;
+    return -1;
+  }
+  const was = s.triggered;
+  s.triggered = false;
+  return was ? 1 : 0;
+}
+
 export function slotClose(b, slot) {
   const id = Number(slot);
   const s = b.slots.get(id);
@@ -319,6 +351,7 @@ export function park(b, slot, key, signal) {
 
 function ready(s, key) {
   if (s.kind === "timer") return !s.canceled && Date.now() >= s.due;
+  if (s.kind === "guard") return s.triggered;
   if (s.kind === CLIENT) return s.responses.has(key);
   return s.inbox.length > 0;
 }
