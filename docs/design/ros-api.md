@@ -18,6 +18,7 @@ import TurtlesimMsgs.{Pose}
 import Std.Console.{Console}
 import Std.Duration
 import Std.Process.{Process}
+import Std.Task.{Task}
 
 const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")   # a topic as a const, Qos.keep_last(10)
 
@@ -36,6 +37,7 @@ pub fn main() {
       n = pose.publishers()       # matched publishers (rcl_subscription_get_publisher_count)
       m = cmd.subscribers()       # matched subscriptions (rcl_publisher_get_subscription_count)
       ago = pose.last_received()  # Option[Duration]: None until a message has arrived
+      next = Task.timeout(1000, || pose.once())   # Option[Pose]: the next message, within 1 s
       console.print_line("#{n} publishers, #{m} subscribers, last message #{ago}")
       sub.cancel()                # removes this callback only
       Topic(qos: Qos.sensor_data(), ..pose).close()   # another QoS is another reader and writer
@@ -104,6 +106,7 @@ pub fn shutdown() -> () uses { Rcl.Ros }
 # Methods: `x.f(a)` is `Ros.f(x, a)` because `Topic` and `Callback` are types of this module.
 pub fn publish[M: Message](topic: Topic[M], message: M) -> () fails Shutdown | RclError
 pub fn latest[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclError
+pub fn once[M: Message](topic: Topic[M]) -> M fails Shutdown | CdrError | RclError
 pub fn last_received[M: Message](topic: Topic[M]) -> Option[Duration] fails Shutdown | RclError
 pub fn publishers[M: Message](topic: Topic[M]) -> Int fails Shutdown | RclError
 pub fn subscribers[M: Message](topic: Topic[M]) -> Int fails Shutdown | RclError
@@ -235,6 +238,19 @@ fn main() {
   with Task.Group { start_calling(|| start_one()) }   # E4301: TaskGroup[{}, {}] is not provided
 }
 ```
+
+### once() is wait_for_message
+
+`once` is rclcpp's `wait_for_message`. It opens a `Subscription[M]` of its own in a `with`, takes one
+message and leaves the `with`, which closes the subscription however the wait ends: a message,
+`Shutdown`, or `Task.timeout` interrupting it. It starts no task and needs no entry in
+`State[Graph]`, so it also works inside a callback. Its timeout is `Task.timeout`, as for `call`.
+
+It returns the first message that its new subscription receives, never the one that `latest` has
+stored. On a real graph the subscription must first be discovered, so messages published in that
+moment are missed, as with rclcpp. Under transient_local QoS it returns the oldest message a
+publisher keeps. For a stream of messages, use `on`: `once` in a loop misses the messages between
+calls.
 
 ### Liveness of peers
 

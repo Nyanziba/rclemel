@@ -31,11 +31,14 @@ import Rcl.{
 import Rcl.Driven
 import Rcl.Driven.{Out, Table}
 import Rcl.Qos
+import Ros
+import Ros.{Topic}
 import StdMsgs.{StringMsg}
 import TurtlesimMsgs.{Pose}
 import Std.Console.{Console}
 import Std.Duration
 import Std.Process.{Args, Process}
+import Std.Task.{Task}
 
 fn main() {
   with Process {
@@ -57,6 +60,7 @@ fn main() {
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
+      Some("wait_one") -> wait_one(executor_named(args.get(1)))
       Some("stress_pub") -> Stress.flood(executor_named(args.get(1)))
       Some("stress_sub") -> Stress.churn(executor_named(args.get(1)), 4)
       Some("stress_drain") -> Stress.drain(executor_named(args.get(1)))
@@ -68,7 +72,7 @@ fn main() {
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
       )
     }
   }
@@ -115,6 +119,19 @@ fn client_waiting_forever() {
       }
     }
   }
+}
+
+## Waits up to 3 s for one message on `chatter` (`Ros.once`), prints it and ends.
+fn wait_one(executor: Executor) {
+  chatter: Topic[StringMsg] = Ros.topic("chatter")
+  Ros.run_on(executor, "wait_one", || {
+    console <- Console
+    Task.timeout(3000, || chatter.once()) match {
+      Some(m) -> console.print_line("got: #{m.data}")
+      None    -> console.print_line("nothing within 3 s")
+    }
+    Ros.shutdown()
+  })
 }
 
 # ---- C-driven nodes (docs/design/c-driven.md): C calls these through Rcl.Driven's entry adapters,

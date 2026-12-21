@@ -259,6 +259,7 @@ ROS concepts map onto Emela's own tools rather than new API:
 | `rclcpp::shutdown()` | `ros <- Ros` then `ros.shutdown()` |
 | `create_publisher<T>(topic, qos)` | `with p = Publisher[T](topic:, qos:) { ... }` |
 | entity destruction | the end of its `with` |
+| `wait_for_message(msg, node, topic, timeout)` | `Task.timeout(ms, \|\| { with s = Subscription[T](topic:, qos:) { s.take() } })`; in `Ros`, `topic.once()` |
 | message queue | none of ours: the QoS history is the only buffer (pull) |
 
 ## Switching executors
