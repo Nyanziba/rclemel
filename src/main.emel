@@ -6,6 +6,8 @@ import Bench
 import Bench.Stamped.{RawArray, Stamped}
 import Examples.AddTwoInts
 import Examples.EchoDriven
+import Examples.FollowPath
+import Examples.FollowPath.{Path, PoseStamped}
 import Examples.Fusion
 import Examples.Layered
 import Examples.LifecycleTalker
@@ -18,6 +20,7 @@ import Examples.Turtle
 import Examples.TurtleDriven
 import Examples.TurtleRos
 import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import GeometryMsgs.{Twist}
 import Rcl.{
   Client,
   ContentFilter,
@@ -36,6 +39,7 @@ import Rcl.{
 }
 import Rcl.Driven
 import Rcl.Driven.{Out, Table}
+import Rcl.Plugin
 import Rcl.Qos
 import Ros
 import Ros.{Topic}
@@ -243,3 +247,9 @@ pub fn driven_bench_stamped(m: Stamped) -> List[Out] { Bench.echo_stamped(m) }
 
 @entry(Bench.on_raw)
 pub fn driven_bench_raw(m: RawArray) -> List[Out] { Bench.echo_raw(m) }
+
+# ---- Plugin mode (docs/design/pluginlib-host.md): a C++ host loads this program as a shared library
+# and calls this fn through Rcl.Plugin's entry adapter, one launch per call ----
+
+@entry(Plugin.compute)
+pub fn plugin_compute(pose: PoseStamped, path: Path) -> Twist { FollowPath.follow(pose, path) }

@@ -1,0 +1,39 @@
+# Plugin mode (docs/design/pluginlib-host.md): a C or C++ host loads the program as a shared library
+# and calls `rclemel_compute` with two CDR samples. The answer is one message. Like the adapters of
+# Rcl.Driven, each call is its own launch, so the handler is a pure fn of its two inputs.
+
+import Std.Bytes.{Bytes}
+import Rcl.Interface.{CdrError, Message, TypeName}
+
+## The `@entry(Plugin.compute)` fn gets both samples decoded and answers with one message.
+##
+## The reply starts with a tag byte: 'o' then the CDR of the answer, 'e' then UTF-8 text when
+## a sample does not decode or the handler fails. Two empty inputs ask which types the handler
+## takes and returns: 't' then the three type names, separated by spaces.
+@export(c, "rclemel_compute")
+pub fn compute[A: Message, B: Message, O: Message, E](
+  app: fn(A, B) -> O fails E uses {},
+  a: Bytes,
+  b: Bytes,
+) -> Bytes {
+  ta: TypeName[A] = Message.type_name()
+  tb: TypeName[B] = Message.type_name()
+  to: TypeName[O] = Message.type_name()
+  if Bytes.is_empty(a) && Bytes.is_empty(b) {
+    tagged("t", Bytes.encode_utf8("#{ta.name} #{tb.name} #{to.name}"))
+  } else {
+    inputs: Option[(A, B)] = Some((Message.decode(a), Message.decode(b))) escape {
+      CdrError(reason) -> None
+    }
+    inputs match {
+      Some((x, y)) -> tagged("o", app(x, y).encode()) escape {
+        _ -> tagged("e", Bytes.encode_utf8("the handler failed"))
+      }
+      None -> tagged("e", Bytes.encode_utf8("cannot decode a #{ta.name} and a #{tb.name}"))
+    }
+  }
+}
+
+fn tagged(t: String, body: Bytes) -> Bytes {
+  Bytes.append(Bytes.encode_utf8(t), body)
+}
