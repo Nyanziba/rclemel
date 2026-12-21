@@ -1,0 +1,16 @@
+[pome]
+name = "github.com/Nyanziba/rclemela/web"
+version = "0.1.0"
+emela = "0.29.1"
+
+[dependencies]
+"github.com/Nyanziba/rclemela" = "v0.1.0"
+
+[replace]
+"github.com/Nyanziba/rclemela" = { path = ".." }
+
+[external]
+allow = ["github.com/Nyanziba/rclemela"]
+
+[build]
+target = "js"
