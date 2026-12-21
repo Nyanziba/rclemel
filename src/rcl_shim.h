@@ -96,13 +96,23 @@
  *               wait set for as long as it is open, watched or not. rmw_fastrtps puts the event's
  *               status on the parent's one StatusCondition, which rcl_wait also waits on for the
  *               parent, so a changed status nobody takes would make every rcl_wait that holds the
- *               parent return at once. Ready -> the wait thread takes it (rcl_take_event under
- *               ws_lock, so no closer can finalize it: closers wait in ws_leave) into event_stash
- *               under the slot's calls_lock, then notifies; rclem_slot_take_event reads the stash.
- *               Data: rclem_slot_take_event = one rcl_take_event for the kind's current totals (the total, or the alive and not
- *               alive counts), copied to event_fields (getter rclem_slot_event_field) with the
- *               change since the totals last reported for this kind. Those are kept on the parent
- *               (events_seen), so a watcher opened again does not report what an earlier one did.
+ *               parent return at once; the event callback does not help, because rcl_event_init has
+ *               already enabled the status there, and a status reported through the callback stays
+ *               changed. Ready -> the wait thread takes it (rcl_take_event under ws_lock, so no
+ *               closer can finalize it: closers wait in ws_leave) into event_stash under the slot's
+ *               calls_lock, then notifies; rclem_slot_take_event reads the stash. rcl_event_fini
+ *               does not disable the status either, so a subscription's event outlives its watcher
+ *               (event_kept) until the subscription or its node closes, and the next watcher of
+ *               that kind takes it over. The same StatusCondition also carries the subscription's
+ *               data_available: with the subscription unwatched and data unread, rcl_wait returns
+ *               at once with nothing ready. After such a return, the events of unwatched
+ *               subscriptions sit out of the wait set for EVENT_POLL_MS and are then taken by
+ *               polling, so such an event arrives up to EVENT_POLL_MS late.
+ *               Data: the kind's current totals (the total, or the alive and not alive counts;
+ *               one rcl_take_event under Events), copied to event_fields (getter
+ *               rclem_slot_event_field) with the change since the totals last reported for this
+ *               kind. Those are kept on the parent (events_seen), so a watcher opened again does
+ *               not report what an earlier one did.
  *               rmw's change counts are not used: rmw_fastrtps calls a callback being registered
  *               for a pending change and then clears the counts, so the first take would see none.
  *               rmw keeps one callback per entity and kind, so a second watcher of the same kind
@@ -128,8 +138,9 @@
  * until the wait thread is out of rcl_wait), complete any parked task with SHUTDOWN and set closed,
  * wait for cb_busy == 0, rcl_*_fini, bump the generation, free. Emela's with nesting guarantees entities close before their node, and
  * nodes before the context. rcl needs each rcl_event_t finalized before its publisher or
- * subscription, so closing one first closes its live event slots (events[]); node_close is then
- * correct in any table order. context_close joins the threads, then rcl_shutdown, rcl_context_fini.
+ * subscription, so closing one first closes its live event slots (events[], kept ones too);
+ * node_close is then correct in any table order.
+ * context_close joins the threads, then rcl_shutdown, rcl_context_fini.
  * Entities opened by value (the Ros layer) may outlive their with when a run ends early: node_close
  * closes every entity still open in the node before rcl_node_fini. A park on a stale handle means
  * the entity was closed by another task before the park, and completes with SHUTDOWN, as a close
@@ -218,6 +229,7 @@ typedef enum rclem_readiness {
 #define RCLEM_KEEPALIVE_MS (INT64_C(1) << 40)
 #define RCLEM_BURST 32 /* takes in a row before a suspending take yields once (yield, above) */
 #define RCLEM_SERVER_POLL_MS 50
+#define RCLEM_EVENT_POLL_MS 100 /* WaitSet: see "qos event" */
 #define RCLEM_CHUNK 256
 #define RCLEM_MAX_CHUNKS 4096
 
@@ -299,6 +311,7 @@ typedef struct rclem_slot {
   int64_t event_fields[5];              /* event: the last TAKEN status, runtime thread only */
   int64_t event_stash[2]; /* event, wait set: the totals the wait thread last took, under calls_lock */
   bool event_stashed;     /* event, wait set: event_stash holds a take */
+  bool event_kept;        /* event: its watcher closed, the wait thread still drains it */
 } rclem_slot;
 
 struct rclem_ctx {

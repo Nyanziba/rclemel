@@ -143,6 +143,7 @@ static rclem_slot *slot_alloc(rclem_ctx *ctx, rclem_kind kind) {
     memset(s->events, 0, sizeof s->events);
     memset(s->events_seen, 0, sizeof s->events_seen);
     s->event_stashed = false;
+    s->event_kept = false;
     atomic_store(&s->kind, kind); /* published last: lookup() now succeeds */
   }
   pthread_mutex_unlock(&table.lock);
@@ -425,21 +426,55 @@ static void ws_record_failure(rclem_ctx *ctx, const char *what) {
   ws_fail_members(ctx);
 }
 
-/* The wait thread, ws_lock held, so no closer can finalize the event (it waits in ws_leave): take a
- * ready event's totals into its stash. False when rcl_take_event failed. */
-static bool stash_event(rclem_slot *s) {
+/* The wait thread, ws_lock held, so no closer can finalize the event (it waits in ws_leave): take
+ * an event's totals into its stash. 1 when the stash changed, 0 when not, -1 when rcl_take_event
+ * failed. */
+static int stash_event(rclem_slot *s) {
   int64_t t[2];
   rcl_ret_t r = take_totals(s, t);
   if (r == RCL_RET_EVENT_TAKE_FAILED) {
     rcutils_reset_error();
-    return true;
+    return 0;
   }
-  if (r != RCL_RET_OK) return false;
+  if (r != RCL_RET_OK) return -1;
   pthread_mutex_lock(&s->calls_lock);
+  bool moved = !s->event_stashed || memcmp(s->event_stash, t, sizeof t) != 0;
   memcpy(s->event_stash, t, sizeof s->event_stash);
   s->event_stashed = true;
   pthread_mutex_unlock(&s->calls_lock);
+  return moved;
+}
+
+static bool offered_kind(int32_t kind) { return kind <= RCLEM_EV_OFFERED_INCOMPATIBLE; }
+
+/* An event that may make rcl_wait return at once with nothing ready: its parent subscription is
+ * not in the wait set, so the parent's unread data shows only through the event's
+ * StatusCondition. */
+static bool may_spin(rclem_slot *s) {
+  return atomic_load(&s->kind) == RCLEM_EVENT && !offered_kind(s->event_kind) &&
+         !s->parent->watched;
+}
+
+static bool nothing_ready(const rcl_wait_set_t *ws) {
+  for (size_t k = 0; k < ws->size_of_guard_conditions; k++)
+    if (ws->guard_conditions[k]) return false;
+  for (size_t k = 0; k < ws->size_of_subscriptions; k++)
+    if (ws->subscriptions[k]) return false;
+  for (size_t k = 0; k < ws->size_of_services; k++)
+    if (ws->services[k]) return false;
+  for (size_t k = 0; k < ws->size_of_clients; k++)
+    if (ws->clients[k]) return false;
+  for (size_t k = 0; k < ws->size_of_timers; k++)
+    if (ws->timers[k]) return false;
+  for (size_t k = 0; k < ws->size_of_events; k++)
+    if (ws->events[k]) return false;
   return true;
+}
+
+static int64_t now_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
 static void *wait_main(void *arg) {
@@ -447,13 +482,31 @@ static void *wait_main(void *arg) {
   rcl_allocator_t alloc = rcl_get_default_allocator();
   size_t cap = 0;
   int64_t *handles = NULL;
+  /* After a wait that returned with nothing ready, the events that may_spin sit out until polled_at
+   * and are polled then (see "qos event" in rcl_shim.h). */
+  int64_t polled_at = 0;
+  bool failed = false;
   pthread_mutex_lock(&ctx->ws_lock);
   while (!atomic_load(&ctx->shutdown)) {
+    if (polled_at && now_ns() >= polled_at) {
+      polled_at = 0;
+      for (rclem_slot *s = ctx->ws_members; s && !failed; s = s->ws_next) {
+        if (!may_spin(s)) continue;
+        int moved = stash_event(s);
+        if (moved < 0) failed = true;
+        if (moved > 0) notify_ready(s);
+      }
+      if (failed) {
+        ws_record_failure(ctx, "rcl_take_event");
+        break;
+      }
+    }
     /* Snapshot the watched members (a slot is watched only while a task is parked on it) and every
      * event slot (see "qos event" in rcl_shim.h). */
     size_t n = 0, nsub = 0, nsrv = 0, ncli = 0, ntim = 0, nevt = 0;
     for (rclem_slot *s = ctx->ws_members; s; s = s->ws_next) {
       if (!s->watched && atomic_load(&s->kind) != RCLEM_EVENT) continue;
+      if (polled_at && may_spin(s)) continue;
       if (n == cap) {
         cap = cap ? cap * 2 : 16;
         handles = realloc(handles, cap * sizeof *handles);
@@ -488,8 +541,9 @@ static void *wait_main(void *arg) {
         default: break;
       }
     }
+    int64_t timeout = polled_at ? polled_at - now_ns() : -1;
     pthread_mutex_unlock(&ctx->ws_lock);
-    if (r == RCL_RET_OK) r = rcl_wait(&ctx->ws, -1);
+    if (r == RCL_RET_OK) r = rcl_wait(&ctx->ws, timeout < 0 && polled_at ? 0 : timeout);
     pthread_mutex_lock(&ctx->ws_lock);
     ctx->ws_in_wait = false;
     ctx->ws_epoch++;
@@ -498,10 +552,11 @@ static void *wait_main(void *arg) {
       ws_record_failure(ctx, "rcl_wait");
       break;
     }
+    if (r == RCL_RET_OK && !polled_at && nothing_ready(&ctx->ws))
+      polled_at = now_ns() + RCLEM_EVENT_POLL_MS * 1000000;
     /* Ready entities: stop watching and notify, timers first. The runtime resumes tasks in the order
      * of their completions, so a timer runs before the subscriptions that were ready with it.
      * Entries are re-checked by handle, so a member that was closed meanwhile is skipped. */
-    bool failed = false;
     for (int timers = 1; timers >= 0 && !failed; timers--) {
       for (size_t i = 0; i < n; i++) {
         rclem_slot *s = lookup(handles[i]);
@@ -518,7 +573,7 @@ static void *wait_main(void *arg) {
         for (size_t k = 0; k < ctx->ws.size_of_events && !ready; k++)
           ready = ctx->ws.events[k] == &s->rcl.event;
         if (!ready) continue;
-        if (atomic_load(&s->kind) == RCLEM_EVENT && !stash_event(s)) {
+        if (atomic_load(&s->kind) == RCLEM_EVENT && stash_event(s) < 0) {
           ws_record_failure(ctx, "rcl_take_event");
           failed = true;
           break;
@@ -733,6 +788,8 @@ int64_t rclem_node_open(void *p, const char *name) {
   return handle_of(s);
 }
 
+static void close_slot(int64_t h, bool final);
+
 /* rcl needs every entity finalized before its node. Entities opened by value (the Ros layer) may
  * still be open when a node's with ends early, for instance when the run is interrupted; close them
  * here. Entity handlers have already closed theirs. Runtime thread, like every open and close. */
@@ -743,7 +800,7 @@ static void close_children(rclem_slot *node) {
   for (uint32_t i = 0; i < used; i++) {
     rclem_slot *c = &atomic_load(&table.chunks[i / RCLEM_CHUNK])[i % RCLEM_CHUNK];
     int kind = atomic_load(&c->kind);
-    if (kind != RCLEM_FREE && kind != RCLEM_NODE && c->node == node) rclem_slot_close(handle_of(c));
+    if (kind != RCLEM_FREE && kind != RCLEM_NODE && c->node == node) close_slot(handle_of(c), true);
   }
 }
 
@@ -1001,8 +1058,6 @@ int64_t rclem_timer_open(int64_t node_h, int64_t period_ms) {
   return handle_of(s);
 }
 
-static bool offered_kind(int32_t kind) { return kind <= RCLEM_EV_OFFERED_INCOMPATIBLE; }
-
 static rcl_ret_t event_init(rclem_slot *s) {
   rclem_slot *p = s->parent;
   switch (s->event_kind) {
@@ -1042,8 +1097,16 @@ int64_t rclem_event_open(int64_t parent_h, int32_t kind) {
                     offered_kind(kind) ? "publisher" : "subscription"),
            0;
   if (atomic_load(&p->ctx->shutdown)) return set_status(RCLEM_SHUTDOWN), 0;
-  if (lookup(p->events[kind]))
+  rclem_slot *kept = lookup(p->events[kind]);
+  if (kept && !kept->event_kept)
     return fail_msg("this QoS event of the entity is already watched (one watcher per kind)"), 0;
+  if (kept) {
+    kept->event_kept = false;
+    atomic_store(&kept->wake.cancelled, 0);
+    atomic_store(&kept->wake.pending, 1); /* take what the stash holds */
+    atomic_store(&kept->closed, 0);
+    return p->events[kind];
+  }
   rclem_slot *s = slot_alloc(p->ctx, RCLEM_EVENT);
   if (!s) return fail_msg("out of slots"), 0;
   s->node = p->node;
@@ -1071,13 +1134,23 @@ int64_t rclem_event_open(int64_t parent_h, int32_t kind) {
 }
 
 /* The release of an entity handler. */
-void rclem_slot_close(int64_t h) {
+void rclem_slot_close(int64_t h) { close_slot(h, false); }
+
+/* final: the parent or the node is closing. A subscription's event in the wait set outlives its
+ * watcher until then (see "qos event" in rcl_shim.h). */
+static void close_slot(int64_t h, bool final) {
   rclem_slot *s = lookup(h);
   if (!s) return;
   rcl_node_t *node = s->node ? &s->node->rcl.node : NULL;
   int kind = atomic_load(&s->kind);
+  if (kind == RCLEM_EVENT && !final && s->readiness == RCLEM_BY_WAIT_SET &&
+      !offered_kind(s->event_kind)) {
+    shutdown_slot(s);
+    s->event_kept = true;
+    return;
+  }
   if (kind == RCLEM_PUBLISHER || kind == RCLEM_SUBSCRIPTION)
-    for (int k = 0; k < RCLEM_EV_KINDS; k++) rclem_slot_close(s->events[k]); /* stale: no-op */
+    for (int k = 0; k < RCLEM_EV_KINDS; k++) close_slot(s->events[k], true); /* stale: no-op */
   /* 1. No new wake-ups: clear the rmw callback. */
   if (s->readiness == RCLEM_BY_RMW) {
     if (kind == RCLEM_SUBSCRIPTION) ignore(set_sub_cb(&s->rcl.subscription, NULL, NULL));
