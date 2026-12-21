@@ -69,7 +69,7 @@ pub enum Executor {
   ## The Emela-native executor: one C thread runs `rcl_wait` over the entities that tasks are waiting
   ## on, and timers are rcl timers. Works with every RMW, wakes on sub-millisecond timers.
   WaitSet
-}
+} derive Eq, Show
 
 ## The ROS context as the program sees it.
 pub effect Ros {
@@ -92,7 +92,7 @@ pub effect NodeScope {
 }
 
 ## A node of the context. Opaque outside this module.
-pub opaque type NodeId(raw: Int64)
+pub opaque type NodeId(raw: Int64) derive Eq
 
 # ---- Entities ----
 
@@ -171,7 +171,7 @@ pub effect Call[Q, A] {
 
 ## An entity of the context: a generation-tagged index into the C slot table (never a pointer, so a
 ## stale handle is caught instead of read), or an id of the simulated world.
-pub opaque type Slot(raw: Int64) derive Eq
+pub opaque type Slot(raw: Int64) derive Eq, Show
 
 pub enum Spec {
   PublisherSpec(topic: String, type_name: String, qos: Qos)

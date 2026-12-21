@@ -5,6 +5,7 @@
 import Examples.AddTwoInts
 import Examples.EchoDriven
 import Examples.Fusion
+import Examples.Layered
 import Examples.LifecycleTalker
 import Examples.Listener
 import Examples.ParamEcho
@@ -60,6 +61,10 @@ fn main() {
       Some("lifecycle_talker_ws") -> LifecycleTalker.main(WaitSet)
       Some("turtle") -> Turtle.main()
       Some("turtle_ros") -> TurtleRos.main()
+      Some("layered") -> (args.get(1), args.get(2)) match {
+        (Some(path), Some(node)) -> Layered.main(path, node)
+        _ -> console.print_error_line("usage: main layered <config.json> listener|ticker|echo")
+      }
       Some("param_echo") -> ParamEcho.main()
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
@@ -79,7 +84,7 @@ fn main() {
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|layered|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|driven echo|turtle",
       )
     }
   }

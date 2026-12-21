@@ -1,0 +1,252 @@
+# Rcl.Timing on TestRos: handler sleeps on virtual time give exact durations, so each test states the
+# stats the layer publishes.
+
+import DiagnosticMsgs.{DiagnosticArray}
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{
+  Client,
+  Node,
+  Port,
+  Publisher,
+  RclError,
+  Ros,
+  Service,
+  Shutdown,
+  Subscription,
+  Timer,
+  Wait,
+}
+import Rcl.Interface.{CdrError}
+import Rcl.Layers
+import Rcl.Layers.{Config, Layer, Simulated, Timed, UnknownField}
+import Rcl.Qos
+import Rcl.Sim
+import Rcl.Timing.{Measure, Timing}
+import StdMsgs.{Int32}
+import Std.Clock.{Clock}
+import Std.Duration
+import Std.Process.{StderrText, TestStderr}
+import Std.State.{State}
+import Std.Task.{Task}
+
+const TOPIC: String = "/rclemel/timing"
+
+@test
+fn a_timing_layer_has_defaults() {
+  assert Layers.parse("{\"executor\": \"test\", \"layers\": [{\"timing\": {}}]}")
+    == Config(base: Simulated, layers: [Timed(topic: "/rclemel/timing", period_ms: 1000)])
+}
+
+@test
+fn a_timing_layer_takes_its_topic_and_period() {
+  config = Layers.parse(
+    "{\"executor\": \"test\", \"layers\": [{\"timing\": {\"topic\": \"/t\", \"period_ms\": 50}}]}",
+  )
+  assert config.layers == [Timed(topic: "/t", period_ms: 50)]
+}
+
+@test
+fn a_misspelled_timing_field_fails_with_its_name() {
+  outcome = {
+    Layers.parse("{\"executor\": \"test\", \"layers\": [{\"timing\": {\"period\": 50}}]}")
+    "parsed"
+  } escape {
+    UnknownField(name:, of:) -> "unknown field #{name} of #{of}"
+  }
+  assert outcome == "unknown field period of timing"
+}
+
+@test
+fn each_run_of_a_burst_is_measured_on_its_own() {
+  stats = published(Timed(topic: TOPIC, period_ms: 0), || handle_each([5, 7, 11], |_| ()))
+  assert stats
+    == [
+      ["scan/scan 1 5000000 5000000 5000000"],
+      ["scan/scan 1 7000000 7000000 7000000"],
+      ["scan/scan 1 11000000 11000000 11000000"],
+    ]
+}
+
+@test
+fn runs_within_a_period_are_published_together() {
+  stats = published(Timed(topic: TOPIC, period_ms: 20), || handle_each([5, 7, 11], |_| ()))
+  assert stats == [["scan/scan 3 7666666 11000000 11000000"]]
+}
+
+@test
+fn nested_spans_are_named_by_their_path() {
+  stats = published(Timed(topic: TOPIC, period_ms: 0), || {
+    clock <- Clock
+    handle_each([1], |_| {
+      with Timing("parse") {
+        clock.sleep(2)
+        with Timing("fit") { clock.sleep(3) }
+      }
+    })
+  })
+  assert stats
+    == [
+      [
+        "parse 1 5000000 5000000 5000000",
+        "parse/fit 1 3000000 3000000 3000000",
+        "scan/scan 1 6000000 6000000 6000000",
+      ],
+    ]
+}
+
+@test
+fn a_timer_run_lasts_from_its_call_to_the_next() {
+  stats = published(Timed(topic: TOPIC, period_ms: 0), || {
+    ros <- Ros
+    clock <- Clock
+    with Node(name: "ticker") {
+      with tick = Timer(period: Duration.milliseconds(10)), tasks = Task.Group {
+        tasks.start(|| Rcl.every(tick, |_| clock.sleep(3)))
+        clock.sleep(25)
+        ros.shutdown()
+      }
+    }
+  })
+  assert stats
+    == [
+      ["ticker/timer_10ms 1 3000000 3000000 3000000"],
+      ["ticker/timer_10ms 1 3000000 3000000 3000000"],
+    ]
+}
+
+@test
+fn a_service_run_includes_its_response() {
+  stats = published(Timed(topic: TOPIC, period_ms: 0), || {
+    ros <- Ros
+    clock <- Clock
+    with Node(name: "server") {
+      with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](
+        name: "add_two_ints",
+        qos: Qos.services(),
+      ) {
+        with tasks = Task.Group {
+          tasks.start(
+            || Rcl.serve(add, |req| {
+              clock.sleep(4)
+              AddTwoIntsResponse(sum: req.a + req.b)
+            }),
+          )
+          with Node(name: "client") {
+            with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](
+              name: "add_two_ints",
+              qos: Qos.services(),
+            ) {
+              assert client.call(AddTwoIntsRequest(a: 2, b: 3)).sum == 5
+            }
+          }
+          ros.shutdown()
+        }
+      }
+    }
+  })
+  assert stats == [["server/add_two_ints 1 4000000 4000000 4000000"]]
+}
+
+@test
+fn runs_that_overlap_on_two_topics_are_kept_apart() {
+  stats = published(Timed(topic: TOPIC, period_ms: 0), || {
+    ros <- Ros
+    clock <- Clock
+    with Node(name: "fusion") {
+      with a = Subscription[Int32](topic: "a", qos: Qos.keep_last(10)), b = Subscription[Int32](
+        topic: "b",
+        qos: Qos.keep_last(10),
+      ) {
+        with to_a = Publisher[Int32](topic: "a", qos: Qos.keep_last(10)), to_b = Publisher[Int32](
+          topic: "b",
+          qos: Qos.keep_last(10),
+        ) {
+          with tasks = Task.Group {
+            tasks.start(|| Rcl.each(a, |msg| clock.sleep(msg.data)))
+            tasks.start(|| Rcl.each(b, |msg| clock.sleep(msg.data)))
+            to_a.publish(Int32(data: 10))
+            to_b.publish(Int32(data: 4))
+            clock.sleep(1100)
+            ros.shutdown()
+          }
+        }
+      }
+    }
+  })
+  assert stats
+    == [["fusion/b 1 4000000 4000000 4000000"], ["fusion/a 1 10000000 10000000 10000000"]]
+}
+
+@test
+fn a_later_node_publishes_after_the_first_one_closes() {
+  stats = published(Timed(topic: TOPIC, period_ms: 0), || {
+    with Node(name: "first") { () }
+    handle_each([2], |_| ())
+  })
+  assert stats == [["scan/scan 1 2000000 2000000 2000000"]]
+}
+
+@test
+fn without_a_timing_layer_spans_run_and_nothing_is_published() {
+  ((ran, world), _) = State.run(
+    StderrText(text: ""),
+    || with TestStderr {
+      Layers.simulate([], || {
+        with Timing("parse") { "ran" }
+      })
+    },
+  )
+  assert ran == "ran"
+  assert Sim.sent_on(world, TOPIC) == []
+}
+
+## Publishes one Int32 per entry of `sleeps` on /scan, and handles each with `Rcl.each` by sleeping
+## that many milliseconds and calling `f`.
+fn handle_each(sleeps: List[Int], f: fn(Int32) -> () uses { Measure, Clock }) -> ()
+  fails Shutdown | RclError | CdrError
+  uses { Ros, Clock, Measure, Port, Wait, Async } {
+  ros <- Ros
+  clock <- Clock
+  with Node(name: "scan") {
+    with sub = Subscription[Int32](topic: "/scan", qos: Qos.keep_last(10)), out = Publisher[Int32](
+      topic: "/scan",
+      qos: Qos.keep_last(10),
+    ) {
+      List.each(sleeps, |ms| out.publish(Int32(data: ms)))
+      with tasks = Task.Group {
+        tasks.start(
+          || Rcl.each(sub, |msg| {
+            clock.sleep(msg.data)
+            f(msg)
+          }),
+        )
+        clock.sleep(1000)
+        ros.shutdown()
+      }
+    }
+  }
+}
+
+## What the layer published on TOPIC: per message, `name count mean_ns max_ns last_ns` per status.
+fn published(
+  timing: Layer,
+  body: fn() -> () fails Shutdown | RclError | CdrError uses {
+    Ros,
+    Clock,
+    Measure,
+    Port,
+    Wait,
+    Async,
+  },
+) -> List[List[String]] fails Shutdown | RclError | CdrError uses { Async } {
+  ((_, world), _) = State.run(
+    StderrText(text: ""),
+    || with TestStderr { Layers.simulate([timing], body) },
+  )
+  arrays: List[DiagnosticArray] = Sim.messages(world, TOPIC)
+  List.map(arrays, |a| {
+    List.map(a.status, |s| {
+      String.join(["#{s.name}", ..List.map(s.values, |kv| kv.value)], " ")
+    })
+  })
+}
