@@ -786,14 +786,14 @@ void rclem_context_park(void *p, em_task *task) {
 
 /* ---- Nodes ---- */
 
-int64_t rclem_node_open(void *p, const char *name) {
+int64_t rclem_node_open(void *p, const char *name, const char *namespace_) {
   rclem_ctx *ctx = p;
   if (atomic_load(&ctx->shutdown)) return set_status(RCLEM_SHUTDOWN), 0;
   rclem_slot *s = slot_alloc(ctx, RCLEM_NODE);
   if (!s) return fail_msg("out of slots"), 0;
   s->rcl.node = rcl_get_zero_initialized_node();
   rcl_node_options_t opts = rcl_node_get_default_options();
-  if (rcl_node_init(&s->rcl.node, name, "/", &ctx->rcl, &opts) != RCL_RET_OK) {
+  if (rcl_node_init(&s->rcl.node, name, namespace_, &ctx->rcl, &opts) != RCL_RET_OK) {
     fail_rcl("rcl_node_init");
     slot_free(s);
     return 0;
@@ -823,6 +823,37 @@ void rclem_node_close(int64_t h) {
   close_children(s);
   ignore(rcl_node_fini(&s->rcl.node));
   slot_free(s);
+}
+
+static rclem_slot *node_at(int64_t h) {
+  rclem_slot *s = lookup(h);
+  return s && atomic_load(&s->kind) == RCLEM_NODE ? s : NULL;
+}
+
+char *rclem_node_name(int64_t h) {
+  rclem_slot *s = node_at(h);
+  const char *name = s ? rcl_node_get_name(&s->rcl.node) : NULL;
+  return strdup(name ? name : "");
+}
+
+char *rclem_node_namespace(int64_t h) {
+  rclem_slot *s = node_at(h);
+  const char *ns = s ? rcl_node_get_namespace(&s->rcl.node) : NULL;
+  return strdup(ns ? ns : "");
+}
+
+char *rclem_node_resolve_name(int64_t h, const char *name, bool is_service) {
+  rclem_slot *s = node_at(h);
+  if (!s) return fail_msg("stale node handle"), strdup("");
+  char *out = NULL;
+  rcl_allocator_t alloc = rcl_get_default_allocator();
+  if (rcl_node_resolve_name(&s->rcl.node, name, alloc, is_service, false, &out) != RCL_RET_OK) {
+    fail_rcl("rcl_node_resolve_name");
+    return strdup("");
+  }
+  char *copy = strdup(out);
+  alloc.deallocate(out, alloc.state);
+  return copy;
 }
 
 /* ---- Parameter overrides, encoded for Params.decode (src/rcl/params.emel) ---- */

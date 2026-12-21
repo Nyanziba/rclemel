@@ -40,7 +40,7 @@ const WORK: Int = 20000
 pub error SiblingFailed derive Show
 
 pub fn flood(executor: Executor) {
-  with Process, Rcl(executor:), Node(name: "stress_pub") {
+  with Process, Rcl(executor:), Node(name: "stress_pub", namespace: "/") {
     console <- Console
     with out = Publisher[StringMsg](topic: "stress", qos: Qos.keep_last(10)) {
       sent = loop next(n: 0) {
@@ -58,7 +58,7 @@ pub fn flood(executor: Executor) {
 }
 
 pub fn churn(executor: Executor, subscribers: Int) {
-  with Process, Rcl(executor:), Node(name: "stress_sub") {
+  with Process, Rcl(executor:), Node(name: "stress_sub", namespace: "/") {
     console <- Console
     with tick = Timer(period: Duration.milliseconds(10)) {
       (counts, (ticks, late_us)) = Task.both(
@@ -108,7 +108,7 @@ fn round(sub: use Subscribe[StringMsg]) {
 }
 
 pub fn drain(executor: Executor) {
-  with Process, Rcl(executor:), Node(name: "stress_drain") {
+  with Process, Rcl(executor:), Node(name: "stress_drain", namespace: "/") {
     console <- Console
     with sub = Subscription[StringMsg](topic: "stress", qos: Qos.keep_last(1000)), tick = Timer(
       period: Duration.milliseconds(10),
@@ -155,7 +155,7 @@ fn ticking(tick: use Tick) {
 }
 
 pub fn hammer(executor: Executor, callers: Int) {
-  with Process, Rcl(executor:), Node(name: "stress_client") {
+  with Process, Rcl(executor:), Node(name: "stress_client", namespace: "/") {
     console <- Console
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](
       name: "add_two_ints",
@@ -189,7 +189,7 @@ pub fn reopen(executor: Executor) {
     console <- Console
     rounds = loop next(n: 0) {
       go_on = {
-        with Node(name: "stress_reopen") {
+        with Node(name: "stress_reopen", namespace: "/") {
           with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_reopen", qos: Qos.services()), ask = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_reopen", qos: Qos.services()), tick = Timer(period: Duration.milliseconds(1)) {
             reopen_round(add, ask, tick)
           }
@@ -226,7 +226,7 @@ fn reopen_round(
 
 ## Answers a == 1 after 200 ms; never answers anything else.
 pub fn slow_adds(executor: Executor) {
-  with Process, Rcl(executor:), Node(name: "stress_slow_adds") {
+  with Process, Rcl(executor:), Node(name: "stress_slow_adds", namespace: "/") {
     clock <- Clock
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_slow_add", qos: Qos.services()) {
       loop next() {
@@ -253,7 +253,7 @@ pub fn slow_adds(executor: Executor) {
 ## and then fails, which interrupts B while its wake-up is still queued. A must still be answered,
 ## when the spin ends.
 pub fn lost_wakeup(executor: Executor) {
-  with Process, Rcl(executor:), Node(name: "stress_lost_wakeup") {
+  with Process, Rcl(executor:), Node(name: "stress_lost_wakeup", namespace: "/") {
     console <- Console
     clock <- Clock
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "stress_slow_add", qos: Qos.services()) {

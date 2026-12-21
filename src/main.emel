@@ -12,6 +12,7 @@ import Examples.Fusion
 import Examples.Layered
 import Examples.LifecycleTalker
 import Examples.Listener
+import Examples.NameCheck
 import Examples.ParamEcho
 import Examples.QosWatch
 import Examples.Stress
@@ -68,6 +69,7 @@ fn main() {
       Some("lifecycle_talker_ws") -> LifecycleTalker.main(WaitSet)
       Some("turtle") -> Turtle.main()
       Some("turtle_ros") -> TurtleRos.main()
+      Some("names_check") -> NameCheck.main()
       Some("layered") -> (args.get(1), args.get(2)) match {
         (Some(path), Some(node)) -> Layered.main(path, node)
         _ -> console.print_error_line("usage: main layered <config.json> listener|ticker|echo")
@@ -94,7 +96,7 @@ fn main() {
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|layered|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|bench ...|driven echo|turtle|bench_echo|bench_echo_raw|qos_watch[_ws] ...",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|layered|names_check|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|bench ...|driven echo|turtle|bench_echo|bench_echo_raw|qos_watch[_ws] ...",
       )
     }
   }
@@ -108,7 +110,7 @@ fn executor_named(name: Option[String]) -> Executor {
 }
 
 fn listener_on_wait_set() {
-  with Process, Rcl(executor: WaitSet), Node(name: "listener") {
+  with Process, Rcl(executor: WaitSet), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       Listener.listen(chatter)
     }
@@ -116,7 +118,7 @@ fn listener_on_wait_set() {
 }
 
 fn ticker_on_wait_set() {
-  with Process, Rcl(executor: WaitSet), Node(name: "ticker") {
+  with Process, Rcl(executor: WaitSet), Node(name: "ticker", namespace: "/") {
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(
       period: Duration.milliseconds(500),
     ) {
@@ -126,7 +128,7 @@ fn ticker_on_wait_set() {
 }
 
 fn add_server_on_wait_set() {
-  with Process, Rcl(executor: WaitSet), Node(name: "add_two_ints_server") {
+  with Process, Rcl(executor: WaitSet), Node(name: "add_two_ints_server", namespace: "/") {
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](
       name: "add_two_ints",
       qos: Qos.services(),
@@ -138,7 +140,7 @@ fn add_server_on_wait_set() {
 
 ## Waits for a server that never comes; Ctrl-C resolves the wait with Shutdown, handled here.
 fn client_waiting_forever() {
-  with Process, Rcl(executor: Events), Node(name: "patient_client") {
+  with Process, Rcl(executor: Events), Node(name: "patient_client", namespace: "/") {
     console <- Console
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](
       name: "nobody_serves_this",
@@ -154,7 +156,7 @@ fn client_waiting_forever() {
 ## A task waits on a guard that is triggered three times, 100 ms apart, and goes on waiting until
 ## Ctrl-C.
 fn guard_demo(executor: Executor) {
-  with Rcl(executor:), Node(name: "guard") {
+  with Rcl(executor:), Node(name: "guard", namespace: "/") {
     ros <- Rcl.Ros
     console <- Console
     clock <- Clock
@@ -188,7 +190,7 @@ fn guard_demo(executor: Executor) {
 
 ## Publishes 0 to 9 on `numbers`, one every 20 ms, five times over.
 fn numbers() {
-  with Rcl(executor: Events), Node(name: "numbers") {
+  with Rcl(executor: Events), Node(name: "numbers", namespace: "/") {
     clock <- Clock
     with out = Publisher[Int32](topic: "numbers", qos: Qos.keep_last(10)) {
       clock.sleep(500)
@@ -202,7 +204,7 @@ fn numbers() {
 
 ## Prints the numbers above `n` that arrive on `numbers` until Ctrl-C, as the middleware filters them.
 fn numbers_above(executor: Executor, n: String) {
-  with Rcl(executor:), Node(name: "numbers_above") {
+  with Rcl(executor:), Node(name: "numbers_above", namespace: "/") {
     console <- Console
     filter = ContentFilter(expression: "data > %0", parameters: [n])
     with above = FilteredSubscription[Int32](topic: "numbers", qos: Qos.keep_last(10), filter:) {

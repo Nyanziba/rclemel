@@ -5,7 +5,7 @@ the executor is the handler the program opens: `Rcl(executor: Events)`, `Rcl(exe
 `TestRos` in tests.
 
 ```emela
-with Process, Rcl(executor: Events), Node(name: "talker") {
+with Process, Rcl(executor: Events), Node(name: "talker", namespace: "/") {
   with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
     chatter.publish(StringMsg(data: "Hello"))
   }
@@ -16,7 +16,7 @@ with Process, Rcl(executor: Events), Node(name: "talker") {
 
 1. `Rcl(executor:)` is the ROS context and, being a handler, also the executor. `Events` wakes tasks
    from rmw callbacks and timerfds; `WaitSet` wakes them from one thread on `rcl_wait`.
-2. `Node(name:)` and the entities (`Publisher`, `Subscription`, `Timer`, `Service`, `Client`) are
+2. `Node(name:, namespace:)` and the entities (`Publisher`, `Subscription`, `Timer`, `Service`, `Client`) are
    `with` scopes. Leaving one destroys the entity, in the order rcl needs.
 3. There are no callbacks. A task waits with a suspend operation (`take`, `tick`, `receive`,
    `call`); concurrency is `Task.Group` and `Task.all`.
@@ -59,7 +59,7 @@ speaks the rosbridge v2 protocol (JSON over WebSocket) to a `rosbridge_server`, 
 runs in a browser page and talks to native ROS nodes:
 
 ```emela
-with Platform, Rosbridge(url: "ws://localhost:9090", codecs: JsonCodecs.all()), Node(name: "listener") {
+with Platform, Rosbridge(url: "ws://localhost:9090", codecs: JsonCodecs.all()), Node(name: "listener", namespace: "/") {
   with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
     Listener.listen(chatter)
   }
@@ -82,7 +82,7 @@ It serves the services that `ros2 lifecycle` calls and publishes `~/transition_e
 `LifecyclePublisher` drops what is published unless the node is active.
 
 ```emela
-with Process, Rcl(executor: Events), Node(name: "lc_talker") {
+with Process, Rcl(executor: Events), Node(name: "lc_talker", namespace: "/") {
   Lifecycle.run(|_step| Success, || {
     with chatter = LifecyclePublisher[StringMsg](topic: "lifecycle_chatter", qos: Qos.keep_last(10)) {
       ...

@@ -25,6 +25,7 @@ export function connect(url, signal) {
       state: "connecting",
       error: "",
       nextNode: 1,
+      nodes: new Map(),
       nextSlot: 1,
       slots: new Map(),
       shutdownWaiters: new Set(),
@@ -126,12 +127,23 @@ function send(b, frame) {
 
 // ---- Nodes and entities ----
 
-export function nodeOpen(b) {
-  return BigInt(b.nextNode++);
+export function nodeOpen(b, name, namespace) {
+  const id = b.nextNode++;
+  b.nodes.set(id, { name, namespace });
+  return BigInt(id);
+}
+
+export function nodeName(b, node) {
+  return b.nodes.get(Number(node))?.name ?? "";
+}
+
+export function nodeNamespace(b, node) {
+  return b.nodes.get(Number(node))?.namespace ?? "/";
 }
 
 export function nodeClose(b, node) {
   for (const [id, s] of b.slots) if (s.node === node) slotClose(b, BigInt(id));
+  b.nodes.delete(Number(node));
 }
 
 // Returns the slot, or 0 with `lastError` set.

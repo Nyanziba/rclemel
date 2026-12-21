@@ -19,7 +19,7 @@ import Std.Platform.{Platform}
 @export(js, "listener")
 pub fn listener(url: String) -> String {
   ended(|| {
-    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "listener") {
+    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "listener", namespace: "/") {
       with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
         Listener.listen(chatter)
       }
@@ -31,7 +31,7 @@ pub fn listener(url: String) -> String {
 @export(js, "talker")
 pub fn talker(url: String) -> String {
   ended(|| {
-    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "talker") {
+    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "talker", namespace: "/") {
       with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
         Talker.talk(chatter)
       }
@@ -43,7 +43,7 @@ pub fn talker(url: String) -> String {
 @export(js, "add_server")
 pub fn add_server(url: String) -> String {
   ended(|| {
-    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "add_two_ints_server") {
+    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "add_two_ints_server", namespace: "/") {
       with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
         AddTwoInts.serve_adds(add)
       }
@@ -55,7 +55,7 @@ pub fn add_server(url: String) -> String {
 @export(js, "add_client")
 pub fn add_client(url: String, a: Int, b: Int) -> String {
   ended(|| {
-    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "add_two_ints_client") {
+    with Platform, Rosbridge(url:, codecs: JsonCodecs.all()), Node(name: "add_two_ints_client", namespace: "/") {
       console <- Console
       with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
         AddTwoInts.ask(add, Int64.from_int(a), Int64.from_int(b)) match {

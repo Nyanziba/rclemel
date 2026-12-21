@@ -13,6 +13,7 @@ rclemela/
   src/rcl/cdr.emel         Rcl.Cdr: CDR writer/reader for codecs (hand-written now, generated in phase 4)
   src/rcl/sim.emel         Rcl.Sim: the in-memory graph behind TestRos, as pure functions
   src/rcl/layers.emel      Rcl.Layers: the executor and Port layers, chosen from a config file
+  src/rcl/names.emel       Rcl.Names: node, topic and service names resolved as rcl does, for TestRos
   src/rcl/timing.emel      Rcl.Timing: the timing layer and `with Timing("name")` spans
   src/rcl/params.emel      Rcl.Params: parameter values, typed reads, which sections name a node
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
@@ -25,7 +26,8 @@ rclemela/
 
 1. `Rcl(executor: Events)` is the ROS context, and because it is a handler it is also the executor.
    Swap it for `Rcl(executor: WaitSet)` or `TestRos`; node code does not change.
-2. `Node(name:)` provides the current node by name; entities opened inside belong to it.
+2. `Node(name:, namespace:)` provides the current node by name; entities opened inside belong to it
+   and resolve their names in its namespace.
 3. Entities are handlers with lifetimes: `Publisher[M]`, `Subscription[M]`, `Timer`,
    `Service[Q, A]`, `Client[Q, A]`. Leaving the `with` destroys them, in the order rcl needs.
 4. There are no callbacks. A task waits on an entity (`take`, `tick`, `receive`, `call`); concurrency
@@ -47,7 +49,7 @@ import Std.Console.{Console}
 import Std.Process.{Process}
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "talker") {
+  with Process, Rcl(executor: Events), Node(name: "talker", namespace: "/") {
     console <- Console
     clock <- Clock
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
@@ -84,7 +86,7 @@ pub fn listen(chatter: use Subscribe[StringMsg]) {
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "listener") {
+  with Process, Rcl(executor: Events), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       listen(chatter)
     }
@@ -122,7 +124,7 @@ pub fn tick_talk(chatter: use Publish[StringMsg], tick: use Tick) {
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "ticker") {
+  with Process, Rcl(executor: Events), Node(name: "ticker", namespace: "/") {
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
       tick_talk(chatter, tick)
     }
@@ -160,7 +162,7 @@ pub fn ask(add: use Call[AddTwoIntsRequest, AddTwoIntsResponse], a: Int64, b: In
 }
 
 pub fn server_main() {
-  with Process, Rcl(executor: Events), Node(name: "add_two_ints_server") {
+  with Process, Rcl(executor: Events), Node(name: "add_two_ints_server", namespace: "/") {
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       serve_adds(add)
     }
@@ -168,7 +170,7 @@ pub fn server_main() {
 }
 
 pub fn client_main() {
-  with Process, Rcl(executor: Events), Node(name: "add_two_ints_client") {
+  with Process, Rcl(executor: Events), Node(name: "add_two_ints_client", namespace: "/") {
     console <- Console
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       ask(add, 2, 3) match {
@@ -276,7 +278,7 @@ pub fn fuse(
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "fusion") {
+  with Process, Rcl(executor: Events), Node(name: "fusion", namespace: "/") {
     sensors = Qos.sensor_data()
     with left = Subscription[Int32](topic: "range/left", qos: sensors), right = Subscription[Int32](topic: "range/right", qos: sensors) {
       with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)) {
@@ -317,7 +319,7 @@ inside its `with`, and read like a subscription (`src/examples/qos_watch.emel`):
 
 ```emela
 fn subscribe(executor: Executor, topic: String, qos: Qos) {
-  with Rcl(executor:), Node(name: "qos_watch") {
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
     with sub = Subscription[StringMsg](topic:, qos:) {
       with late = SubscriptionWatch[DeadlineMissed](of: sub.id()), clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
         with alive = SubscriptionWatch[LivelinessChanged](of: sub.id()), lost = SubscriptionWatch[MessageLost](of: sub.id()) {
@@ -362,8 +364,8 @@ raised with the `Faults` effect.
 Change one `with` item. Nothing else in the program, and nothing in node code, mentions the executor.
 
 ```emela
-with Process, Rcl(executor: Events), Node(name: "ticker") { ... }   # event-driven
-with Process, Rcl(executor: WaitSet), Node(name: "ticker") { ... }  # the Emela-native executor
+with Process, Rcl(executor: Events), Node(name: "ticker", namespace: "/") { ... }   # event-driven
+with Process, Rcl(executor: WaitSet), Node(name: "ticker", namespace: "/") { ... }  # the Emela-native executor
 ```
 
 - `Events` (event-driven): rmw on-new-data callbacks wake the waiting task directly from the DDS
@@ -375,6 +377,36 @@ with Process, Rcl(executor: WaitSet), Node(name: "ticker") { ... }  # the Emela-
 
 Both run node code the same way: the Emela scheduler is the executor; only the source of wake-ups
 differs.
+
+## Names and namespaces
+
+`Node(name:, namespace:)` opens a node in a namespace. `"/"` and `""` are the root, and a relative
+namespace such as `"robot"` is `/robot`. Topic and service names resolve as in rclcpp:
+
+| name in the node `talker` in `/robot` | resolves to |
+| --- | --- |
+| `chatter` | `/robot/chatter` |
+| `/chatter` | `/chatter` |
+| `~/state` | `/robot/talker/state` |
+| `{node}/x`, `{ns}/x` | `/robot/talker/x`, `/robot/x` |
+
+Launch arguments rename, move and remap the node, as in rclcpp:
+
+```sh
+./run.sh run -- talker --ros-args -r __ns:=/robot -r __node:=t2 -r chatter:=talk   # /robot/t2 on /robot/talk
+./run.sh run -- listener --ros-args -r listener:chatter:=talk                       # a rule for one node
+```
+
+- `node.name()` and `node.namespace()` of `NodeScope` give the name and namespace after remapping.
+  `Rcl.resolve_topic_name(name)` and `Rcl.resolve_service_name(name)` give the fully qualified name.
+- `Rcl` leaves resolution to rcl. TestRos resolves with `Rcl.Names`, and `Rcl.simulate_args(args, body)`
+  gives it the program's arguments, so tests see the same names. `Sim.messages(world, topic)` takes the
+  fully qualified name.
+- `./run.sh run -- names_check` resolves the cases in `src/examples/name_cases.emel` with rcl and with
+  `Rcl.Names`, and fails if either differs from the expected result. `verify.sh` runs it.
+- A `rostopic://` or `rosservice://` rule (`-r rostopic://chatter:=talk`) applies only to topics or
+  only to services. rcl still reads the deprecated bare `from:=to` outside `--ros-args`, and so does
+  TestRos.
 
 ## Choosing the executor and layers from a config
 
@@ -408,7 +440,7 @@ to the `Port` outside it, so it sees every publish, take, request and timer of e
 config = Layers.parse(fs.read_text(path))
 node match {
   "listener" -> Layers.run(config, || {
-    with Node(name: "listener") {
+    with Node(name: "listener", namespace: "/") {
       with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
         Listener.listen(chatter)
       }
@@ -482,7 +514,7 @@ import Std.Console.{Console}
 import Std.Process.{Process}
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "driver") {
+  with Process, Rcl(executor: Events), Node(name: "driver", namespace: "/") {
     console <- Console
     speed = Rcl.param("speed", default: 0.3)          # Float
     waypoints = Rcl.param("waypoints", default: [0])  # List[Int]
@@ -510,8 +542,8 @@ In the Ros layer, the same reads are `Ros.param` and `Ros.required_param`. See
   overrides it, as in rclcpp.
 - Tests give values with `Rcl.simulate_with(sections, body)`, where each section is
   `Section(node: "/**", values: [("speed", DoubleParam(0.5))])`. They can also use
-  `Ros.simulate_with(name, [("speed", DoubleParam(0.5))], body)`. A simulated node is named
-  `/name`.
+  `Ros.simulate_with(name, [("speed", DoubleParam(0.5))], body)`. A simulated node matches
+  sections on its fully qualified name, as under `Rcl`: `/name` in the root namespace.
 - Not in this stage: setting values, change events, the parameter services that `ros2 param` uses,
   and `use_sim_time`. These need the generated rcl_interfaces types (#5).
 
@@ -543,7 +575,7 @@ fn ticker_publishes_once_per_period() {
   (_, world) = Rcl.simulate(|| {
     ros <- Ros
     clock <- Clock
-    with Node(name: "ticker") {
+    with Node(name: "ticker", namespace: "/") {
       with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
         with tasks = Task.Group {
           tasks.start(|| Ticker.tick_talk(chatter, tick))
@@ -553,7 +585,7 @@ fn ticker_publishes_once_per_period() {
       }
     }
   })
-  sent: List[StringMsg] = Sim.messages(world, "chatter")
+  sent: List[StringMsg] = Sim.messages(world, "/chatter")
   assert sent == [StringMsg(data: "Hello World: 1"), StringMsg(data: "Hello World: 2"), StringMsg(data: "Hello World: 3")]
 }
 
@@ -563,7 +595,7 @@ fn listener_prints_what_it_hears() {
     Rcl.simulate(|| {
       ros <- Ros
       clock <- Clock
-      with TestConsole, Node(name: "listener") {
+      with TestConsole, Node(name: "listener", namespace: "/") {
         with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
           with tasks = Task.Group {
             tasks.start(|| Listener.listen(chatter))
@@ -582,11 +614,11 @@ fn listener_prints_what_it_hears() {
 @test
 fn add_two_ints_answers_a_client() {
   (sum, _) = Rcl.simulate(|| {
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
         with tasks = Task.Group {
           tasks.start(|| AddTwoInts.serve_adds(add))
-          with Node(name: "client") {
+          with Node(name: "client", namespace: "/") {
             with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
               AddTwoInts.ask(client, 2, 3)
             }
@@ -614,7 +646,7 @@ DDS; timers are due on virtual time and skip missed periods; delivery takes at m
 
 ```sh
 ./run.sh build                    # native build with rcl (paths as ~/rclemela/run.sh)
-./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion | param_echo
+./run.sh run -- listener          # talker | listener | ticker | add_server | add_client | fusion | param_echo | names_check
 ./run.sh run -- layered config/trace.json listener   # the node under a config (Rcl.Layers)
 ./layers.sh                       # each executor and the config errors on the rcl-linked binary
 emela test                        # native, needs neither ROS headers nor libraries

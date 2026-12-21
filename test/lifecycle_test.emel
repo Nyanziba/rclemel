@@ -65,7 +65,7 @@ fn with_node(
   ((_, world), notes) = State.run([], || {
     Rcl.simulate(|| {
       ros <- Ros
-      with Node(name: "lc") {
+      with Node(name: "lc", namespace: "/") {
         with tasks = Task.Group {
           tasks.start(|| {
             Lifecycle.run(on_transition, || {
@@ -138,7 +138,7 @@ fn the_publisher_sends_only_while_the_node_is_active() {
     [_, _, a, d, _] -> (to_int(a), to_int(d))
     _ -> (0, 0)
   }
-  sent: List[Int32] = Sim.messages(world, "out")
+  sent: List[Int32] = Sim.messages(world, "/out")
   assert List.length(sent) >= 4
   assert List.all(sent, |m| m.data >= activated && m.data <= deactivated)
 }
@@ -229,7 +229,7 @@ fn shutdown_by_label_takes_the_transition_of_the_current_state_and_events_tell_e
     set("configure")
     set("shutdown")
   })
-  events: List[TransitionEvent] = Sim.messages(world, "~/transition_event")
+  events: List[TransitionEvent] = Sim.messages(world, "/lc/transition_event")
   moves = List.map(events, |e| "#{e.start_state.label} -#{e.transition.label} [#{e.transition.id}]-> #{e.goal_state.label}")
   assert moves == [
     "unconfigured -configure [1]-> configuring",
@@ -243,7 +243,7 @@ fn shutdown_by_label_takes_the_transition_of_the_current_state_and_events_tell_e
 fn available_transitions_are_those_from_the_current_state() {
   (labels, _) = Rcl.simulate(|| {
     ros <- Ros
-    with Node(name: "lc") {
+    with Node(name: "lc", namespace: "/") {
       with tasks = Task.Group {
         tasks.start(|| Lifecycle.run(|_| Success, || ()))
         with available = Client[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_available_transitions", qos: Qos.services()) {
@@ -304,7 +304,7 @@ fn shutdown_ends_the_run_and_interrupts_a_step_and_a_body_that_still_wait() {
     Rcl.simulate(|| {
       ros <- Ros
       clock <- Clock
-      with Node(name: "lc") {
+      with Node(name: "lc", namespace: "/") {
         Lifecycle.run(stuck, || {
           with tasks = Task.Group {
             tasks.start(|| set("configure") escape { Shutdown -> () })

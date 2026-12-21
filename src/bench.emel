@@ -176,7 +176,7 @@ fn now_ns() -> Int64 {
 ## Echoes every message of bench/ping to bench/pong. `take` decodes and `publish` encodes, as in a
 ## node that reads and writes its messages.
 fn echo(executor: Executor) {
-  with Process, Rcl(executor:), Node(name: "bench_echo") {
+  with Process, Rcl(executor:), Node(name: "bench_echo", namespace: "/") {
     with ping = Subscription[Stamped](topic: PING.name, qos: qos()), pong = Publisher[Stamped](
       topic: PONG.name,
       qos: qos(),
@@ -190,7 +190,7 @@ fn echo(executor: Executor) {
 ## back to back when `rate` is 0. With `suspended`, each publish goes through `Send`, a `suspend fn`
 ## resumed on the spot (#48's V1). Prints the CPU time, wall time and RSS of the measured messages.
 fn publish(executor: Executor, size: Int, rate: Int, count: Int, warmup: Int, suspended: Bool) {
-  with Process, Rcl(executor:), Node(name: "bench_pub") {
+  with Process, Rcl(executor:), Node(name: "bench_pub", namespace: "/") {
     console <- Console
     clock <- Clock
     probe <- Probe
@@ -277,7 +277,7 @@ type Tally(
 ## and latency: the time `take` returned, after decoding, minus the send time. A message of the
 ## wrong size counts as bad and gives no latency.
 fn receive(executor: Executor, size: Int, count: Int, warmup: Int) {
-  with Process, Rcl(executor:), Node(name: "bench_sub") {
+  with Process, Rcl(executor:), Node(name: "bench_sub", namespace: "/") {
     console <- Console
     probe <- Probe
     with input = Subscription[Stamped](topic: ONEWAY, qos: qos()) {
@@ -389,7 +389,7 @@ const ROUNDS: Int = 5
 ## and of encoding alone, in ROUNDS alternating rounds as rclcpp's `bench stages` does: the median
 ## round of each.
 fn publish_cost(size: Int, iters: Int) {
-  with Process, Rcl(executor: Events), Node(name: "bench_publish_cost") {
+  with Process, Rcl(executor: Events), Node(name: "bench_publish_cost", namespace: "/") {
     console <- Console
     clock <- Clock
     msg = Stamped(

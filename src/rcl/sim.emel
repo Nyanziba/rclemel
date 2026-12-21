@@ -1,7 +1,8 @@
 # The in-memory ROS graph behind `TestRos`: pure functions over a `World` value.
 #
 # TestRos (in `Rcl`) keeps a World in `State[World]` and time in `Clock`; this module only says what
-# each operation does to the World. Topics route a publication to every subscription with the same
+# each operation does to the World. Names are resolved before they get here (TestRos, `Rcl.Names`),
+# so entities hold fully qualified names. Topics route a publication to every subscription with the same
 # name and type, keeping at most `depth` samples (KEEP_LAST drops the oldest, as DDS does). Services
 # route a request to the server with the same name, and the response back to the calling client by
 # sequence number. Timers are due on virtual time. Nothing here suspends or has effects, so the
@@ -17,6 +18,8 @@ import Std.Bytes.{Bytes}
 import Std.Map.{Map}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message}
+import Rcl.Names
+import Rcl.Names.{InvalidName, NameKind, NodeName, Rule}
 import Rcl.Qos
 import Rcl.Qos.{ManualByTopic, Qos, QosPolicy}
 import Rcl.QosEvent.{
@@ -105,7 +108,8 @@ pub type Sent(topic: String, type_name: String, cdr: Bytes, at_ms: Int64) derive
 pub opaque type World(
   next_id: Int,
   next_seq: Int64,
-  nodes: Map[Int, String],
+  nodes: Map[Int, NodeName],
+  rules: List[Rule],
   entities: Map[Int, Entity],
   inbox: Map[Int, List[Sample]],
   sent: List[Sent],
@@ -118,6 +122,7 @@ pub fn empty() -> World {
     next_id: 1,
     next_seq: 1,
     nodes: Map.empty(),
+    rules: [],
     entities: Map.empty(),
     inbox: Map.empty(),
     sent: [],
@@ -126,20 +131,36 @@ pub fn empty() -> World {
   )
 }
 
+## The world in which nodes are renamed, moved and remapped by `rules`, as if given at launch.
+pub fn with_rules(w: World, rules: List[Rule]) -> World {
+  World(rules:, ..w)
+}
+
 ## The world in which nodes see the parameter overrides `sections`, as if given at launch.
 pub fn with_overrides(w: World, sections: List[Section]) -> World {
   World(overrides: sections, ..w)
 }
 
-## The parameters the node `id` sees. A simulated node is named `/name`, in no namespace.
+## The parameters the node `id` sees, matched on its fully qualified name after remapping.
 pub fn parameters(w: World, id: Int) -> Map[String, ParamValue] {
-  name = Option.or(Map.get(w.nodes, id), "")
-  Params.resolve(w.overrides, "/#{name}")
+  Params.resolve(w.overrides, Names.fully_qualified(node_name(w, id)))
 }
 
-pub fn add_node(w: World, name: String) -> (World, Int) {
+## Opens the node `name` in `namespace`, renamed and moved by the world's rules.
+pub fn add_node(w: World, name: String, namespace: String) -> (World, Int) fails InvalidName {
+  node = Names.node_name(w.rules, name, namespace)
   id = w.next_id
-  (World(next_id: id + 1, nodes: Map.insert(w.nodes, id, name), ..w), id)
+  (World(next_id: id + 1, nodes: Map.insert(w.nodes, id, node), ..w), id)
+}
+
+## The name and namespace of node `id`.
+pub fn node_name(w: World, id: Int) -> NodeName {
+  Option.or(Map.get(w.nodes, id), NodeName(name: "", namespace: "/"))
+}
+
+## The fully qualified name that the topic or service `name` of node `id` resolves to.
+pub fn resolve(w: World, id: Int, name: String, kind: NameKind) -> String fails InvalidName {
+  Names.resolve(w.rules, name, kind, node_name(w, id))
 }
 
 ## Removes the node and the entities still open in it, as C does.
@@ -236,6 +257,7 @@ pub fn assert_liveliness(w: World, id: Int, now: Int64) -> World {
 
 ## Every subscription on `topic` loses `count` more messages (a cause an in-memory graph lacks).
 pub fn lose(w: World, topic: String, count: Int) -> World {
+  if !String.starts_with(topic, "/") { panic("Sim.lose takes a fully qualified topic, not `#{topic}`") }
   ids = Map.filter(w.entities, |_, e| e.kind == SubscriptionKind && e.name == topic) |> Map.keys
   List.fold(ids, from: w, f: |acc, sid| {
     with_entity(acc, sid, |e| Entity(sources: Sources(lost_messages: e.sources.lost_messages + count, ..e.sources), ..e))
@@ -410,8 +432,9 @@ pub fn is_shut_down(w: World) -> Bool {
   w.shutdown
 }
 
-## The CDR of every publication on `topic`, oldest first.
+## The CDR of every publication on `topic` (fully qualified, such as `/chatter`), oldest first.
 pub fn sent_on(w: World, topic: String) -> List[Bytes] {
+  if !String.starts_with(topic, "/") { panic("Sim.sent_on takes a fully qualified topic, not `#{topic}`") }
   w.sent |> List.filter(|s| s.topic == topic) |> List.map(|s| s.cdr) |> List.reverse
 }
 

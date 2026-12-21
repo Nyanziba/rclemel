@@ -21,7 +21,7 @@ fn ticker_publishes_once_per_period() {
   (_, world) = Rcl.simulate(|| {
     ros <- Ros
     clock <- Clock
-    with Node(name: "ticker") {
+    with Node(name: "ticker", namespace: "/") {
       with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
         with tasks = Task.Group {
           tasks.start(|| Ticker.tick_talk(chatter, tick))
@@ -31,7 +31,7 @@ fn ticker_publishes_once_per_period() {
       }
     }
   })
-  sent: List[StringMsg] = Sim.messages(world, "chatter")
+  sent: List[StringMsg] = Sim.messages(world, "/chatter")
   assert sent == [StringMsg(data: "Hello World: 1"), StringMsg(data: "Hello World: 2"), StringMsg(data: "Hello World: 3")]
 }
 
@@ -41,7 +41,7 @@ fn listener_prints_what_it_hears() {
     Rcl.simulate(|| {
       ros <- Ros
       clock <- Clock
-      with TestConsole, Node(name: "listener") {
+      with TestConsole, Node(name: "listener", namespace: "/") {
         with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
           with tasks = Task.Group {
             tasks.start(|| Listener.listen(chatter))
@@ -60,11 +60,11 @@ fn listener_prints_what_it_hears() {
 @test
 fn add_two_ints_answers_a_client() {
   (sum, _) = Rcl.simulate(|| {
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
         with tasks = Task.Group {
           tasks.start(|| AddTwoInts.serve_adds(add))
-          with Node(name: "client") {
+          with Node(name: "client", namespace: "/") {
             with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
               AddTwoInts.ask(client, 2, 3)
             }
@@ -79,7 +79,7 @@ fn add_two_ints_answers_a_client() {
 @test
 fn a_client_without_a_server_times_out() {
   (sum, _) = Rcl.simulate(|| {
-    with Node(name: "client") {
+    with Node(name: "client", namespace: "/") {
       with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "nobody", qos: Qos.services()) {
         AddTwoInts.ask(client, 2, 3)
       }
@@ -93,7 +93,7 @@ fn fusion_publishes_the_nearest_reading_on_each_tick() {
   (_, world) = Rcl.simulate(|| {
     ros <- Ros
     clock <- Clock
-    with Node(name: "fusion") {
+    with Node(name: "fusion", namespace: "/") {
       q = Qos.sensor_data()
       with left = Subscription[Int32](topic: "l", qos: q), right = Subscription[Int32](topic: "r", qos: q) {
         with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "out", qos: q) {
@@ -113,7 +113,7 @@ fn fusion_publishes_the_nearest_reading_on_each_tick() {
       }
     }
   })
-  out: List[Int32] = Sim.messages(world, "out")
+  out: List[Int32] = Sim.messages(world, "/out")
   assert out == [Int32(data: 300), Int32(data: 200)]
 }
 
@@ -123,7 +123,7 @@ fn a_guard_wakes_its_waiter_and_keeps_early_triggers_as_one() {
     Rcl.simulate(|| {
       clock <- Clock
       st <- State[List[String]]
-      with Node(name: "guarded"), guard = GuardCondition {
+      with Node(name: "guarded", namespace: "/"), guard = GuardCondition {
         guard.trigger()
         guard.trigger()
         guard.wait()
@@ -150,7 +150,7 @@ fn a_wait_on_a_guard_fails_with_shutdown_once_the_context_shuts_down() {
   (ended, _) = Rcl.simulate(|| {
     ros <- Ros
     clock <- Clock
-    with Node(name: "guarded"), guard = GuardCondition {
+    with Node(name: "guarded", namespace: "/"), guard = GuardCondition {
       with tasks = Task.Group {
         tasks.start(|| {
           clock.sleep(10)
@@ -172,7 +172,7 @@ fn a_wait_on_a_guard_fails_with_shutdown_once_the_context_shuts_down() {
 fn a_filtered_subscription_on_testros_gets_every_message_and_says_it_is_not_filtered() {
   (got, _) = Rcl.simulate(|| {
     clock <- Clock
-    with Node(name: "listener") {
+    with Node(name: "listener", namespace: "/") {
       above_five = ContentFilter(expression: "data > %0", parameters: ["5"])
       with numbers = FilteredSubscription[Int32](topic: "numbers", qos: Qos.keep_last(10), filter: above_five), feed = Publisher[Int32](topic: "numbers", qos: Qos.keep_last(10)) {
         List.each([4, 6], |n| feed.publish(Int32(data: n)))

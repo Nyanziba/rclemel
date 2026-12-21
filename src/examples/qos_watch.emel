@@ -98,7 +98,7 @@ fn limit(ms: Int) -> Qos.Limit {
 
 fn subscribe(executor: Executor, topic: String, qos: Qos, watch_after_ms: Int, close_first: Bool) {
   clock <- Clock
-  with Rcl(executor:), Node(name: "qos_watch") {
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
     with sub = Subscription[StringMsg](topic:, qos:) {
       if close_first {
         with _clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) { () }
@@ -117,7 +117,7 @@ fn subscribe(executor: Executor, topic: String, qos: Qos, watch_after_ms: Int, c
 
 fn subscribe_idle(executor: Executor, topic: String, qos: Qos, close_watcher: Bool) {
   console <- Console
-  with Rcl(executor:), Node(name: "qos_watch") {
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
     with sub = Subscription[StringMsg](topic:, qos:) {
       if close_watcher {
         with _clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) { () }
@@ -133,7 +133,7 @@ fn subscribe_idle(executor: Executor, topic: String, qos: Qos, close_watcher: Bo
 
 fn subscribe_unread(executor: Executor, topic: String, qos: Qos) {
   console <- Console
-  with Rcl(executor:), Node(name: "qos_watch") {
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
     with sub = Subscription[StringMsg](topic:, qos:) {
       with clash = SubscriptionWatch[IncompatibleQos](of: sub.id()) {
         Rcl.each_event(clash, |e| console.print_line("emela requested incompatible qos total #{e.total} policy #{e.policy}"))
@@ -143,7 +143,7 @@ fn subscribe_unread(executor: Executor, topic: String, qos: Qos) {
 }
 
 fn publish(executor: Executor, topic: String, qos: Qos, period_ms: Int) {
-  with Rcl(executor:), Node(name: "qos_watch") {
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
     with out = Publisher[StringMsg](topic:, qos:) {
       with late = PublisherWatch[DeadlineMissed](of: out.id()), clash = PublisherWatch[IncompatibleQos](of: out.id()) {
         with lost = PublisherWatch[LivelinessLost](of: out.id()) {
@@ -163,7 +163,7 @@ fn publish(executor: Executor, topic: String, qos: Qos, period_ms: Int) {
 
 fn publish_closed(executor: Executor, topic: String, qos: Qos, period_ms: Int) {
   console <- Console
-  with Rcl(executor:), Node(name: "qos_watch") {
+  with Rcl(executor:), Node(name: "qos_watch", namespace: "/") {
     with out = Publisher[StringMsg](topic:, qos:) {
       with late = PublisherWatch[DeadlineMissed](of: out.id()) {
         with _clash = PublisherWatch[IncompatibleQos](of: out.id()) { () }

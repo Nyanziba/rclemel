@@ -22,7 +22,7 @@ pub fn tick_talk(chatter: use Publish[StringMsg], tick: use Tick) {
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "ticker") {
+  with Process, Rcl(executor: Events), Node(name: "ticker", namespace: "/") {
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
       tick_talk(chatter, tick)
     }

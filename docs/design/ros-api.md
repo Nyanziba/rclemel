@@ -67,7 +67,7 @@ fn it_steers_from_the_newest_pose_and_notices_turtlesim_come_and_go() {
       Ros.simulate("emela_turtle", || {
         clock <- Clock
         TurtleRos.node()
-        with Node(name: "turtlesim"), turtlesim = Publisher[Pose](topic: POSE.name, qos: POSE.qos) {
+        with Node(name: "turtlesim", namespace: "/"), turtlesim = Publisher[Pose](topic: POSE.name, qos: POSE.qos) {
           clock.sleep(150)
           turtlesim.publish(pose(5.0, 5.0, 0.0))
           clock.sleep(100)
@@ -155,7 +155,7 @@ one reader and one writer. The same name with another QoS is another reader and 
 `Rcl.simulate(|| serve(name, body))`. `serve` is the same code in both:
 
 ```emela
-with Node(name:) {
+with Node(name:, namespace: "/") {
   State.run(empty(), || {
     ros <- Rcl.Ros
     with Task.Group {

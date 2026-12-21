@@ -118,11 +118,11 @@ fn a_trace_inside_a_dropping_layer_sees_everything_the_node_sends() {
 fn a_service_call_goes_through_the_trace() {
   ((sum, _), err) = State.run(StderrText(text: ""), || with TestStderr {
     Layers.simulate([Trace(tag: "t")], || {
-      with Node(name: "server") {
+      with Node(name: "server", namespace: "/") {
         with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
           with tasks = Task.Group {
             tasks.start(|| AddTwoInts.serve_adds(add))
-            with Node(name: "client") {
+            with Node(name: "client", namespace: "/") {
               with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
                 AddTwoInts.ask(client, 2, 3)
               }
@@ -141,7 +141,7 @@ fn a_service_call_goes_through_the_trace() {
 
 fn send_and_hear() -> List[String] fails Shutdown | RclError | CdrError {
   clock <- Clock
-  with Node(name: "scan") {
+  with Node(name: "scan", namespace: "/") {
     with sub = Subscription[StringMsg](topic: "/scan", qos: Qos.keep_last(10)) {
       with out = Publisher[StringMsg](topic: "/scan", qos: Qos.keep_last(10)) {
         List.each(["m1", "m2", "m3", "m4"], |m| out.publish(StringMsg(data: m)))
@@ -176,9 +176,19 @@ handler DropEverySecond: Port {
     if n % 2 == 0 { () } else { outer.publish(slot, cdr) }
   }
 
-  fn open_node(name) {
+  fn open_node(name, namespace) {
     outer <- Port
-    outer.open_node(name)
+    outer.open_node(name, namespace)
+  }
+
+  fn node_name(node) {
+    outer <- Port
+    outer.node_name(node)
+  }
+
+  fn resolve_name(node, name, kind) {
+    outer <- Port
+    outer.resolve_name(node, name, kind)
   }
 
   fn close_node(node) {

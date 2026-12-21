@@ -5,7 +5,7 @@
 #   with Process {
 #     fs <- FileSystem
 #     config = Layers.parse(fs.read_text("run.json"))
-#     Layers.run(config, || with Node(name: "listener"), chatter = Subscription[StringMsg](...) {
+#     Layers.run(config, || with Node(name: "listener", namespace: "/"), chatter = Subscription[StringMsg](...) {
 #       Listener.listen(chatter)
 #     })
 #   }
@@ -186,9 +186,9 @@ fn nest[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait,
 pub handler Tracer(tag: String): Port {
   init(tag: String) { Self(tag:) }
 
-  fn open_node(name) {
+  fn open_node(name, namespace) {
     outer <- Port
-    node = outer.open_node(name)
+    node = outer.open_node(name, namespace)
     note(self.tag, "open_node #{name}")
     node
   }
@@ -312,6 +312,16 @@ pub handler Tracer(tag: String): Port {
   fn parameters(node) {
     outer <- Port
     outer.parameters(node)
+  }
+
+  fn node_name(node) {
+    outer <- Port
+    outer.node_name(node)
+  }
+
+  fn resolve_name(node, name, kind) {
+    outer <- Port
+    outer.resolve_name(node, name, kind)
   }
 
   fn trigger(slot) {

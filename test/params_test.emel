@@ -96,8 +96,8 @@ fn each_node_sees_the_sections_that_name_it_the_later_winning() {
   ]
   (_, speeds) = State.run([], || {
     Rcl.simulate_with(sections, || {
-      with Node(name: "slow") { note_speed("slow") }
-      with Node(name: "fast") { note_speed("fast") }
+      with Node(name: "slow", namespace: "/") { note_speed("slow") }
+      with Node(name: "fast", namespace: "/") { note_speed("fast") }
     })
   })
   assert speeds == [("slow", 1.0), ("fast", 2.0)]

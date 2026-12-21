@@ -362,8 +362,11 @@ void rclem_context_shutdown(void *ctx);
 bool rclem_context_is_shutdown(void *ctx);
 void rclem_context_park(void *ctx, em_task *task);
 
-int64_t rclem_node_open(void *ctx, const char *name);
+int64_t rclem_node_open(void *ctx, const char *name, const char *namespace_);
 void rclem_node_close(int64_t node);
+char *rclem_node_name(int64_t node);
+char *rclem_node_namespace(int64_t node);
+char *rclem_node_resolve_name(int64_t node, const char *name, bool is_service);
 em_bytes rclem_node_params(int64_t node);
 
 int64_t rclem_publisher_open(int64_t node, const char *topic, const char *type_name, int32_t history,

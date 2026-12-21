@@ -34,7 +34,7 @@ fn a_late_lidar_misses_the_deadline_a_cheap_one_is_incompatible_and_losses_are_r
       SCAN.on_deadline_missed(|e| note("missed #{e.total} +#{e.change} at #{now_ms()}"))
       SCAN.on_incompatible_qos(|e| note("incompatible #{e.policy}"))
       SCAN.on_message_lost(|e| note("lost #{e.change}"))
-      with Node(name: "lidar") {
+      with Node(name: "lidar", namespace: "/") {
         with lidar = Publisher[StringMsg](topic: SCAN.name, qos: SCAN.qos) {
           clock.sleep(50)
           lidar.publish(StringMsg(data: "a"))
@@ -42,12 +42,12 @@ fn a_late_lidar_misses_the_deadline_a_cheap_one_is_incompatible_and_losses_are_r
         }
       }
       clock.sleep(30)
-      with Node(name: "cheap") {
+      with Node(name: "cheap", namespace: "/") {
         with cheap = Publisher[StringMsg](topic: SCAN.name, qos: Qos.best_effort(SCAN.qos)) {
           clock.sleep(5)
         }
       }
-      faults.lose_messages(SCAN.name, 3)
+      faults.lose_messages("/#{SCAN.name}", 3)
       clock.sleep(5)
       Ros.shutdown()
     })

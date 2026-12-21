@@ -24,14 +24,14 @@ pub fn main(path: String, node: String) {
   config = Layers.parse(fs.read_text(path))
   node match {
     "listener" -> Layers.run(config, || {
-      with Node(name: "listener") {
+      with Node(name: "listener", namespace: "/") {
         with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
           Listener.listen(chatter)
         }
       }
     })
     "ticker" -> Layers.run(config, || {
-      with Node(name: "ticker") {
+      with Node(name: "ticker", namespace: "/") {
         with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
           Ticker.tick_talk(chatter, tick)
         }
@@ -46,7 +46,7 @@ pub fn main(path: String, node: String) {
 fn echo() {
   clock <- Clock
   console <- Console
-  with Node(name: "echo") {
+  with Node(name: "echo", namespace: "/") {
     with heard = Subscription[StringMsg](topic: "layers_echo", qos: Qos.keep_last(10)) {
       with out = Publisher[StringMsg](topic: "layers_echo", qos: Qos.keep_last(10)) {
         clock.sleep(500)
@@ -74,7 +74,7 @@ const BURST: Int = 500
 fn bench() {
   clock <- Clock
   console <- Console
-  with SteadyStopwatch, Node(name: "timing_bench") {
+  with SteadyStopwatch, Node(name: "timing_bench", namespace: "/") {
     watch <- Stopwatch
     with sub = Subscription[StringMsg](topic: "timing_bench", qos: Qos.keep_last(BURST)) {
       with out = Publisher[StringMsg](topic: "timing_bench", qos: Qos.keep_last(BURST)) {

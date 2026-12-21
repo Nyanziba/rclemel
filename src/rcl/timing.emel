@@ -156,11 +156,11 @@ const DIAGNOSTIC_ARRAY: String = "diagnostic_msgs/msg/DiagnosticArray"
 handler TimingLayer(topic: String, period_ns: Int64): Port + Measure {
   init(topic: String, period_ns: Int64) { Self(topic:, period_ns:) }
 
-  fn open_node(name) {
+  fn open_node(name, namespace) {
     outer <- Port
     st <- State[Timings]
     watch <- Stopwatch
-    node = outer.open_node(name)
+    node = outer.open_node(name, namespace)
     t = st.get()
     out = t.out match {
       Some(o) -> Some(o)
@@ -297,6 +297,16 @@ handler TimingLayer(topic: String, period_ns: Int64): Port + Measure {
   fn parameters(node) {
     outer <- Port
     outer.parameters(node)
+  }
+
+  fn node_name(node) {
+    outer <- Port
+    outer.node_name(node)
+  }
+
+  fn resolve_name(node, name, kind) {
+    outer <- Port
+    outer.resolve_name(node, name, kind)
   }
 
   fn trigger(slot) {

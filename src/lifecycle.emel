@@ -1,6 +1,6 @@
 # Lifecycle: managed nodes, as rclcpp_lifecycle has them.
 #
-#   with Process, Rcl(executor: Events), Node(name: "lc_talker") {
+#   with Process, Rcl(executor: Events), Node(name: "lc_talker", namespace: "/") {
 #     Lifecycle.run(|_step| Success, || {
 #       with chatter = LifecyclePublisher[StringMsg](topic: "lifecycle_chatter", qos: Qos.keep_last(10)) {
 #         ...

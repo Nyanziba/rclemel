@@ -42,7 +42,7 @@ pub fn drive(pose: use Subscribe[Pose], tick: use Tick, cmd: use Publish[Twist])
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "emela_turtle") {
+  with Process, Rcl(executor: Events), Node(name: "emela_turtle", namespace: "/") {
     with pose = Subscription[Pose](topic: "/turtle1/pose", qos: Qos.keep_last(10)), cmd = Publisher[Twist](topic: "/turtle1/cmd_vel", qos: Qos.keep_last(10)) {
       with tick = Timer(period: Duration.milliseconds(100)) {
         drive(pose, tick, cmd)
