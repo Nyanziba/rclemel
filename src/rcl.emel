@@ -31,11 +31,16 @@
 import Std.Bytes.{Bytes}
 import Std.Clock.{Clock, TestClock}
 import Std.Duration.{Duration}
+import Std.Dynamic
+import Std.Dynamic.{DecodeError, Dynamic}
 import Std.Instant.{Instant}
+import Std.Json
+import Std.Json.{SyntaxError}
 import Std.Map.{Map}
 import Std.Process.{Args}
 import Std.State.{State}
 import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.JsonCodec.{JsonCodec}
 import Rcl.Params
 import Rcl.Params.{MissingParam, ParamType, ParamTypeMismatch, ParamValue, Section}
 import Rcl.Qos.{Qos}
@@ -96,7 +101,7 @@ pub enum Executor {
   ## The Emela-native executor: one C thread runs `rcl_wait` over the entities that tasks are waiting
   ## on, and timers are rcl timers. Works with every RMW, wakes on sub-millisecond timers.
   WaitSet
-}
+} derive Eq, Show
 
 ## The ROS context as the program sees it.
 pub effect Ros {
@@ -119,7 +124,7 @@ pub effect NodeScope {
 }
 
 ## A node of the context. Opaque outside this module.
-pub opaque type NodeId(raw: Int64)
+pub opaque type NodeId(raw: Int64) derive Eq
 
 # ---- Entities ----
 
@@ -218,7 +223,7 @@ pub effect Call[Q, A] {
 
 ## An entity of the context: a generation-tagged index into the C slot table (never a pointer, so a
 ## stale handle is caught instead of read), or an id of the simulated world.
-pub opaque type Slot(raw: Int64) derive Eq
+pub opaque type Slot(raw: Int64) derive Eq, Show
 
 pub enum Spec {
   PublisherSpec(topic: String, type_name: String, qos: Qos)
@@ -1470,3 +1475,344 @@ fn store(w: World) -> () uses { State[World] } {
   st <- State[World]
   st.set(w)
 }
+
+# ---- Rosbridge: the context for the js target in a browser ----
+
+@external
+type Bridge
+
+## A ROS context over rosbridge v2 (JSON over WebSocket), for node code on the js target: in a
+## browser, or on Node 22 and later. The same entity handlers and node code run on it as on `Rcl`;
+## messages cross as JSON, converted from and to CDR by `codecs` (`Rcl.JsonCodec`), one per message type
+## the node uses (a service needs its `_Request` and `_Response`). Opening an entity whose type has no
+## codec fails with RclError. Over rosbridge, nodes are only scopes (the graph sees the rosbridge
+## node), QoS is the depth and whether it is transient local, `matched` fails, `taken_at` is None,
+## and a client's server counts as ready (a call to a missing service fails with rosbridge's error).
+## A node has no parameter overrides, and a content filter is not applied (`is_filtered` is False).
+## Shutdown is `ros.shutdown()` or `shutdownAll()` of `rcl/rosbridge.mjs` (what a page's Stop button
+## calls). If rosbridge closes the connection, waits and later operations fail with RclError, and
+## `wait_for_shutdown` returns. Two services of one name on one connection are refused (rosbridge
+## keeps one per name).
+pub handler Rosbridge(bridge: Bridge, codecs: Map[String, JsonCodec]): Ros + Port + Wait {
+  init(url: String, codecs: List[JsonCodec]) {
+    bridge = bridge_connect(url)
+    message = bridge_connect_error(bridge)
+    if message != "" { fail RclError(message:) }
+    Self(bridge:, codecs: Map.from_list(List.map(codecs, |c| (c.type_name, c))))
+  }
+
+  release { bridge_close(self.bridge) }
+
+  fn shutdown() { bridge_shutdown(self.bridge) }
+
+  fn is_shutdown() { bridge_is_shutdown(self.bridge) }
+
+  suspend fn wait_for_shutdown(resume) {
+    _ = bridge_park_shutdown(self.bridge)
+    resume(())
+  }
+
+  fn open_node(_name) {
+    bridge_check(self.bridge, bridge_status(self.bridge))
+    NodeId(raw: bridge_node_open(self.bridge))
+  }
+
+  fn close_node(node) { bridge_node_close(self.bridge, node.raw) }
+
+  fn open(node, spec) {
+    b = self.bridge
+    bridge_check(b, bridge_status(b))
+    raw = spec match {
+      PublisherSpec(topic:, type_name:, qos:) -> {
+        _ = codec_named(self.codecs, type_name)
+        bridge_entity_open(b, node.raw, BRIDGE_PUBLISHER, topic, type_name, Qos.depth(qos), latched(qos))
+      }
+      SubscriptionSpec(topic:, type_name:, qos:) -> {
+        _ = codec_named(self.codecs, type_name)
+        bridge_entity_open(b, node.raw, BRIDGE_SUBSCRIPTION, topic, type_name, Qos.depth(qos), False)
+      }
+      FilteredSubscriptionSpec(topic:, type_name:, qos:, ..) -> {
+        _ = codec_named(self.codecs, type_name)
+        bridge_entity_open(b, node.raw, BRIDGE_SUBSCRIPTION, topic, type_name, Qos.depth(qos), False)
+      }
+      ServiceSpec(name:, type_name:, qos:) -> {
+        _ = request_codec(self.codecs, type_name)
+        _ = response_codec(self.codecs, type_name)
+        bridge_entity_open(b, node.raw, BRIDGE_SERVICE, name, type_name, Qos.depth(qos), False)
+      }
+      ClientSpec(name:, type_name:, qos:) -> {
+        _ = request_codec(self.codecs, type_name)
+        _ = response_codec(self.codecs, type_name)
+        bridge_entity_open(b, node.raw, BRIDGE_CLIENT, name, type_name, Qos.depth(qos), False)
+      }
+      TimerSpec(period_ms:) -> bridge_timer_open(b, node.raw, period_ms)
+      GuardSpec -> bridge_guard_open(b, node.raw)
+      EventSpec(..) -> fail RclError(message: "rosbridge does not report QoS events")
+    }
+    if raw == 0 { bridge_raise(b, bridge_status(b)) }
+    Slot(raw:)
+  }
+
+  fn close(slot) { bridge_slot_close(self.bridge, slot.raw) }
+
+  fn publish(slot, cdr) {
+    b = self.bridge
+    bridge_check(b, bridge_status(b))
+    json = to_json(codec_named(self.codecs, slot_type(b, slot)), cdr)
+    bridge_check(b, bridge_publish(b, slot.raw, json))
+  }
+
+  fn take(slot, _capped) {
+    b = self.bridge
+    text = bridge_take(b, slot.raw)
+    if text == "" {
+      bridge_check(b, bridge_take_status(b))
+      None
+    } else {
+      Some(from_json(codec_named(self.codecs, slot_type(b, slot)), parse(text)))
+    }
+  }
+
+  fn take_request(slot) {
+    b = self.bridge
+    text = bridge_take_request(b, slot.raw)
+    if text == "" {
+      bridge_check(b, bridge_take_status(b))
+      None
+    } else {
+      (id, args) = pair(text)
+      header = Bytes.encode_utf8(Dynamic.string(id) escape { DecodeError(expected:, actual: _, path: _) -> fail RclError(message: "rosbridge sent a request id that is not #{expected}") })
+      Some((header, from_json(request_codec(self.codecs, slot_type(b, slot)), args)))
+    }
+  }
+
+  fn send_response(slot, header, cdr) {
+    b = self.bridge
+    id = Option.or(Bytes.decode_utf8(header), "")
+    json = to_json(response_codec(self.codecs, slot_type(b, slot)), cdr)
+    bridge_check(b, bridge_send_response(b, slot.raw, id, json))
+  }
+
+  fn send_request(slot, cdr) {
+    b = self.bridge
+    json = to_json(request_codec(self.codecs, slot_type(b, slot)), cdr)
+    seq = bridge_send_request(b, slot.raw, json)
+    if seq < 0 { bridge_raise(b, bridge_take_status(b)) }
+    seq
+  }
+
+  fn take_response(slot, seq) {
+    b = self.bridge
+    text = bridge_take_response(b, slot.raw, seq)
+    if text == "" {
+      bridge_check(b, bridge_take_status(b))
+      None
+    } else {
+      (ok, values) = pair(text)
+      if ok == Dynamic.Bool(True) {
+        Some(from_json(response_codec(self.codecs, slot_type(b, slot)), values))
+      } else {
+        fail RclError(message: "rosbridge: #{Json.to_string(values)}")
+      }
+    }
+  }
+
+  fn fire(slot) {
+    b = self.bridge
+    expected_ms = bridge_timer_fire(b, slot.raw)
+    if expected_ms < 0 {
+      bridge_check(b, bridge_take_status(b))
+      None
+    } else {
+      Some(TimerEvent(expected_ns: expected_ms * 1000000, actual_ns: bridge_timer_actual(b, slot.raw) * 1000000))
+    }
+  }
+
+  fn cancel_timer(slot) { bridge_timer_cancel(self.bridge, slot.raw) }
+
+  fn reset_timer(slot) { bridge_timer_reset(self.bridge, slot.raw) }
+
+  fn server_ready(_slot) { True }
+
+  fn matched(_slot) { fail RclError(message: "rosbridge does not report matched peers") }
+
+  fn taken_at(_slot) { None }
+
+  fn take_event(_slot) { None }
+
+  fn assert_liveliness(_slot) { fail RclError(message: "rosbridge cannot assert liveliness") }
+
+  # No `--ros-args` reach a page: a node has no parameter overrides, so `Ros.param` gives defaults.
+  fn parameters(_node) { Map.empty() }
+
+  fn trigger(slot) { bridge_check(self.bridge, bridge_guard_trigger(self.bridge, slot.raw)) }
+
+  fn take_trigger(slot) {
+    b = self.bridge
+    got = bridge_guard_take(b, slot.raw)
+    if got < 0 { bridge_raise(b, bridge_take_status(b)) }
+    got == 1
+  }
+
+  # rosbridge has no content filters: a filtered subscription gets every message and says so.
+  fn filtered(_slot) { False }
+
+  suspend fn wait(slot, key, resume) {
+    bridge_check(self.bridge, bridge_park(self.bridge, slot.raw, key))
+    resume(())
+  }
+
+  suspend fn wait_server(_slot, resume) {
+    bridge_check(self.bridge, bridge_status(self.bridge))
+    resume(())
+  }
+}
+
+# Entity kinds shared with rcl/rosbridge.mjs.
+const BRIDGE_PUBLISHER: Int = 0
+const BRIDGE_SUBSCRIPTION: Int = 1
+const BRIDGE_SERVICE: Int = 2
+const BRIDGE_CLIENT: Int = 3
+
+fn latched(q: Qos) -> Bool { Qos.durability_code(q) == 1 }
+
+fn bridge_raise(b: Bridge, status: Int) -> Never fails Shutdown | RclError {
+  if status == SHUTDOWN { fail Shutdown } else { fail RclError(message: bridge_last_error(b)) }
+}
+
+fn bridge_check(b: Bridge, status: Int) -> () fails Shutdown | RclError {
+  if status == SHUTDOWN || status == ERROR { bridge_raise(b, status) }
+}
+
+fn slot_type(b: Bridge, slot: Slot) -> String fails RclError {
+  t = bridge_slot_type(b, slot.raw)
+  if t == "" { fail RclError(message: "stale entity handle") }
+  t
+}
+
+fn codec_named(codecs: Map[String, JsonCodec], type_name: String) -> JsonCodec fails RclError {
+  Map.get(codecs, type_name) match {
+    Some(c) -> c
+    None -> fail RclError(message: "no JSON codec for #{type_name}: add JsonCodec.of its type name to the codecs of Rosbridge")
+  }
+}
+
+fn request_codec(codecs: Map[String, JsonCodec], service_type: String) -> JsonCodec fails RclError {
+  codec_named(codecs, "#{service_type}_Request")
+}
+
+fn response_codec(codecs: Map[String, JsonCodec], service_type: String) -> JsonCodec fails RclError {
+  codec_named(codecs, "#{service_type}_Response")
+}
+
+## CDR that this process encoded, as JSON text. A CdrError here is a codec that disagrees with itself.
+fn to_json(c: JsonCodec, cdr: Bytes) -> String fails RclError {
+  f = c.to_json
+  Json.to_string(f(cdr) escape { CdrError(reason:) -> fail RclError(message: "#{c.type_name}: #{reason}") })
+}
+
+fn from_json(c: JsonCodec, json: Dynamic) -> Bytes fails RclError {
+  f = c.from_json
+  f(json) escape { DecodeError(expected:, actual: _, path: _) -> fail RclError(message: "rosbridge sent a #{c.type_name} with a field that is not #{expected}") }
+}
+
+fn parse(text: String) -> Dynamic fails RclError {
+  Json.parse(text) escape { SyntaxError(message:, offset: _) -> fail RclError(message: "rosbridge sent JSON that does not parse: #{message}") }
+}
+
+## `[a, b]` from rcl/rosbridge.mjs.
+fn pair(text: String) -> (Dynamic, Dynamic) fails RclError {
+  Dynamic.items(parse(text), 2) escape { DecodeError(expected: _, actual: _, path: _) -> fail RclError(message: "rosbridge.mjs gave no pair") } match {
+    [a, b] -> (a, b)
+    _ -> fail RclError(message: "rosbridge.mjs gave no pair")
+  }
+}
+
+# ---- rcl/rosbridge.mjs ----
+
+@external(js, "./rcl/rosbridge.mjs", "connect")
+suspend fn bridge_connect(url: String) -> Bridge
+
+@external(js, "./rcl/rosbridge.mjs", "connectError")
+fn bridge_connect_error(b: Bridge) -> String
+
+@external(js, "./rcl/rosbridge.mjs", "lastError")
+fn bridge_last_error(b: Bridge) -> String
+
+@external(js, "./rcl/rosbridge.mjs", "status")
+fn bridge_status(b: Bridge) -> Int
+
+@external(js, "./rcl/rosbridge.mjs", "close")
+fn bridge_close(b: Bridge) -> ()
+
+@external(js, "./rcl/rosbridge.mjs", "shutdown")
+fn bridge_shutdown(b: Bridge) -> ()
+
+@external(js, "./rcl/rosbridge.mjs", "isShutdown")
+fn bridge_is_shutdown(b: Bridge) -> Bool
+
+@external(js, "./rcl/rosbridge.mjs", "parkShutdown")
+suspend fn bridge_park_shutdown(b: Bridge) -> Int
+
+@external(js, "./rcl/rosbridge.mjs", "nodeOpen")
+fn bridge_node_open(b: Bridge) -> Int64
+
+@external(js, "./rcl/rosbridge.mjs", "nodeClose")
+fn bridge_node_close(b: Bridge, node: Int64) -> ()
+
+@external(js, "./rcl/rosbridge.mjs", "entityOpen")
+fn bridge_entity_open(b: Bridge, node: Int64, kind: Int, name: String, type_name: String, depth: Int, latch: Bool) -> Int64
+
+@external(js, "./rcl/rosbridge.mjs", "timerOpen")
+fn bridge_timer_open(b: Bridge, node: Int64, period_ms: Int64) -> Int64
+
+@external(js, "./rcl/rosbridge.mjs", "slotClose")
+fn bridge_slot_close(b: Bridge, slot: Int64) -> ()
+
+@external(js, "./rcl/rosbridge.mjs", "slotType")
+fn bridge_slot_type(b: Bridge, slot: Int64) -> String
+
+@external(js, "./rcl/rosbridge.mjs", "publish")
+fn bridge_publish(b: Bridge, slot: Int64, json: String) -> Int
+
+@external(js, "./rcl/rosbridge.mjs", "take")
+fn bridge_take(b: Bridge, slot: Int64) -> String
+
+@external(js, "./rcl/rosbridge.mjs", "takeStatus")
+fn bridge_take_status(b: Bridge) -> Int
+
+@external(js, "./rcl/rosbridge.mjs", "takeRequest")
+fn bridge_take_request(b: Bridge, slot: Int64) -> String
+
+@external(js, "./rcl/rosbridge.mjs", "sendResponse")
+fn bridge_send_response(b: Bridge, slot: Int64, id: String, json: String) -> Int
+
+@external(js, "./rcl/rosbridge.mjs", "sendRequest")
+fn bridge_send_request(b: Bridge, slot: Int64, json: String) -> Int64
+
+@external(js, "./rcl/rosbridge.mjs", "takeResponse")
+fn bridge_take_response(b: Bridge, slot: Int64, seq: Int64) -> String
+
+@external(js, "./rcl/rosbridge.mjs", "guardOpen")
+fn bridge_guard_open(b: Bridge, node: Int64) -> Int64
+
+@external(js, "./rcl/rosbridge.mjs", "guardTrigger")
+fn bridge_guard_trigger(b: Bridge, slot: Int64) -> Int
+
+@external(js, "./rcl/rosbridge.mjs", "guardTake")
+fn bridge_guard_take(b: Bridge, slot: Int64) -> Int
+
+@external(js, "./rcl/rosbridge.mjs", "timerFire")
+fn bridge_timer_fire(b: Bridge, slot: Int64) -> Int64
+
+@external(js, "./rcl/rosbridge.mjs", "timerActual")
+fn bridge_timer_actual(b: Bridge, slot: Int64) -> Int64
+
+@external(js, "./rcl/rosbridge.mjs", "timerCancel")
+fn bridge_timer_cancel(b: Bridge, slot: Int64) -> ()
+
+@external(js, "./rcl/rosbridge.mjs", "timerReset")
+fn bridge_timer_reset(b: Bridge, slot: Int64) -> ()
+
+@external(js, "./rcl/rosbridge.mjs", "park")
+suspend fn bridge_park(b: Bridge, slot: Int64, key: Int64) -> Int

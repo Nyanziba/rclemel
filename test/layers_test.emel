@@ -1,0 +1,283 @@
+# Rcl.Layers on TestRos: the config parses into the closed Config or fails with a typed error, `run`
+# stacks the layers from the outside in, and where a trace sits relative to a dropping layer decides
+# what it sees.
+
+import Examples.AddTwoInts
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import Rcl.{Client, Node, Port, Publisher, RclError, Service, Shutdown, Subscription, WaitSet}
+import Rcl.Layers
+import Rcl.Layers.{Config, Real, Simulated, Trace, UnknownExecutor, UnknownField, UnknownLayer}
+import Rcl.Interface.{CdrError}
+import Rcl.Qos
+import Rcl.Timing.{ClockStopwatch}
+import Rcl.Sim
+import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
+import Std.Dynamic.{DecodeError}
+import Std.Process.{StderrText, TestStderr}
+import Std.State.{State}
+import Std.Task.{Task}
+
+@test
+fn a_config_lists_its_layers_from_the_outside_in() {
+  config = Layers.parse("{\"executor\": \"waitset\", \"layers\": [{\"trace\": {}}, {\"trace\": {\"tag\": \"wire\"}}]}")
+  assert config == Config(base: Real(executor: WaitSet), layers: [Trace(tag: "trace"), Trace(tag: "wire")])
+}
+
+@test
+fn layers_default_to_none() {
+  assert Layers.parse("{\"executor\": \"test\"}") == Config(base: Simulated, layers: [])
+}
+
+@test
+fn an_unknown_layer_fails_with_its_name() {
+  outcome = {
+    Layers.parse("{\"executor\": \"events\", \"layers\": [{\"record\": {\"path\": \"run.trace\"}}]}")
+    "parsed"
+  } escape {
+    UnknownLayer(name:) -> "unknown layer #{name}"
+  }
+  assert outcome == "unknown layer record"
+}
+
+@test
+fn an_unknown_executor_fails_with_its_name() {
+  outcome = {
+    Layers.parse("{\"executor\": \"static\"}")
+    "parsed"
+  } escape {
+    UnknownExecutor(name:) -> "unknown executor #{name}"
+  }
+  assert outcome == "unknown executor static"
+}
+
+@test
+fn a_layer_with_two_keys_is_rejected() {
+  outcome = {
+    Layers.parse("{\"executor\": \"events\", \"layers\": [{\"trace\": {}, \"drop\": {}}]}")
+    "parsed"
+  } escape {
+    DecodeError(..) -> "rejected"
+  }
+  assert outcome == "rejected"
+}
+
+@test
+fn a_misspelled_key_fails_with_its_name() {
+  outcome = {
+    Layers.parse("{\"executor\": \"test\", \"layer\": [{\"trace\": {}}]}")
+    "parsed"
+  } escape {
+    UnknownField(name:, of:) -> "unknown field #{name} of #{of}"
+  }
+  assert outcome == "unknown field layer of config"
+}
+
+@test
+fn a_misspelled_layer_field_fails_with_its_name() {
+  outcome = {
+    Layers.parse("{\"executor\": \"test\", \"layers\": [{\"trace\": {\"tga\": \"wire\"}}]}")
+    "parsed"
+  } escape {
+    UnknownField(name:, of:) -> "unknown field #{name} of #{of}"
+  }
+  assert outcome == "unknown field tga of trace"
+}
+
+@test
+fn the_config_stacks_the_layers_from_the_outside_in() {
+  config = Layers.parse(
+    "{\"executor\": \"test\", \"layers\": [{\"trace\": {\"tag\": \"outer\"}}, {\"trace\": {\"tag\": \"inner\"}}]}",
+  )
+  ((heard, _), err) = State.run(StderrText(text: ""), || with TestStderr { Layers.simulate(config.layers, send_and_hear) })
+  assert heard == ["m1", "m2", "m3", "m4"]
+  assert tags_of(err, "publish") == ["outer", "inner", "outer", "inner", "outer", "inner", "outer", "inner"]
+}
+
+@test
+fn a_trace_outside_a_dropping_layer_sees_only_what_reaches_the_wire() {
+  (((heard, world), _), err) = State.run(StderrText(text: ""), || with TestStderr {
+    State.run(0, || Layers.simulate([Trace(tag: "wire")], || with DropEverySecond { send_and_hear() }))
+  })
+  assert heard == ["m1", "m3"]
+  assert List.length(Sim.sent_on(world, "/scan")) == 2
+  assert tags_of(err, "publish") == ["wire", "wire"]
+}
+
+@test
+fn a_trace_inside_a_dropping_layer_sees_everything_the_node_sends() {
+  (((heard, world), _), err) = State.run(StderrText(text: ""), || with TestStderr {
+    State.run(0, || Rcl.simulate(|| with ClockStopwatch, DropEverySecond { Layers.stack([Trace(tag: "intent")], send_and_hear) }))
+  })
+  assert heard == ["m1", "m3"]
+  assert List.length(Sim.sent_on(world, "/scan")) == 2
+  assert tags_of(err, "publish") == ["intent", "intent", "intent", "intent"]
+}
+
+@test
+fn a_service_call_goes_through_the_trace() {
+  ((sum, _), err) = State.run(StderrText(text: ""), || with TestStderr {
+    Layers.simulate([Trace(tag: "t")], || {
+      with Node(name: "server") {
+        with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+          with tasks = Task.Group {
+            tasks.start(|| AddTwoInts.serve_adds(add))
+            with Node(name: "client") {
+              with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
+                AddTwoInts.ask(client, 2, 3)
+              }
+            }
+          }
+        }
+      }
+    })
+  })
+  assert sum == Some(5)
+  assert tags_of(err, "take_request") == ["t"]
+  assert tags_of(err, "send_response") == ["t"]
+  assert tags_of(err, "send_request") == ["t"]
+  assert tags_of(err, "take_response") == ["t"]
+}
+
+fn send_and_hear() -> List[String] fails Shutdown | RclError | CdrError {
+  clock <- Clock
+  with Node(name: "scan") {
+    with sub = Subscription[StringMsg](topic: "/scan", qos: Qos.keep_last(10)) {
+      with out = Publisher[StringMsg](topic: "/scan", qos: Qos.keep_last(10)) {
+        List.each(["m1", "m2", "m3", "m4"], |m| out.publish(StringMsg(data: m)))
+      }
+      clock.sleep(10)
+      loop next(heard: []) {
+        sub.try_take() match {
+          Some(msg) -> next(List.append(heard, [msg.data]))
+          None -> heard
+        }
+      }
+    }
+  }
+}
+
+fn tags_of(err: StderrText, op: String) -> List[String] {
+  String.split(err.text, "\n")
+    |> List.filter(|line| String.contains(line, "] #{op} "))
+    |> List.map(tag_of)
+}
+
+fn tag_of(line: String) -> String {
+  String.split(line, "]") |> List.get(0) |> Option.or("") |> String.split("[") |> List.get(1) |> Option.or("")
+}
+
+handler DropEverySecond: Port {
+  fn publish(slot, cdr) {
+    outer <- Port
+    st <- State[Int]
+    n = st.get() + 1
+    st.set(n)
+    if n % 2 == 0 { () } else { outer.publish(slot, cdr) }
+  }
+
+  fn open_node(name) {
+    outer <- Port
+    outer.open_node(name)
+  }
+
+  fn close_node(node) {
+    outer <- Port
+    outer.close_node(node)
+  }
+
+  fn open(node, spec) {
+    outer <- Port
+    outer.open(node, spec)
+  }
+
+  fn close(slot) {
+    outer <- Port
+    outer.close(slot)
+  }
+
+  fn take(slot, capped) {
+    outer <- Port
+    outer.take(slot, capped)
+  }
+
+  fn take_request(slot) {
+    outer <- Port
+    outer.take_request(slot)
+  }
+
+  fn send_response(slot, header, cdr) {
+    outer <- Port
+    outer.send_response(slot, header, cdr)
+  }
+
+  fn send_request(slot, cdr) {
+    outer <- Port
+    outer.send_request(slot, cdr)
+  }
+
+  fn take_response(slot, seq) {
+    outer <- Port
+    outer.take_response(slot, seq)
+  }
+
+  fn fire(slot) {
+    outer <- Port
+    outer.fire(slot)
+  }
+
+  fn cancel_timer(slot) {
+    outer <- Port
+    outer.cancel_timer(slot)
+  }
+
+  fn reset_timer(slot) {
+    outer <- Port
+    outer.reset_timer(slot)
+  }
+
+  fn server_ready(slot) {
+    outer <- Port
+    outer.server_ready(slot)
+  }
+
+  fn matched(slot) {
+    outer <- Port
+    outer.matched(slot)
+  }
+
+  fn taken_at(slot) {
+    outer <- Port
+    outer.taken_at(slot)
+  }
+
+  fn take_event(slot) {
+    outer <- Port
+    outer.take_event(slot)
+  }
+
+  fn assert_liveliness(slot) {
+    outer <- Port
+    outer.assert_liveliness(slot)
+  }
+
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    outer.take_trigger(slot)
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
+  }
+}

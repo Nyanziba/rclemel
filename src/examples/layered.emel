@@ -1,0 +1,95 @@
+# layered: runs a node under a config file (Rcl.Layers).
+#
+#   ./run.sh run -- layered config/trace.json listener
+#   ./run.sh run -- layered config/test.json echo
+#   ./run.sh run -- layered config/timing.json bench    (timing.sh compares it with no layer)
+
+import Examples.Listener
+import Examples.Ticker
+import Rcl.{Node, Publisher, Subscription, Timer}
+import Rcl.Layers
+import Rcl.Qos
+import Rcl.Timing.{SteadyStopwatch, Stopwatch}
+import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
+import Std.Console.{Console}
+import Std.Duration
+import Std.FileSystem.{FileSystem}
+
+## Reads the config at `path`, then runs `node` (listener, ticker, echo or bench) under it. A config that
+## names an unknown executor, layer or key fails here, before the context opens.
+pub fn main(path: String, node: String) {
+  fs <- FileSystem
+  console <- Console
+  config = Layers.parse(fs.read_text(path))
+  node match {
+    "listener" -> Layers.run(config, || {
+      with Node(name: "listener") {
+        with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+          Listener.listen(chatter)
+        }
+      }
+    })
+    "ticker" -> Layers.run(config, || {
+      with Node(name: "ticker") {
+        with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
+          Ticker.tick_talk(chatter, tick)
+        }
+      }
+    })
+    "echo" -> Layers.run(config, echo)
+    "bench" -> Layers.run(config, bench)
+    other -> console.print_error_line("unknown node #{other}: listener, ticker, echo or bench")
+  }
+}
+
+fn echo() {
+  clock <- Clock
+  console <- Console
+  with Node(name: "echo") {
+    with heard = Subscription[StringMsg](topic: "layers_echo", qos: Qos.keep_last(10)) {
+      with out = Publisher[StringMsg](topic: "layers_echo", qos: Qos.keep_last(10)) {
+        clock.sleep(500)
+        List.each(List.range(1, 4), |n| out.publish(StringMsg(data: "echo #{n}")))
+        clock.sleep(500)
+      }
+      loop next() {
+        heard.try_take() match {
+          Some(msg) -> {
+            console.print_line("heard #{msg.data}")
+            next()
+          }
+          None -> ()
+        }
+      }
+    }
+  }
+}
+
+const ROUNDS: Int = 40
+const BURST: Int = 500
+
+## Publishes BURST messages to itself and takes them back, ROUNDS times, and prints the time per
+## message: each take is one handler run for a timing layer.
+fn bench() {
+  clock <- Clock
+  console <- Console
+  with SteadyStopwatch, Node(name: "timing_bench") {
+    watch <- Stopwatch
+    with sub = Subscription[StringMsg](topic: "timing_bench", qos: Qos.keep_last(BURST)) {
+      with out = Publisher[StringMsg](topic: "timing_bench", qos: Qos.keep_last(BURST)) {
+        clock.sleep(500)
+        start = watch.now_ns()
+        List.each(List.range(0, ROUNDS), |_| {
+          List.each(List.range(0, BURST), |_| out.publish(StringMsg(data: "x")))
+          List.each(List.range(0, BURST), |_| {
+            sub.take()
+            ()
+          })
+        })
+        ns = watch.now_ns() - start
+        console.print_line("bench #{ROUNDS * BURST} messages #{ns / Int64.from_int(ROUNDS * BURST)} ns/message")
+      }
+    }
+  }
+}

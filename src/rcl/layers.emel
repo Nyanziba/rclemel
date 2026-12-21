@@ -1,0 +1,352 @@
+# Rcl.Layers: how a program runs, chosen at startup from a config file.
+#
+#   {"executor": "events", "layers": [{"trace": {"tag": "wire"}}]}
+#
+#   with Process {
+#     fs <- FileSystem
+#     config = Layers.parse(fs.read_text("run.json"))
+#     Layers.run(config, || with Node(name: "listener"), chatter = Subscription[StringMsg](...) {
+#       Listener.listen(chatter)
+#     })
+#   }
+#
+# A layer is a handler of `Port` that forwards every operation to the `Port` outside it, so layers
+# stack like any other handlers. `layers` lists them from the outside in: the node's operations reach
+# the last one first. `run` opens the base the config names (`Rcl` on Events or WaitSet, or TestRos
+# through `simulate`), stacks the layers inside it, and runs the body inside the stack. Nodes and
+# entities must be opened in the body; one opened outside `run` takes its `Port` from outside the
+# stack and goes through no layer.
+#
+# The config is parsed into the closed `Config` before anything opens, so a name that names no layer
+# or executor fails at startup with a typed error.
+
+import Std.Bytes
+import Std.Clock.{Clock}
+import Std.Dynamic
+import Std.Dynamic.{DecodeError, Dynamic, Fields, Items}
+import Std.Json
+import Std.Json.{SyntaxError}
+import Std.Map
+import Std.Process.{Args, Stderr}
+import Rcl.Sim.{World}
+import Rcl.Timing
+import Rcl.Timing.{ClockStopwatch, Measure, SteadyStopwatch, Stopwatch, Unmeasured}
+import Rcl.{
+  ClientSpec,
+  EventSpec,
+  Events,
+  Executor,
+  FilteredSubscriptionSpec,
+  GuardSpec,
+  Port,
+  PublisherSpec,
+  Rcl,
+  RclError,
+  ServiceSpec,
+  Spec,
+  SubscriptionSpec,
+  TimerSpec,
+  Wait,
+  WaitSet,
+}
+
+## The context the layers run on.
+pub enum Base {
+  ## The real ROS 2 context, `Rcl(executor:)`. Config: `"events"` or `"waitset"`.
+  Real(executor: Executor)
+  ## TestRos on virtual time, through `Rcl.simulate`. Config: `"test"`.
+  Simulated
+} derive Eq, Show
+
+## A layer between the node and the base. Config: an object with one key, the layer's name, whose
+## value holds the layer's fields.
+pub enum Layer {
+  ## Forwards each operation, then writes it to stderr as `[tag] ...` once it returns. Config:
+  ## `{"trace": {}}` or `{"trace": {"tag": "wire"}}`; the tag defaults to `trace`.
+  Trace(tag: String)
+  ## Measures each handler run and each `Timing` span, and publishes the stats on `topic` every
+  ## `period_ms` (`Rcl.Timing`). Config: `{"timing": {}}`; `topic` defaults to `/rclemel/timing`
+  ## and `period_ms` to 1000.
+  Timed(topic: String, period_ms: Int)
+} derive Eq, Show
+
+## `layers` is in config order, from the outside in.
+pub type Config(base: Base, layers: List[Layer]) derive Eq, Show
+
+## The config's `executor` is none of `events`, `waitset` and `test`.
+pub error UnknownExecutor(name: String) derive Show
+
+## A layer's key names no `Layer`.
+pub error UnknownLayer(name: String) derive Show
+
+## The key `name` is not a field of `of`: the config, or the layer named `of`.
+pub error UnknownField(name: String, of: String) derive Show
+
+## Reads a config from JSON text: `executor` is required, `layers` defaults to none.
+pub fn parse(text: String) -> Config
+  fails SyntaxError | DecodeError | UnknownExecutor | UnknownLayer | UnknownField {
+  doc = Json.parse(text)
+  only(doc, "config", ["executor", "layers"])
+  base = Dynamic.field(doc, "executor", Dynamic.string) match {
+    "events" -> Real(executor: Events)
+    "waitset" -> Real(executor: WaitSet)
+    "test" -> Simulated
+    other -> fail UnknownExecutor(name: other)
+  }
+  layers = Dynamic.lookup(doc, "layers") match {
+    None -> []
+    Some(Items(items)) -> List.map(items, parse_layer)
+    Some(other) -> fail DecodeError(expected: "a list of layers", actual: other, path: [Dynamic.Key("layers")])
+  }
+  Config(base:, layers:)
+}
+
+fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer | UnknownField {
+  one_key = d match {
+    Fields(m) -> Map.to_list(m)
+    _ -> []
+  }
+  one_key match {
+    [("trace", v)] -> {
+      only(v, "trace", ["tag"])
+      Trace(tag: Option.or(Option.map(Dynamic.lookup(v, "tag"), Dynamic.string), "trace"))
+    }
+    [("timing", v)] -> {
+      only(v, "timing", ["topic", "period_ms"])
+      Timed(
+        topic: Option.or(Option.map(Dynamic.lookup(v, "topic"), Dynamic.string), "/rclemel/timing"),
+        period_ms: Option.or(Option.map(Dynamic.lookup(v, "period_ms"), Dynamic.int), 1000),
+      )
+    }
+    [(name, _)] -> fail UnknownLayer(name:)
+    _ -> fail DecodeError(expected: "an object with one key, the layer's name", actual: d, path: [])
+  }
+}
+
+fn only(d: Dynamic, of: String, fields: List[String]) -> () fails UnknownField {
+  keys = d match {
+    Fields(m) -> List.map(Map.to_list(m), |(k, _)| k)
+    _ -> []
+  }
+  List.find(keys, |k| !List.any(fields, |f| f == k)) match {
+    Some(name) -> fail UnknownField(name:, of:)
+    None -> ()
+  }
+}
+
+## Opens `config.base`, stacks `config.layers` inside it, and runs `body` inside the stack. On
+## TestRos the final world is dropped; a test that reads it calls `simulate`. Calling `run` links
+## rcl even for a `test` config, so tests under `emela test` call `simulate`.
+pub fn run[A, E, R](
+  config: Config,
+  body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, Measure, R },
+) -> A
+  fails E | RclError
+  uses { Args, Clock, Async, ProcessHost, Stderr, R } {
+  config.base match {
+    Real(executor:) -> with Rcl(executor:), SteadyStopwatch { stack(config.layers, body) }
+    Simulated -> {
+      (value, _) = simulate(config.layers, body)
+      value
+    }
+  }
+}
+
+## `layers` on TestRos: `Rcl.simulate` with the stack inside it. Returns the final world as well.
+pub fn simulate[A, E, R](
+  layers: List[Layer],
+  body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, Measure, R },
+) -> (A, World)
+  fails E
+  uses { Async, Stderr, R } {
+  Rcl.simulate(|| with ClockStopwatch { stack(layers, body) })
+}
+
+## Runs `body` inside `layers`, the first outermost. `Measure` does nothing unless a timing layer
+## is among them.
+pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, Measure, R }) -> A
+  fails E
+  uses { Port, Wait, Stopwatch, Stderr, R } {
+  with Unmeasured { nest(layers, body) }
+}
+
+fn nest[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, Measure, R }) -> A
+  fails E
+  uses { Port, Wait, Measure, Stopwatch, Stderr, R } {
+  layers match {
+    [] -> body()
+    [Trace(tag:), ..rest] -> with Tracer(tag:) { nest(rest, body) }
+    [Timed(topic:, period_ms:), ..rest] -> Timing.timed(topic, period_ms, || nest(rest, body))
+  }
+}
+
+## The handler of `Layer.Trace`. A line means the operation returned, so of two traces the one
+## nearer the base writes first. Queries (`server_ready`, `matched`, `taken_at`) and takes that
+## return nothing pass without a line, as do `parameters` and `filtered`.
+pub handler Tracer(tag: String): Port {
+  init(tag: String) { Self(tag:) }
+
+  fn open_node(name) {
+    outer <- Port
+    node = outer.open_node(name)
+    note(self.tag, "open_node #{name}")
+    node
+  }
+
+  fn close_node(node) {
+    outer <- Port
+    outer.close_node(node)
+    note(self.tag, "close_node")
+  }
+
+  fn open(node, spec) {
+    outer <- Port
+    slot = outer.open(node, spec)
+    note(self.tag, "open #{describe(spec)} -> #{slot}")
+    slot
+  }
+
+  fn close(slot) {
+    outer <- Port
+    outer.close(slot)
+    note(self.tag, "close #{slot}")
+  }
+
+  fn publish(slot, cdr) {
+    outer <- Port
+    outer.publish(slot, cdr)
+    note(self.tag, "publish #{slot} #{Bytes.size(cdr)} bytes")
+  }
+
+  fn take(slot, capped) {
+    outer <- Port
+    got = outer.take(slot, capped)
+    got match {
+      Some(cdr) -> note(self.tag, "take #{slot} #{Bytes.size(cdr)} bytes")
+      None -> ()
+    }
+    got
+  }
+
+  fn take_request(slot) {
+    outer <- Port
+    got = outer.take_request(slot)
+    got match {
+      Some((_, cdr)) -> note(self.tag, "take_request #{slot} #{Bytes.size(cdr)} bytes")
+      None -> ()
+    }
+    got
+  }
+
+  fn send_response(slot, header, cdr) {
+    outer <- Port
+    outer.send_response(slot, header, cdr)
+    note(self.tag, "send_response #{slot} #{Bytes.size(cdr)} bytes")
+  }
+
+  fn send_request(slot, cdr) {
+    outer <- Port
+    seq = outer.send_request(slot, cdr)
+    note(self.tag, "send_request #{slot} #{Bytes.size(cdr)} bytes -> seq #{seq}")
+    seq
+  }
+
+  fn take_response(slot, seq) {
+    outer <- Port
+    got = outer.take_response(slot, seq)
+    got match {
+      Some(cdr) -> note(self.tag, "take_response #{slot} seq #{seq} #{Bytes.size(cdr)} bytes")
+      None -> ()
+    }
+    got
+  }
+
+  fn fire(slot) {
+    outer <- Port
+    got = outer.fire(slot)
+    got match {
+      Some(_) -> note(self.tag, "fire #{slot}")
+      None -> ()
+    }
+    got
+  }
+
+  fn cancel_timer(slot) {
+    outer <- Port
+    outer.cancel_timer(slot)
+    note(self.tag, "cancel_timer #{slot}")
+  }
+
+  fn reset_timer(slot) {
+    outer <- Port
+    outer.reset_timer(slot)
+    note(self.tag, "reset_timer #{slot}")
+  }
+
+  fn server_ready(slot) {
+    outer <- Port
+    outer.server_ready(slot)
+  }
+
+  fn matched(slot) {
+    outer <- Port
+    outer.matched(slot)
+  }
+
+  fn taken_at(slot) {
+    outer <- Port
+    outer.taken_at(slot)
+  }
+
+  fn take_event(slot) {
+    outer <- Port
+    outer.take_event(slot)
+  }
+
+  fn assert_liveliness(slot) {
+    outer <- Port
+    outer.assert_liveliness(slot)
+    note(self.tag, "assert_liveliness #{slot}")
+  }
+
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+    note(self.tag, "trigger #{slot}")
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    got = outer.take_trigger(slot)
+    if got { note(self.tag, "take_trigger #{slot}") }
+    got
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
+  }
+}
+
+fn note(tag: String, line: String) -> () uses { Stderr } {
+  stderr <- Stderr
+  stderr.print_line("[#{tag}] #{line}")
+}
+
+fn describe(spec: Spec) -> String {
+  spec match {
+    PublisherSpec(topic:, ..) -> "publisher #{topic}"
+    SubscriptionSpec(topic:, ..) -> "subscription #{topic}"
+    FilteredSubscriptionSpec(topic:, ..) -> "filtered subscription #{topic}"
+    ServiceSpec(name:, ..) -> "service #{name}"
+    ClientSpec(name:, ..) -> "client #{name}"
+    TimerSpec(period_ms:) -> "timer #{period_ms} ms"
+    GuardSpec -> "guard"
+    EventSpec(kind:, ..) -> "qos event #{kind}"
+  }
+}

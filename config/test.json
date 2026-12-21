@@ -1,0 +1,7 @@
+{
+  "executor": "test",
+  "layers": [
+    {"trace": {"tag": "outer"}},
+    {"trace": {"tag": "inner"}}
+  ]
+}
