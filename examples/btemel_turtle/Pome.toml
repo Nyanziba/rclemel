@@ -1,0 +1,18 @@
+[pome]
+name = "github.com/Nyanziba/rclemela/examples/btemel_turtle"
+version = "0.1.0"
+emela = "0.29.2"
+
+[dependencies]
+"github.com/Nyanziba/btemel" = "v0.1.0"
+"github.com/Nyanziba/rclemela" = "v0.1.0"
+
+[replace]
+"github.com/Nyanziba/btemel" = { path = "../../../btemel" }
+"github.com/Nyanziba/rclemela" = { path = "../.." }
+
+[external]
+allow = ["github.com/Nyanziba/rclemela"]
+
+[build]
+target = "native"
