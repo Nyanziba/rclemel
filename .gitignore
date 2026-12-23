@@ -6,3 +6,4 @@ log/
 ._*
 __pycache__/
 *.egg-info/
+examples/btemel_turtle/run/

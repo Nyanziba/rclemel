@@ -1,0 +1,36 @@
+<root BTCPP_format="4" main_tree_to_execute="Main">
+
+  <!-- Drives to one goal after another. Some goals are too near to a wall: then the turtle backs off. -->
+  <BehaviorTree ID="Main">
+    <RetryUntilSuccessful name="all goals" num_attempts="50">
+      <Sequence name="one goal">
+        <NextGoal goal="{goal}" left="{left}"/>
+        <Fallback name="go">
+          <ReactiveSequence>
+            <AwayFromWall name="no wall near" margin="0.8" pose="{pose}"/>
+            <DriveTo goal="{goal}" pose="{pose}"/>
+          </ReactiveSequence>
+          <SubTree ID="BackOff" pose="{pose}"/>
+        </Fallback>
+        <NoneLeft left="{left}"/>
+      </Sequence>
+    </RetryUntilSuccessful>
+  </BehaviorTree>
+
+  <BehaviorTree ID="BackOff">
+    <Sequence name="back off">
+      <TurnToCentre pose="{pose}"/>
+      <Forward until="2.0" pose="{pose}"/>
+    </Sequence>
+  </BehaviorTree>
+
+  <TreeNodesModel>
+    <Action ID="NextGoal"><description>Takes the next goal: left goes down by 1, whether the last goal was reached or not.</description></Action>
+    <Condition ID="NoneLeft"><description>left is 0: no goal comes after this one.</description></Condition>
+    <Condition ID="AwayFromWall"><description>The nearest wall is further away than margin.</description></Condition>
+    <Action ID="DriveTo"><description>Drives until it is at the goal.</description></Action>
+    <Action ID="TurnToCentre"><description>Turns on the spot to the middle of the field.</description></Action>
+    <Action ID="Forward"><description>Drives straight until it is far enough from the walls.</description></Action>
+  </TreeNodesModel>
+
+</root>
