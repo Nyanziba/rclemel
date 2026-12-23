@@ -6,12 +6,11 @@ backs off. Before anything moves, the program checks that no key is read too ear
 `DriveTo` never moves while a wall is near.
 
 ```sh
-git clone https://github.com/Nyanziba/btemel ../../../btemel   # beside this repository
-./demo.sh                                                      # then open http://localhost:8080
+./demo.sh   # then open http://localhost:8080
 ```
 
 `demo.sh` needs Emela 0.29.2 (`EMELA=<path>` if it is not in `~/.emela/bin`) and Node.js for the
-viewer. The viewer may pause the tree and change values, as turtlesim is a simulation. In a pause the
+viewer, which it gets from GitHub the first time. The viewer may pause the tree and change values, as turtlesim is a simulation. In a pause the
 turtle still follows its last command for up to a second, and no guard looks at the wall. On a robot, use `Live.run` in place of
 `Live.operate`.
 

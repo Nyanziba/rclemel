@@ -7,7 +7,10 @@ cd "$(dirname "$0")"
 here=$PWD
 export PORT=${PORT:-8080} EMELA=${EMELA:-$HOME/.emela/bin/emela}
 export FASTDDS_BUILTIN_TRANSPORTS=${FASTDDS_BUILTIN_TRANSPORTS:-SHM}
-viewer=$here/../../../btemel/viewer
+# The viewer is a program of its own in btemel, of the same version as in Pome.toml.
+version=$(sed -n 's|^"github.com/Nyanziba/btemel" = "\(.*\)"|\1|p' Pome.toml)
+btemel=$here/target/btemel-$version viewer=$btemel/viewer
+[ -d "$viewer" ] || git -c advice.detachedHead=false clone -q --depth 1 --branch "$version" https://github.com/Nyanziba/btemel "$btemel"
 ./run.sh build
 (cd "$viewer" && "$EMELA" build)
 # shellcheck disable=SC1091

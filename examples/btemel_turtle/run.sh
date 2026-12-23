@@ -1,6 +1,6 @@
 #!/bin/bash
 # emela build/run --target native with the ROS 2 headers and libraries.
-#   ./run.sh run      needs turtlesim_node on the same ROS_DOMAIN_ID, and btemel beside this repository
+#   ./run.sh run      needs turtlesim_node on the same ROS_DOMAIN_ID
 set -eo pipefail
 cd "$(dirname "$0")"
 ROS=${ROS_PREFIX:-/opt/ros/lyrical}

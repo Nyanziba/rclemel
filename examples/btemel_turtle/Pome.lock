@@ -1,2 +1,9 @@
 # Written by `emela pome`. Do not edit.
 version = 1
+
+[[pome]]
+path = "github.com/Nyanziba/btemel"
+version = "v0.1.0"
+commit = "102505c3fb18c430ac11f7cd5cbdbebe3a6ea18b"
+hash = "h1:vy3WjxYXLOACaoOQuxsfMphrDTXw+rnzMjKHqmI0jqg="
+manifest = "h1:wKQT5pColE9s4g9cPCZYPIA2gD3i6eDKoXGLiorTN6I="
