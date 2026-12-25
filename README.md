@@ -24,6 +24,7 @@ with Process, Rcl(executor: Events), Node(name: "talker", namespace: "/") {
    `Shutdown`, which `each`, `every` and `serve` treat as their normal end.
 5. Underneath, the C shim (`src/rcl_shim.c`) turns each wait into one parked task with one wake
    protocol, and `TestRos` runs the same node code on an in-memory graph with virtual time.
+   Step by step, from `take` to its wake-up (in Japanese): [docs/wait-and-wake.md](docs/wait-and-wake.md).
 
 The API is in [docs/design/usage.md](docs/design/usage.md); the reasons are in
 [docs/design/rationale.md](docs/design/rationale.md).

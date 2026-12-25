@@ -74,12 +74,12 @@ Three layers, each owning one decision.
    innermost context and node of the `with` it is opened in. init opens, release closes; the
    capability cannot leave its `with` (E4405), so use-after-close cannot be written.
 3. **The middleware port**: the effect `Port`, a synchronous data plane (`take`, `publish`,
-   `take_request`, `send_request`, `take_response`, `fire`, ...), and the effect `Wait`, exactly one
-   suspension point, `wait(slot, key)`. `Port` has no suspending operation, so it is Immediate: a
-   function that uses only it runs with no task switch. Two handlers implement both: `Rcl` (C) and
-   `TestRos` (Emela over the pure `Rcl.Sim` world). `Rcl` also implements `Ros`, so the context
-   handler *is* the executor. Both effects are public, with `Slot` opaque, for layers built on `Rcl`
-   (the `Ros` module, ros-api.md).
+   `take_request`, `send_request`, `take_response`, `fire`, ...), and the effect `Wait`, the only
+   suspension points: `wait(slot, key)`, and `wait_server(slot)` for a service to appear. `Port` has
+   no suspending operation, so it is Immediate: a function that uses only it runs with no task
+   switch. Two handlers implement both: `Rcl` (C) and `TestRos` (Emela over the pure `Rcl.Sim`
+   world). `Rcl` also implements `Ros`, so the context handler *is* the executor. Both effects are
+   public, with `Slot` opaque, for layers built on `Rcl` (the `Ros` module, ros-api.md).
 
 Data structures first. Emela side: `Slot(raw: Int64)` and `NodeId(raw: Int64)` are
 generation-tagged indices into a process-wide C slot table (never pointers); `World` is an immutable
@@ -113,14 +113,15 @@ opaque outside `Rcl`. Runtime checks: stale handle (generation; a wait on one me
 closed and fails with `Shutdown`), second concurrent waiter on one entity (defect), mismatched
 request/response pair (`RclError` at open).
 
-Interface depth: the public surface is 7 effects, 7 handlers, 3 loops, 3 errors, `Qos`, the
-`Message` trait and `simulate`. Behind it: rcl/rmw lifetimes, type support lookup by name (dlopen),
+Interface depth: the public surface is a capability effect and a handler for each kind of entity,
+the loops over them (`each`, `every`, `each_event`, `serve`), a few errors, `Qos`, the `Message`
+trait and `simulate`. Behind it: rcl/rmw lifetimes, type support lookup by name (dlopen),
 service (de)serialization through introspection, request-id correlation, wait-set ownership,
 signal handling, keepalives, CAS arbitration, the simulated graph. Nothing a caller must coordinate
 takes more than one call.
 
 Deliberately not done: callbacks; an rclemela message queue; a ROS executor object; per-entity
-priorities; multi-consumer subscriptions; parameters; ROS (sim) time.
+priorities; multi-consumer subscriptions; parameters that change at run time; ROS (sim) time.
 
 **Parameters: out of scope for phases 1+2.** rcl has no parameter API (parameters are a client
 library feature: six services per node over `rcl_interfaces` types, plus YAML/`-p` overrides that
@@ -237,7 +238,7 @@ does); codecs in Emela so generated types run under `emela test` on js.
 - We accept that `Shutdown` appears in the `fails` of entity operations in exchange for shutdown
   that every waiting task observes, including ones that are not in a group.
 - We accept a single consumer per subscription (a second concurrent waiter is a defect).
-- We accept three status constants mirrored by hand between `rcl_shim.h` and `rcl.emel`.
+- We accept a few status constants mirrored by hand between `rcl_shim.h` and `rcl.emel`.
 
 ## Alternatives considered
 

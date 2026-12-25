@@ -1,0 +1,119 @@
+# doc-sync が書く。手で直さない。
+docs/wait-and-wake.md	Shutdown のとき	-	-	109427f291486115
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	Rcl.publish	1:3204555887cab19d4a5135
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	Rcl.shutdown	1:3ed758cf405f9497e0ad50
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	Rcl.wait	4:65d7dde4d73991e360f62d
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	Rcl.wait_for_shutdown	4:69236e13696520b6e261e8
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	check	3:00db9fd65fa6afab32e5ea
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	each	12:b5f006256701df1c552466
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	every	12:1269e86c12a82188e3998b
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	raise	4:46e8fa43eb87b7f19c346d
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	serve	14:4db13a5ab817449a61f972
+docs/wait-and-wake.md	Shutdown のとき	src/rcl.emel	taken	9:e35a1deed0d3df93d3a1ec
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	RCLEM_PUBLISHER	3:d6d44cfb51a2b0d933633e
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	RCLEM_SUBSCRIPTION	2:f33db93865c3ce83f92a7c
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	claim_and_complete	4:5432d0ab98799c6487a2f9
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	live_slot	13:17b1347c87a9a261760987
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	on_signal	11:ba12338adcf3fcc6933365
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	rclem_context_park	15:21b4f8c3b11c601228c9f0
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	rclem_context_shutdown	1:23f8ed2384033b97978726
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	request_shutdown	12:76acff16592572346d8b75
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	shutdown_slot	10:83c50ff7320ef9c200ca64
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	sigaction	2:9fb0cd24fb572f7f0e9b98
+docs/wait-and-wake.md	Shutdown のとき	src/rcl_shim.c	signal_relay	11:0b92ac5a8f467156f68fa0
+docs/wait-and-wake.md	`take` や `tick` で待ってから起きるまで	-	-	1924ebe91cc7d2da
+docs/wait-and-wake.md	`take` や `tick` で待ってから起きるまで	src/rcl.emel	Client.call	16:d1de645ee677d511d34520
+docs/wait-and-wake.md	`take` や `tick` で待ってから起きるまで	src/rcl.emel	Rcl.wait	4:65d7dde4d73991e360f62d
+docs/wait-and-wake.md	`take` や `tick` で待ってから起きるまで	src/rcl.emel	Service.receive	15:f6af1aba69493862758d1f
+docs/wait-and-wake.md	`take` や `tick` で待ってから起きるまで	src/rcl.emel	Subscription.take	18:41ab1e1bae095b6c96e2f9
+docs/wait-and-wake.md	`take` や `tick` で待ってから起きるまで	src/rcl.emel	Timer.tick	14:2041a7c73dd03d0fbf6ac8
+docs/wait-and-wake.md	`take` や `tick` で待ってから起きるまで	src/rcl_shim.c	claim_and_complete	4:5432d0ab98799c6487a2f9
+docs/wait-and-wake.md	`take` や `tick` で待ってから起きるまで	src/rcl_shim.c	park_on	44:f4146eb076c2dcc77e08c5
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	-	-	41974f3245954d53
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl.emel	Rcl.take	1:4713d01993ec402a09c9cf
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl.emel	Rcl.wait	4:65d7dde4d73991e360f62d
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl.emel	Subscription.take	18:41ab1e1bae095b6c96e2f9
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl.emel	check	3:00db9fd65fa6afab32e5ea
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl.emel	taken	9:e35a1deed0d3df93d3a1ec
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl_shim.c	RCL_RET_SUBSCRIPTION_TAKE_FAILED	5:7444daeab0ce72a77b46ea
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl_shim.c	attach_readiness	16:35145baca6991457fc54d6
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl_shim.c	claim_and_complete	4:5432d0ab98799c6487a2f9
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl_shim.c	notify_ready	10:fb66c2b3607a4aa7f11df7
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl_shim.c	on_rmw_event	9:138ab3bbc5a1ad0fd498c9
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl_shim.c	park_on	44:f4146eb076c2dcc77e08c5
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl_shim.c	rclem_notify	5:6da1595b5a2ae2665254fe
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl_shim.h	rclem_waiter	8:0f7cd619dd73d3915b91df
+docs/wait-and-wake.md	メッセージが 1 つ届いて `take` が戻るまで	src/rcl_shim.h	wake	1:112f647d184cfee0b8f1e7
+docs/wait-and-wake.md	待ちの終わり方	-	-	db5fd942f4a8ebc7
+docs/wait-and-wake.md	待ちの終わり方	src/rcl.emel	Client.call	16:d1de645ee677d511d34520
+docs/wait-and-wake.md	待ちの終わり方	src/rcl.emel	Rcl.wait	4:65d7dde4d73991e360f62d
+docs/wait-and-wake.md	待ちの終わり方	src/rcl.emel	Service.receive	15:f6af1aba69493862758d1f
+docs/wait-and-wake.md	待ちの終わり方	src/rcl.emel	Subscription.take	18:41ab1e1bae095b6c96e2f9
+docs/wait-and-wake.md	待ちの終わり方	src/rcl.emel	Timer.tick	14:2041a7c73dd03d0fbf6ac8
+docs/wait-and-wake.md	待ちの終わり方	src/rcl.emel	check	3:00db9fd65fa6afab32e5ea
+docs/wait-and-wake.md	待ちの終わり方	src/rcl.emel	raise	4:46e8fa43eb87b7f19c346d
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	RCLEM_SHUTDOWN	6:0e6cce3630e1279a02beeb
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	cancel_cb	11:f4c3585f2e4da94f4c139a
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	closed	3:8be0ed8e8fab4b4d858969
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	park_on	44:f4146eb076c2dcc77e08c5
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	park_polling	4:b67775200f28d5b8090320
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	rclem_slot_park_server	12:f5bae0a99443540553bf8a
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	server_extra_cb	10:47fb800ab69276b018b163
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	shutdown_slot	10:83c50ff7320ef9c200ca64
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	sweep_calls	16:dc4dd3ccd413d10c23e152
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	waiter	3:75dbc8b84fde0c8f255143
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	ws_fail_members	9:922024d7a7b5ede49651b2
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	ws_failed	4:8390dcad8bb40c9f8cc015
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.c	ws_record_failure	8:7e7a257394499a183381ce
+docs/wait-and-wake.md	待ちの終わり方	src/rcl_shim.h	RCLEM_SERVER_POLL_MS	1:6af86b6375e6764936ab55
+docs/wait-and-wake.md	欄に入れる順番	-	-	7ebd414f4a991144
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.c	arm_timer	4:276fe398c2bfae03e286ec
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.c	arm_wait_set	10:3d0f3a718601ec02c670e6
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.c	before	4:aaba0c6c1ceb02608e0659
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.c	cancel_cb	11:f4c3585f2e4da94f4c139a
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.c	claim_and_complete	4:5432d0ab98799c6487a2f9
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.c	keepalive_cb	4:3f866e66ab3ea5ece7d18a
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.c	park_on	44:f4146eb076c2dcc77e08c5
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.c	rclem_notify	5:6da1595b5a2ae2665254fe
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.c	shutdown_slot	10:83c50ff7320ef9c200ca64
+docs/wait-and-wake.md	欄に入れる順番	src/rcl_shim.h	RCLEM_KEEPALIVE_MS	1:3e26a519e44e0984f9c8c0
+docs/wait-and-wake.md	自分でループを書くとき	-	-	0fad5ee467400482
+docs/wait-and-wake.md	自分でループを書くとき	src/rcl.emel	TestRos.shutdown	4:9e6cd6858762db9efcfed4
+docs/wait-and-wake.md	自分でループを書くとき	src/rcl.emel	TestRos.wait	21:2725226b11f9bdc8fe786c
+docs/wait-and-wake.md	自分でループを書くとき	src/rcl.emel	each	12:b5f006256701df1c552466
+docs/wait-and-wake.md	自分でループを書くとき	src/rcl.emel	every	12:1269e86c12a82188e3998b
+docs/wait-and-wake.md	自分でループを書くとき	src/rcl.emel	serve	14:4db13a5ab817449a61f972
+docs/wait-and-wake.md	自分でループを書くとき	src/rcl/sim.emel	POLL_MS	3:c3e25585d2ea6a3d4f5d53
+docs/wait-and-wake.md	自分でループを書くとき	src/rcl/sim.emel	is_shut_down	3:1c77cc975397e368b23374
+docs/wait-and-wake.md	自分でループを書くとき	src/rcl/sim.emel	shut_down	3:c8d3e9a9d159ce91bba5b3
+docs/wait-and-wake.md	誰が起こすか	-	-	21969a0c2ac135eb
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	RCLEM_BY_TIMERFD	13:1593a1fc4f06abb193d601
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	arm_server_poll	3:af0471b616ed336b83270f
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	arm_timer	4:276fe398c2bfae03e286ec
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	arm_wait_set	10:3d0f3a718601ec02c670e6
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	attach_readiness	16:35145baca6991457fc54d6
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	before	4:aaba0c6c1ceb02608e0659
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	notify_ready	10:fb66c2b3607a4aa7f11df7
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	on_rmw_event	9:138ab3bbc5a1ad0fd498c9
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	rclem_slot_park_server	12:f5bae0a99443540553bf8a
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	rclem_slot_timer_cancel	7:68b1701cef1ed574422c7a
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	rclem_slot_timer_reset	7:a7b5345d0f82f2f3b67670
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	rclem_slot_trigger	8:f3292cef0762902497d396
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	server_poll_cb	10:c137dcca0b5e024b33c873
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	timer_fd_arm	15:c30d90f5bb5a620ec50ed7
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	timer_ready_cb	15:a890f1864d0ab2213ac44e
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	timers	28:04c5cebcc25aeff3981efb
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.c	watched	1:461fd2037474432ed6f919
+docs/wait-and-wake.md	誰が起こすか	src/rcl_shim.h	RCLEM_SERVER_POLL_MS	1:6af86b6375e6764936ab55
+docs/wait-and-wake.md	起きたあとの取り方	-	-	9f876758e9cbae7e
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl.emel	Rcl.take	1:4713d01993ec402a09c9cf
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl.emel	Subscription.take	18:41ab1e1bae095b6c96e2f9
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl_shim.c	RCL_RET_SUBSCRIPTION_TAKE_FAILED	5:7444daeab0ce72a77b46ea
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl_shim.c	burst	1:ddaf8c0cc8a6bf1b45056e
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl_shim.c	burst_spent	7:2191146175efc76030d88a
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl_shim.c	capped	1:5daf1a0d6152f933eab6a0
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl_shim.c	pending	4:c6646f2604ddddc5b700b6
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl_shim.c	rclem_notify	5:6da1595b5a2ae2665254fe
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl_shim.c	yield	5:71f32eeadf5d1f57e8e04c
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl_shim.c	yield_cb	4:c066896e6c88bea889e59f
+docs/wait-and-wake.md	起きたあとの取り方	src/rcl_shim.h	RCLEM_BURST	1:15263fbd0b1454df002df2
