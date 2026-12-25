@@ -33,7 +33,8 @@ rclemela/
 4. There are no callbacks. A task waits on an entity (`take`, `tick`, `receive`, `call`); concurrency
    is `Task.Group` / `Task.all`; `Rcl.each`, `Rcl.every`, `Rcl.serve` are the callback-shaped loops.
 5. Ctrl-C closes the context like a closed `Queue`: every wait fails with `Shutdown`, the loops end
-   normally, the withs unwind, and `main` returns 0.
+   normally, the withs unwind, and `main` returns 0. Outside of the loops, take `Shutdown` in an
+   `escape`: if it reaches `main`, the program ends with `error: Shutdown` and exit code 1.
 
 ## Talker
 
@@ -373,10 +374,10 @@ with Process, Rcl(executor: WaitSet), Node(name: "ticker", namespace: "/") { ...
   call time (nanosecond resolution).
   An entity whose RMW answers RCL_RET_UNSUPPORTED is served by the wait set, alone.
 - `WaitSet` (Emela-native): one C thread runs `rcl_wait` over the entities that tasks are waiting
-  on; timers are rcl timers. Works with every RMW, sub-millisecond timer periods.
+  on; timers are rcl timers. Works with every RMW.
 
 Both run node code the same way: the Emela scheduler is the executor; only the source of wake-ups
-differs.
+differs. With both, a timer period is a whole number of milliseconds.
 
 ## Names and namespaces
 

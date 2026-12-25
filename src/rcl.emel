@@ -102,7 +102,7 @@ pub enum Executor {
   ## RMW returns RCL_RET_UNSUPPORTED for its callback; that entity alone is then served by the wait set.
   Events
   ## The Emela-native executor: one C thread runs `rcl_wait` over the entities that tasks are waiting
-  ## on, and timers are rcl timers. Works with every RMW, wakes on sub-millisecond timers.
+  ## on, and timers are rcl timers. Works with every RMW.
   WaitSet
 } derive Eq, Show
 
