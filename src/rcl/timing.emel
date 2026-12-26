@@ -324,6 +324,21 @@ handler TimingLayer(topic: String, period_ns: Int64): Port + Measure {
     outer.filtered(slot)
   }
 
+  fn logger_name(node) {
+    outer <- Port
+    outer.logger_name(node)
+  }
+
+  fn log(logger, severity, message) {
+    outer <- Port
+    outer.log(logger, severity, message)
+  }
+
+  fn set_log_level(logger, level) {
+    outer <- Port
+    outer.set_log_level(logger, level)
+  }
+
   fn scope(name) { name }
 
   fn now_ns() {

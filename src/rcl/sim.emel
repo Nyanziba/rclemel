@@ -18,6 +18,8 @@ import Std.Bytes.{Bytes}
 import Std.Map.{Map}
 import Rcl.Cdr
 import Rcl.Interface.{CdrError, Message}
+import Rcl.Log
+import Rcl.Log.{Severity}
 import Rcl.Names
 import Rcl.Names.{InvalidName, NameKind, NodeName, Rule}
 import Rcl.Qos
@@ -102,6 +104,9 @@ pub error Refused(message: String) derive Show
 ## header that routes its response), or a response (with the sequence number of its request).
 type Sample(seq: Int64, header: Bytes, cdr: Bytes, at_ms: Int64, expires_ms: Int64)
 
+## One log record that passed its logger's level, as a test sees it afterwards.
+pub type Logged(logger: String, severity: Severity, message: String, at_ms: Int64) derive Eq, Show
+
 ## One publication, as a test sees it afterwards.
 pub type Sent(topic: String, type_name: String, cdr: Bytes, at_ms: Int64) derive Eq, Show
 
@@ -113,6 +118,8 @@ pub opaque type World(
   entities: Map[Int, Entity],
   inbox: Map[Int, List[Sample]],
   sent: List[Sent],
+  logged: List[Logged],
+  log_levels: Map[String, Severity],
   shutdown: Bool,
   overrides: List[Section],
 )
@@ -126,6 +133,8 @@ pub fn empty() -> World {
     entities: Map.empty(),
     inbox: Map.empty(),
     sent: [],
+    logged: [],
+    log_levels: Map.empty(),
     shutdown: False,
     overrides: [],
   )
@@ -433,6 +442,31 @@ pub fn is_shut_down(w: World) -> Bool {
 }
 
 ## The CDR of every publication on `topic` (fully qualified, such as `/chatter`), oldest first.
+## The logger name of node `id`, as rcl names it: `talker`, or `robot.talker` in `/robot`.
+pub fn logger_name(w: World, id: Int) -> String {
+  n = node_name(w, id)
+  Log.logger_name(n.name, n.namespace)
+}
+
+## Keeps the record if the logger's level lets it through, as rcutils does.
+pub fn log(w: World, logger: String, severity: Severity, message: String, now: Int64) -> World {
+  if Log.enabled(w.log_levels, logger, severity) {
+    World(logged: [Logged(logger:, severity:, message:, at_ms: now), ..w.logged], ..w)
+  } else {
+    w
+  }
+}
+
+pub fn set_log_level(w: World, logger: String, level: Severity) -> World {
+  World(log_levels: Map.insert(w.log_levels, logger, level), ..w)
+}
+
+## Every record that passed its logger's level, oldest first.
+pub fn logs(w: World) -> List[Logged] {
+  List.reverse(w.logged)
+}
+
+## The CDR of every publication on `topic`, oldest first.
 pub fn sent_on(w: World, topic: String) -> List[Bytes] {
   if !String.starts_with(topic, "/") { panic("Sim.sent_on takes a fully qualified topic, not `#{topic}`") }
   w.sent |> List.filter(|s| s.topic == topic) |> List.map(|s| s.cdr) |> List.reverse

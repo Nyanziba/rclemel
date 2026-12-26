@@ -1,0 +1,58 @@
+# Log severities and logger levels, as rcutils has them. `Rcl` hands records to rcutils, which
+# prints them, sends them to `/rosout` and applies `--log-level`; TestRos keeps them in the world
+# with the same level rules (`enabled`).
+
+import Std.Map.{Map}
+
+## The severity of a record, and the level of a logger: records below a logger's level are dropped.
+pub enum Severity {
+  Debug
+  Info
+  Warn
+  Error
+  Fatal
+}
+  derive Eq, Show
+
+## The level a logger has when neither it nor an ancestor was given one: rcutils' default.
+pub const DEFAULT_LEVEL: Severity = Info
+
+## rcutils' number for the severity (RCUTILS_LOG_SEVERITY_*).
+pub fn code(s: Severity) -> Int {
+  s match {
+    Debug -> 10
+    Info -> 20
+    Warn -> 30
+    Error -> 40
+    Fatal -> 50
+  }
+}
+
+## The name of the logger of the node `name` in `namespace`, as rcl names it: the namespace's
+## segments and the name, joined by dots (`talker` in `/`, `robot.talker` in `/robot`).
+pub fn logger_name(name: String, namespace: String) -> String {
+  segments = String.split(namespace, "/") |> List.filter(|s| s != "")
+  String.join(List.append(segments, [name]), ".")
+}
+
+## Whether a record of `severity` from `logger` passes, given the levels set by logger name. A
+## logger without a level of its own has its nearest ancestor's (`a.b` is a child of `a`), else
+## DEFAULT_LEVEL.
+pub fn enabled(levels: Map[String, Severity], logger: String, severity: Severity) -> Bool {
+  code(severity) >= code(effective_level(levels, logger))
+}
+
+## The level that applies to `logger`.
+pub fn effective_level(levels: Map[String, Severity], logger: String) -> Severity {
+  Map.get(levels, logger) match {
+    Some(level) -> level
+    None -> {
+      parts = String.split(logger, ".")
+      if List.length(parts) <= 1 {
+        DEFAULT_LEVEL
+      } else {
+        effective_level(levels, String.join(List.take(parts, List.length(parts) - 1), "."))
+      }
+    }
+  }
+}

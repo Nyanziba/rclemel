@@ -16,8 +16,11 @@
 
 #include <rcl/event.h>
 #include <rcl/graph.h>
+#include <rcl/logging.h>
+#include <rcl/logging_rosout.h>
 #include <rcl_yaml_param_parser/parser.h>
 #include <rcutils/error_handling.h>
+#include <rcutils/logging.h>
 #include <rmw/rmw.h>
 #include <rmw/serialized_message.h>
 #include <rosidl_runtime_c/message_initialization.h>
@@ -708,6 +711,86 @@ void rclem_context_arg(void *p, const char *arg) {
   ctx->argv[ctx->argc++] = strdup(arg);
 }
 
+/* ---- Logging: process-wide in rcutils, so configured by the first live context and finalized by
+ * the last. rcl_logging_configure reads `--log-level` from that context's
+ * arguments and sets up stdout, the logging library and `/rosout`. Each node then gets its /rosout
+ * publisher from rclem_node_open (rcl_node_init no longer opens it).
+ *
+ * rcl and rmw log from their own threads too, and the rosout handler's table of publishers is not
+ * thread-safe, so every output, every change to that table, and configure and fini (which create
+ * and free it) hold `output_lock`, as rclcpp holds its global logging mutex. It is recursive
+ * because opening a /rosout publisher logs. ---- */
+
+static int logging_users; /* guarded by output_lock */
+static pthread_mutex_t output_lock;
+static pthread_once_t output_lock_once = PTHREAD_ONCE_INIT;
+
+static void output_lock_init(void) {
+  pthread_mutexattr_t attr;
+  pthread_mutexattr_init(&attr);
+  pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+  pthread_mutex_init(&output_lock, &attr);
+  pthread_mutexattr_destroy(&attr);
+}
+
+static void output_hold(void) {
+  pthread_once(&output_lock_once, output_lock_init);
+  pthread_mutex_lock(&output_lock);
+}
+
+static void output_release(void) { pthread_mutex_unlock(&output_lock); }
+
+static void locked_output(const rcutils_log_location_t *location, int severity, const char *name,
+                          rcutils_time_point_value_t timestamp, const char *format, va_list *args) {
+  output_hold();
+  rcl_logging_multiple_output_handler(location, severity, name, timestamp, format, args);
+  output_release();
+}
+
+/* A failed configure may have set up part of logging already; fini undoes that part. */
+static bool logging_acquire(rclem_ctx *ctx) {
+  bool ok = true;
+  output_hold();
+  if (logging_users == 0) {
+    rcl_allocator_t alloc = rcl_get_default_allocator();
+    ok = rcl_logging_configure_with_output_handler(&ctx->rcl.global_arguments, &alloc,
+                                                   locked_output) == RCL_RET_OK;
+    if (!ok) {
+      fail_rcl("rcl_logging_configure");
+      ignore(rcl_logging_fini());
+      rcutils_reset_error();
+    }
+  }
+  if (ok) logging_users++;
+  output_release();
+  return ok;
+}
+
+static void logging_release(void) {
+  output_hold();
+  if (--logging_users == 0 && rcl_logging_fini() != RCL_RET_OK) rcutils_reset_error();
+  output_release();
+}
+
+char *rclem_node_logger_name(int64_t h) {
+  rclem_slot *s = lookup(h);
+  const char *name =
+      s && atomic_load(&s->kind) == RCLEM_NODE ? rcl_node_get_logger_name(&s->rcl.node) : NULL;
+  return strdup(name ? name : "");
+}
+
+void rclem_log(const char *logger, int32_t severity, const char *message) {
+  static const rcutils_log_location_t location = {"", "", 0};
+  rcutils_log(&location, severity, logger, "%s", message);
+}
+
+/* Fails only on an invalid level or out of memory; Log.code gives only valid levels. */
+void rclem_log_set_level(const char *logger, int32_t level) {
+  output_hold();
+  if (rcutils_logging_set_logger_level(logger, level) != RCUTILS_RET_OK) rcutils_reset_error();
+  output_release();
+}
+
 /* On failure, everything acquired so far is released in reverse order, so the caller only frees. */
 bool rclem_context_start(void *p) {
   rclem_ctx *ctx = p;
@@ -720,9 +803,10 @@ bool rclem_context_start(void *p) {
     fail_rcl("rcl_init");
     goto fini_options;
   }
+  if (!logging_acquire(ctx)) goto shutdown_rcl;
   if (rcl_clock_init(RCL_STEADY_TIME, &ctx->steady_clock, &alloc) != RCL_RET_OK) {
     fail_rcl("rcl_clock_init");
-    goto shutdown_rcl;
+    goto release_logging;
   }
   if (ctx->executor == RCLEM_WAITSET && wait_thread_start(ctx) != RCLEM_OK) goto fini_clock;
   if (!signals_attach(ctx)) goto stop_wait_thread;
@@ -733,6 +817,8 @@ stop_wait_thread:
   wait_thread_stop(ctx);
 fini_clock:
   ignore(rcl_clock_fini(&ctx->steady_clock));
+release_logging:
+  logging_release();
 shutdown_rcl:
   ignore(rcl_shutdown(&ctx->rcl));
   ignore(rcl_context_fini(&ctx->rcl));
@@ -759,6 +845,7 @@ void rclem_context_close(void *p) {
   wait_thread_stop(ctx);
   ignore(rcl_clock_fini(&ctx->steady_clock));
   ignore(rcl_shutdown(&ctx->rcl));
+  logging_release();
   ignore(rcl_context_fini(&ctx->rcl));
   ignore(rcl_init_options_fini(&ctx->init_options));
   rclem_context_free(ctx);
@@ -798,6 +885,17 @@ int64_t rclem_node_open(void *p, const char *name, const char *namespace_) {
     slot_free(s);
     return 0;
   }
+  if (rcl_logging_rosout_enabled() && opts.enable_rosout) {
+    output_hold();
+    rcl_ret_t r = rcl_logging_rosout_init_publisher_for_node(&s->rcl.node);
+    output_release();
+    if (r != RCL_RET_OK) {
+      fail_rcl("rcl_logging_rosout_init_publisher_for_node");
+      ignore(rcl_node_fini(&s->rcl.node));
+      slot_free(s);
+      return 0;
+    }
+  }
   return handle_of(s);
 }
 
@@ -821,6 +919,11 @@ void rclem_node_close(int64_t h) {
   rclem_slot *s = lookup(h);
   if (!s || atomic_load(&s->kind) != RCLEM_NODE) return;
   close_children(s);
+  if (rcl_logging_rosout_enabled()) {
+    output_hold();
+    if (rcl_logging_rosout_fini_publisher_for_node(&s->rcl.node) != RCL_RET_OK) rcutils_reset_error();
+    output_release();
+  }
   ignore(rcl_node_fini(&s->rcl.node));
   slot_free(s);
 }

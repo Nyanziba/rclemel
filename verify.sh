@@ -36,6 +36,18 @@ if [ -x target/emela/native/main ]; then
   echo "names: rcl and Rcl.Names on the cases of Examples.NameCases"
   $M names_check 2>/dev/null; names=$?; echo "exit $names"
   check "rcl and Rcl.Names agree on every name case" "[ $names = 0 ]"
+  echo "logs: --log-level emela_logs:=error keeps error and fatal only; /rosout carries them"
+  $T 1.5 $M logs --ros-args --log-level emela_logs:=error > g.log 2>&1
+  ge=$(grep -c 'error record' g.log); gf=$(grep -c 'fatal record' g.log)
+  gw=$(grep -c 'warn record' g.log); gi=$(grep -c 'info record' g.log)
+  echo "error $ge, fatal $gf, warn $gw, info $gi"
+  check "--log-level emela_logs:=error keeps error and fatal only" "[ $ge -ge 1 ] && [ $gf -ge 1 ] && [ $gw = 0 ] && [ $gi = 0 ]"
+  $T 12 $M logs > /dev/null 2>&1 & G=$!
+  sleep 1
+  rosout=$(timeout -s INT 8 ros2 topic echo --once --no-daemon /rosout rcl_interfaces/msg/Log 2>&1 | grep -E "^name:")
+  echo "$rosout"
+  kill -INT $G; wait $G
+  check "/rosout carries the logs node's records" "grep -q 'name: emela_logs' <<< \"\$rosout\""
   for pair in "listener ticker" "listener_ws ticker_ws" "listener_ws ticker" "listener ticker_ws"; do
     set -- $pair
     $T 5 $M $1 > l.log 2>&1 & L=$!
