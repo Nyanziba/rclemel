@@ -50,3 +50,21 @@ fn a_late_timer_skips_missed_periods() {
   assert next == None
   assert Sim.ready(Sim.empty(), t, 0, 0) == False
 }
+
+@test
+fn a_late_timer_keeps_its_phase_until_reset() {
+  (w, t) = Sim.add_entity(Sim.empty(), 1, TimerKind, "", "", Qos.keep_last(1), 10, 3)
+  (w, late) = Sim.fire_timer(w, t, 36)
+  assert late == Some((13, 36))
+  assert Sim.sleep_ms(w, t, 36) == 7
+  assert !Sim.ready(w, t, 0, 42)
+  assert Sim.ready(w, t, 0, 43)
+  (w, due) = Sim.fire_timer(w, t, 43)
+  assert due == Some((43, 43))
+  w = Sim.cancel_timer(w, t)
+  (w, cancelled) = Sim.fire_timer(w, t, 55)
+  assert cancelled == None
+  w = Sim.reset_timer(w, t, 56)
+  assert !Sim.ready(w, t, 0, 65)
+  assert Sim.ready(w, t, 0, 66)
+}

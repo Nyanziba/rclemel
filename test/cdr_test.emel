@@ -96,3 +96,30 @@ fn small_integers_keep_their_sign() {
   (c, _) = r.read_u16() escape { _ -> panic("decode") }
   assert (a, b, c) == (-128, -2, 65535)
 }
+
+@test
+fn the_sign_bit_belongs_to_int16_but_not_to_uint32() {
+  r = reader_of("0080ff7fffffffff")
+  (low, r) = r.read_i16()
+  (high, r) = r.read_i16()
+  (all, _) = r.read_u32()
+  assert low == -32768
+  assert high == 32767
+  assert all == 4294967295
+}
+
+@test
+fn a_partial_aligned_integer_reports_the_start_of_the_field() {
+  # One octet, three padding bytes, then the four bytes of a uint32.
+  cdr = Bytes.hex("00010000ab00000078563412")
+  List.range(8, 12).each(|end| {
+    reason = {
+      (_, r) = Cdr.reader(Bytes.slice(cdr, 0, end)).read_u8()
+      _ = r.read_u32()
+      "decoded"
+    } escape {
+      CdrError(reason:) -> reason
+    }
+    assert reason == "truncated at byte 4"
+  })
+}
