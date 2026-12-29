@@ -16,6 +16,7 @@ rclemela/
   src/rcl/names.emel       Rcl.Names: node, topic and service names resolved as rcl does, for TestRos
   src/rcl/timing.emel      Rcl.Timing: the timing layer and `with Timing("name")` spans
   src/rcl/params.emel      Rcl.Params: parameter values, typed reads, which sections name a node
+  src/rcl/record.emel      Rcl.Record: the record and replay layers
   src/rcl_shim.h, .c       the C side: slot table, one wake protocol, wait thread, signal relay
   src/std_msgs.emel, src/example_interfaces.emel   hand-written messages in the generated shape
   src/examples/*.emel      the programs below
@@ -431,6 +432,11 @@ to the `Port` outside it, so it sees every publish, take, request and timer of e
 - `trace` forwards each operation, then writes it to stderr as `[tag] ...`. The tag defaults to
   `trace`.
 - `timing` measures handler runs and spans, and publishes the stats (next section).
+- `record` (`{"record": {"path": "run.rec"}}`) writes what reached the node, what it sent and the
+  answers it got to `path`, one JSON line each.
+- `replay` (`{"replay": {"path": "run.rec"}}`) runs the node on that record instead of the wire. It
+  needs the `test` executor and must be the only layer, or `parse` fails with `MisplacedReplay`.
+  See "Recording a run and replaying it" below.
 - An unknown executor, layer or key fails with `UnknownExecutor(name:)`, `UnknownLayer(name:)` or
   `UnknownField(name:, of:)` before the context opens. A layer that is not an object with one key
   fails with `DecodeError`.
@@ -503,6 +509,33 @@ Rcl.each(chatter, |msg| {
 ros2 topic echo /rclemel/timing diagnostic_msgs/msg/DiagnosticArray
 ```
 
+## Recording a run and replaying it
+
+Record the node on ROS 2, then run the same node code on the record without ROS
+(`docs/design/record-replay.md`):
+
+```sh
+./run.sh run -- layered config/record.json fusion     # Ctrl-C to stop; writes run.rec
+./run.sh run -- layered config/replay.json fusion     # [replay] 42 events matched run.rec
+```
+
+Replay feeds each recorded delivery (message, request, response, timer call) to the node only after
+everything recorded before it has happened again, so the tasks of the node wake in the recorded
+order. It compares each publish, response and request with the record. At the first difference it
+prints `[replay] diverged at line n: expected ..., got ...` and fails with
+`ReplayDiverged(n:, expected:, actual:)`. In a test, record and replay on TestRos with
+`TestFileSystem` (`test/record_test.emel`):
+
+```emela
+Rcl.simulate(|| {
+  with tasks = Task.Group() {
+    tasks.start(drive_sensors)                                  # outside the record: the world
+    Layers.stack([Record(path: "fusion.rec")], || fusion_node(Fusion.nearest))
+  }
+})
+Layers.simulate([Replay(path: "fusion.rec")], || fusion_node(farthest))   # ReplayDiverged at the first publish
+```
+
 ## Parameters
 
 A node reads the parameters given at launch: `--ros-args -p name:=value` and
@@ -547,7 +580,6 @@ In the Ros layer, the same reads are `Ros.param` and `Ros.required_param`. See
   sections on its fully qualified name, as under `Rcl`: `/name` in the root namespace.
 - Not in this stage: setting values, change events, the parameter services that `ros2 param` uses,
   and `use_sim_time`. These need the generated rcl_interfaces types (#5).
-
 ## Testing node logic without ROS
 
 `Rcl.simulate(body)` opens `TestRos` (an in-memory graph), `TestClock` (virtual time from 0) and the

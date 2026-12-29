@@ -72,7 +72,7 @@ fn main() {
       Some("names_check") -> NameCheck.main()
       Some("layered") -> (args.get(1), args.get(2)) match {
         (Some(path), Some(node)) -> Layered.main(path, node)
-        _ -> console.print_error_line("usage: main layered <config.json> listener|ticker|echo")
+        _ -> console.print_error_line("usage: main layered <config.json> listener|ticker|fusion|echo")
       }
       Some("param_echo") -> ParamEcho.main()
       Some("listener_ws") -> listener_on_wait_set()

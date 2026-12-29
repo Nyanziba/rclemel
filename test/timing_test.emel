@@ -20,11 +20,13 @@ import Rcl.Interface.{CdrError}
 import Rcl.Layers
 import Rcl.Layers.{Config, Layer, Simulated, Timed, UnknownField}
 import Rcl.Qos
+import Rcl.Record.{RecordFileError, ReplayDiverged}
 import Rcl.Sim
 import Rcl.Timing.{Measure, Timing}
 import StdMsgs.{Int32}
 import Std.Clock.{Clock}
 import Std.Duration
+import Std.FileSystem.{TestFileSystem, TestFiles}
 import Std.Process.{StderrText, TestStderr}
 import Std.State.{State}
 import Std.Task.{Task}
@@ -188,12 +190,17 @@ fn a_later_node_publishes_after_the_first_one_closes() {
 
 @test
 fn without_a_timing_layer_spans_run_and_nothing_is_published() {
-  ((ran, world), _) = State.run(
+  (((ran, world), _), _) = State.run(
     StderrText(text: ""),
     || with TestStderr {
-      Layers.simulate([], || {
-        with Timing("parse") { "ran" }
-      })
+      State.run(
+        TestFiles(files: [], directories: []),
+        || with TestFileSystem {
+          Layers.simulate([], || {
+            with Timing("parse") { "ran" }
+          })
+        },
+      )
     },
   )
   assert ran == "ran"
@@ -238,10 +245,15 @@ fn published(
     Wait,
     Async,
   },
-) -> List[List[String]] fails Shutdown | RclError | CdrError uses { Async } {
-  ((_, world), _) = State.run(
+) -> List[List[String]] fails Shutdown | RclError | CdrError | RecordFileError | ReplayDiverged uses { Async } {
+  (((_, world), _), _) = State.run(
     StderrText(text: ""),
-    || with TestStderr { Layers.simulate([timing], body) },
+    || with TestStderr {
+      State.run(
+        TestFiles(files: [], directories: []),
+        || with TestFileSystem { Layers.simulate([timing], body) },
+      )
+    },
   )
   arrays: List[DiagnosticArray] = Sim.messages(world, TOPIC)
   List.map(arrays, |a| {

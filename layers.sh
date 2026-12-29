@@ -14,7 +14,7 @@ expect() {
   if [ "$2" = "$3" ]; then echo "ok   $1: $2"; else echo "FAIL $1: got $2, want $3"; failed=1; fi
 }
 printf '{"executor": "waitset", "layers": [{"trace": {"tag": "ws"}}]}' > "$tmp/waitset.json"
-printf '{"executor": "events", "layers": [{"record": {"path": "run.trace"}}]}' > "$tmp/unknown_layer.json"
+printf '{"executor": "events", "layers": [{"drop": {"every": 2}}]}' > "$tmp/unknown_layer.json"
 printf '{"executor": "static"}' > "$tmp/unknown_executor.json"
 printf '{"executor": "events", "layers": [{"trace": {"tga": "x"}}]}' > "$tmp/unknown_field.json"
 
