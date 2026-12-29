@@ -62,6 +62,14 @@ in `~/.emela/bin/emela`.
 ./run.sh test                   # node logic on TestRos: no ROS graph needed
 ```
 
+## Supervisor
+
+`./target/emela/native/main supervise examples/supervisor.json` starts one process per config entry,
+restarts the ones that exit by the entry's `respawn` policy, logs each to `<log_dir>/<name>.log` and
+each exit to `<log_dir>/events.jsonl`, and takes `start`, `stop`, `restart` and `status` as
+`std_srvs/srv/Trigger` services under `/supervisor`. Ctrl-C stops every child, then exits 0. The
+config fields and the state machine are in [docs/design/supervisor.md](docs/design/supervisor.md).
+
 ## Checks
 
 - `./verify.sh` runs `emela check`, the tests on the js and native targets, the native build, gcc
@@ -69,4 +77,7 @@ in `~/.emela/bin/emela`.
 - `./stress.sh [rounds]` loads the wake protocol: cancels racing completions, SIGINT mid-stream, a
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
+- `./supervise_smoke.sh` runs `main supervise` against real processes and the ros2 CLI: respawn
+  limits, start/stop/restart, a SIGKILLed child, and no child left after SIGINT (`ROS_DOMAIN_ID`,
+  75 by default).
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.

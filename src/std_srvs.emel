@@ -1,0 +1,35 @@
+# std_srvs/srv/Trigger, by hand, in the shape of example_interfaces.emel.
+
+import Rcl.Cdr
+import Rcl.Interface.{Message, TypeName}
+
+## std_srvs/srv/Trigger_Request. It has no fields, but rosidl gives an empty structure one uint8
+## member (`structure_needs_at_least_one_member`), so it is one byte on the wire.
+pub type TriggerRequest() derive Eq, Show
+
+## std_srvs/srv/Trigger_Response
+pub type TriggerResponse(success: Bool, message: String) derive Eq, Show
+
+impl TriggerRequest: Message {
+  fn type_name() { TypeName(name: "std_srvs/srv/Trigger_Request") }
+
+  fn encode(self) { Cdr.writer().write_u8(0).finish() }
+
+  fn decode(cdr) {
+    _ = Cdr.reader(cdr)
+    TriggerRequest()
+  }
+}
+
+impl TriggerResponse: Message {
+  fn type_name() { TypeName(name: "std_srvs/srv/Trigger_Response") }
+
+  fn encode(self) { Cdr.writer().write_bool(self.success).write_string(self.message).finish() }
+
+  fn decode(cdr) {
+    r = Cdr.reader(cdr)
+    (success, r2) = r.read_bool()
+    (message, _) = r2.read_string()
+    TriggerResponse(success:, message:)
+  }
+}

@@ -1,0 +1,22 @@
+# std_srvs/srv/Trigger on the wire.
+
+import Rcl.Interface.{Message}
+import StdSrvs.{TriggerRequest, TriggerResponse}
+import Std.Bytes.{Bytes}
+
+@test
+fn trigger_request_is_one_zero_byte() {
+  cdr = Message.encode(TriggerRequest())
+  assert Bytes.to_hex(cdr) == "0001000000"
+  back: TriggerRequest = Message.decode(cdr)
+  assert back == TriggerRequest()
+}
+
+@test
+fn trigger_response_is_a_bool_then_an_aligned_string() {
+  r = TriggerResponse(success: True, message: "ok")
+  cdr = Message.encode(r)
+  assert Bytes.to_hex(cdr) == "0001000001000000030000006f6b00"
+  back: TriggerResponse = Message.decode(cdr)
+  assert back == r
+}
