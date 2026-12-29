@@ -69,4 +69,7 @@ in `~/.emela/bin/emela`.
 - `./stress.sh [rounds]` loads the wake protocol: cancels racing completions, SIGINT mid-stream, a
   backlog beside a timer. `ONLY=regex` picks scenarios. For a TSan build, run
   `EMELA_CC_EXTRA="-fsanitize=thread -g" ./run.sh build` first.
+- `tools/graph_check.sh` compares the graph queries with `ros2 node list`, `topic list -t`,
+  `service list -t` and `topic info -v` on demo_nodes_cpp nodes, and checks that the graph wait
+  wakes when a C++ node comes and goes, on both executors. Needs `ROS_DOMAIN_ID` and a native build.
 - `./faults.sh` drives the shim's error paths against the real rcl by LD_PRELOAD fault injection.

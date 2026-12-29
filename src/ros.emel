@@ -44,6 +44,7 @@ import Rcl.{
   TimerSpec,
   Wait,
 }
+import Rcl.Discovery.{NameAndTypes, NodeName, TopicEndpoints}
 import Rcl.Interface.{CdrError, Message, TypeName}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
@@ -250,6 +251,28 @@ pub fn close[M: Message](topic: Topic[M]) -> () {
     None -> ()
   }
 }
+
+# ---- The graph ----
+#
+# Every endpoint in the graph, by name, whatever its type and QoS; `publishers` and `subscribers`
+# above count only the peers that this node's own reader or writer is matched with.
+
+## Every topic with its types (`ros2 topic list -t`).
+pub fn topics() -> List[NameAndTypes] fails Shutdown | RclError { Rcl.topics() }
+
+## Every service with its types (`ros2 service list -t`).
+pub fn services() -> List[NameAndTypes] fails Shutdown | RclError { Rcl.services() }
+
+## Every node, this one included (`ros2 node list`).
+pub fn nodes() -> List[NodeName] fails Shutdown | RclError { Rcl.nodes() }
+
+## The publishers and subscriptions on the topic `name` (`ros2 topic info -v`), with their nodes
+## and QoS. For a `Topic` value: `Ros.endpoints(pose.name)`.
+pub fn endpoints(name: String) -> TopicEndpoints fails Shutdown | RclError { Rcl.endpoints(name) }
+
+## Waits until the graph may have changed. It may return for an earlier change, so query, check,
+## then wait, in a loop.
+pub fn wait_for_graph_change() -> () fails Shutdown | RclError { Rcl.wait_for_graph_change() }
 
 # ---- Callbacks ----
 

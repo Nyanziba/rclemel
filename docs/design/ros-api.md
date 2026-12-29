@@ -113,7 +113,18 @@ pub fn on_found[M: Message](topic: Topic[M], f: fn() -> ()) -> Callback
 pub fn close[M: Message](topic: Topic[M]) -> ()
 pub fn every(period: Duration, f: fn() -> ()) -> Callback fails Shutdown | RclError
 pub fn cancel(callback: Callback) -> ()
+
+# The graph, as Rcl.nodes and the others (usage.md, "The graph"); types from Rcl.Discovery.
+pub fn topics() -> List[NameAndTypes] fails Shutdown | RclError
+pub fn services() -> List[NameAndTypes] fails Shutdown | RclError
+pub fn nodes() -> List[NodeName] fails Shutdown | RclError
+pub fn endpoints(name: String) -> TopicEndpoints fails Shutdown | RclError
+pub fn wait_for_graph_change() -> () fails Shutdown | RclError
 ```
+
+`endpoints` takes a name, not a `Topic`, because a graph query does not need the message type:
+`Ros.endpoints(pose.name)`. Its lists count every endpoint on the name. `publishers()` and
+`subscribers()` count only the peers that the node's own reader or writer is matched with.
 
 `Body...` is what `Ros.run` provides to its body, written out so that its `with` can remove it:
 `Port`, `Wait`, `NodeScope` and `Rcl.Ros` (from `Rcl` and `Node`), `State[Graph]` (the node's
