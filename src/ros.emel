@@ -50,6 +50,7 @@ import Rcl.{
   Wait,
 }
 import Rcl.Interface.{CdrError, Message, TypeName}
+import Rcl.Log.{Severity}
 import Rcl.Params.{MissingParam, ParamType, ParamTypeMismatch, ParamValue, Section}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
@@ -362,6 +363,25 @@ pub fn close[M: Message](topic: Topic[M]) -> () {
     None -> ()
   }
 }
+
+# ---- Logging ----
+
+## Logs `message` with `severity` on the node's logger. Under `Ros.run` it is printed, published on
+## `/rosout` and filtered by `--log-level`; `Ros.simulate` keeps it in the world (`Rcl.Sim.logs`).
+pub fn log(severity: Severity, message: String) -> () uses { Port, NodeScope } { Rcl.log(severity, message) }
+
+pub fn log_debug(message: String) -> () uses { Port, NodeScope } { Rcl.log_debug(message) }
+
+pub fn log_info(message: String) -> () uses { Port, NodeScope } { Rcl.log_info(message) }
+
+pub fn log_warn(message: String) -> () uses { Port, NodeScope } { Rcl.log_warn(message) }
+
+pub fn log_error(message: String) -> () uses { Port, NodeScope } { Rcl.log_error(message) }
+
+pub fn log_fatal(message: String) -> () uses { Port, NodeScope } { Rcl.log_fatal(message) }
+
+## Sets the level of the node's logger: records below it are dropped.
+pub fn set_log_level(level: Severity) -> () uses { Port, NodeScope } { Rcl.set_log_level(level) }
 
 # ---- Callbacks ----
 

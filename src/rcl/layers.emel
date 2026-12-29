@@ -341,6 +341,21 @@ pub handler Tracer(tag: String): Port {
     outer <- Port
     outer.filtered(slot)
   }
+
+  fn logger_name(node) {
+    outer <- Port
+    outer.logger_name(node)
+  }
+
+  fn log(logger, severity, message) {
+    outer <- Port
+    outer.log(logger, severity, message)
+  }
+
+  fn set_log_level(logger, level) {
+    outer <- Port
+    outer.set_log_level(logger, level)
+  }
 }
 
 fn note(tag: String, line: String) -> () uses { Stderr } {

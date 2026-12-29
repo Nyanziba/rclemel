@@ -12,6 +12,7 @@ import Examples.Fusion
 import Examples.Layered
 import Examples.LifecycleTalker
 import Examples.Listener
+import Examples.Logs
 import Examples.NameCheck
 import Examples.ParamEcho
 import Examples.QosWatch
@@ -75,6 +76,7 @@ fn main() {
         _ -> console.print_error_line("usage: main layered <config.json> listener|ticker|echo")
       }
       Some("param_echo") -> ParamEcho.main()
+      Some("logs") -> Logs.main()
       Some("listener_ws") -> listener_on_wait_set()
       Some("ticker_ws") -> ticker_on_wait_set()
       Some("add_server_ws") -> add_server_on_wait_set()
@@ -96,7 +98,7 @@ fn main() {
         "this binary has no C driver: build it with ./run.sh build",
       )
       _ -> console.print_error_line(
-        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|layered|names_check|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|bench ...|driven echo|turtle|bench_echo|bench_echo_raw|qos_watch[_ws] ...",
+        "usage: main talker|listener|ticker|add_server|add_client|fusion|lifecycle_talker|turtle|turtle_ros|param_echo|logs|layered|names_check|guard [ws]|numbers|numbers_above [ws] [n]|wait_one [ws]|*_ws|stress_{pub,sub,drain,call,slow_adds,lost_wakeup,reopen} [ws]|bench ...|driven echo|turtle|bench_echo|bench_echo_raw|qos_watch[_ws] ...",
       )
     }
   }

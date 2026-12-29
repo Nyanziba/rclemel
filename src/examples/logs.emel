@@ -1,0 +1,25 @@
+# logs: logs a record at each severity once a second on the node `emela_logs`, until Ctrl-C.
+#
+#   ./run.sh run -- logs                                      # info and above
+#   ./run.sh run -- logs --ros-args --log-level debug         # every record
+#   ./run.sh run -- logs --ros-args --log-level emela_logs:=error
+#   ros2 topic echo /rosout                                   # the records, from another shell
+
+import Ros
+import Std.Duration
+import Std.Process.{Process}
+
+pub fn main() {
+  with Process {
+    Ros.run("emela_logs", || {
+      Ros.every(Duration.seconds(1), || {
+        Ros.log_debug("debug record")
+        Ros.log_info("info record")
+        Ros.log_warn("warn record")
+        Ros.log_error("error record")
+        Ros.log_fatal("fatal record")
+      })
+      ()
+    })
+  }
+}
