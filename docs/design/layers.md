@@ -2,25 +2,27 @@
 
 Issue #22 asks whether the way a program runs (its executor, and layers such as record, faults and
 timing) can change through configuration alone, with no change to node code. `Rcl.Layers`
-(`src/rcl/layers.emel`) is the mechanism. It ships two layers, `trace` and `faults` (#24). The
-record and replay (#23) and timing (#33) layers come later, each as one more case.
+(`src/rcl/layers.emel`) is the mechanism. It ships `trace`, `timing` (#33, `src/rcl/timing.emel`)
+and `faults` (#24). The record and replay (#23) layer comes later, as one more case.
 
 ## Shape
 
 ```text
 Config(base: Base, layers: List[Layer])        parsed from JSON before anything opens
   Base   = Real(executor: Executor) | Simulated
-  Layer  = Trace(tag:)                          closed enum, one case per layer
+  Layer  = Trace(tag:) | Timed(topic:, period_ms:)   closed enum, one case per layer
          | Faults(seed:, topics:, services:)
 
 run(config, body)
   Real(executor:) -> with Rcl(executor:) { stack(layers, body) }
   Simulated       -> simulate(layers, body)     = Rcl.simulate(|| stack(layers, body))
 
-stack(layers, body)                             recursion over the list, first = outermost
-  []                -> body()
-  [Trace(tag:), ..] -> with Tracer(tag:) { stack(rest, body) }
-  [Faults(..), ..]  -> State.run(Book, || with FaultInjector(..) { stack(rest, body) })
+stack(layers, body)                             = with Unmeasured { nest(layers, body) }
+nest(layers, body)                              recursion over the list, first = outermost
+  []                  -> body()
+  [Trace(tag:), ..]   -> with Tracer(tag:) { nest(rest, body) }
+  [Timed(..), ..]     -> Timing.timed(topic, period_ms, || nest(rest, body))
+  [Faults(..), ..]    -> State.run(Book, || with FaultInjector(..) { nest(rest, body) })
 ```
 
 A layer is a handler of `Port`. Each operation asks for `Port` again (`outer <- Port`), which
@@ -50,6 +52,39 @@ also sees CDR bytes, which a recorder can write as they are.
 - The config cannot express a wrong order, but it can express a surprising one. The next section
   shows how order changes meaning. No type rules out a combination yet. When one is needed (for
   example, replay below faults), `parse` is where it fails, with its own typed error.
+
+## The timing layer
+
+`Timing.timed` opens `State[Timings]` and the `TimingLayer` handler, a handler of `Port + Measure`.
+
+- **A run is a span between takes.** The handler sees `take`, `take_request` and `fire` on each
+  entity. A run starts when one of them returns something and ends at the next one on the same
+  entity, whatever it returns. When the queue is empty, that call is the one before the wait. In a
+  burst, it is the next take, so a burst gives one run per message. Runs are kept by entity, so two
+  tasks whose runs overlap do not mix.
+- **Spans that code names use `Measure`.** `with Timing("name")` asks `Measure` for its path in
+  `init` and records its duration in `release`. A `Timing` is itself a `Measure` handler, so a span
+  nested in it gets the path `outer/inner`. `stack` always provides `Unmeasured`, so node code that
+  uses `Timing` compiles under every config. The timing layer replaces it inside its part of the
+  stack.
+- **A named span is not attached to the run it is in.** The layer cannot tell which task called it.
+  "The run in progress" is ambiguous once two handlers wait at the same time. So the path of a span
+  comes only from the `Timing` scopes around it.
+- **The clocks come from the base.** `Stopwatch` gives nanoseconds. `run` provides
+  `SteadyStopwatch` (CLOCK_MONOTONIC in C, `process.hrtime` in JS) for `Rcl`. `simulate` provides
+  `ClockStopwatch`, which reads virtual time, so a test that sleeps 5 ms in a handler sees exactly
+  5 ms. `Clock` itself has millisecond resolution, which is too coarse for real handlers.
+- **Publishing stays out of the node's way.** The publisher opens on the first node the program
+  opens and closes with it. A publisher that cannot open, or a publish that fails, is dropped with
+  a line on stderr (none after shutdown), because measuring must not make node code fail. Stats
+  measured after the first node closes wait for the next node.
+- **Publishing happens at the end of a run, not on a timer.** `Port` operations cannot suspend, and
+  a timer task of its own would need a node and a `Task.Group` around the body. So a handler that
+  hangs publishes nothing until it returns, a quiet topic publishes as often as it gets messages,
+  and the stats of the last partial period are lost when the program shuts down before its nodes
+  close.
+- **`stack` needs a `Stopwatch`.** A caller of `stack` outside `run` and `simulate` provides one, as
+  `test/layers_test.emel` does with `ClockStopwatch`.
 
 ## Order
 
@@ -86,7 +121,7 @@ effects as a type parameter (E4009). So every layer forwards each `Port` operati
 - `Port` operations are `fn`, so they cannot suspend (E4303). A record layer cannot write a file
   from inside `publish`. It buffers in `State` and writes when the run ends, or it suspends on the
   `Wait` side.
-- A delay belongs on `Wait`, the one suspension point. A timing layer handles `Port + Wait`.
+- A delay belongs on `Wait`, the one suspension point. A delay layer handles `Port + Wait`.
   `stack` takes and provides both.
 - A delay layer must never reorder messages (decided 2026-12-20). A delay holds back the messages
   of a topic as a queue, so a later message waits at least as long as an earlier one.

@@ -1,0 +1,59 @@
+{
+  "started_utc": "2026-12-20T01:34:04+00:00",
+  "profile": "smoke",
+  "settings": {
+    "sizes": [
+      64,
+      65536,
+      1048576
+    ],
+    "throughput_sizes": [
+      64,
+      65536
+    ],
+    "repeats": 1,
+    "rate": 100,
+    "count": 200,
+    "warmup": 20,
+    "flood_count": 2000,
+    "stage_bytes": 8388608,
+    "micro_batches": 20,
+    "settle_load": null
+  },
+  "rmw": "rmw_fastrtps_cpp",
+  "fastdds_builtin_transports": "SHM",
+  "fastdds_default_profiles_file": null,
+  "pubcall_udp_env": {
+    "FASTDDS_BUILTIN_TRANSPORTS": "UDPv4",
+    "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"
+  },
+  "stall_env": {
+    "FASTDDS_DEFAULT_PROFILES_FILE": "/home/oedo/rclemel-bn17/bench/stall_profile.xml"
+  },
+  "ros_domain_id": "66",
+  "ros_distro": "lyrical",
+  "qos": "reliable, volatile, keep_last 16 (pubcall: keep_last 10; stall: keep_all)",
+  "pinning": null,
+  "suspend_pinning": {
+    "pub": "2",
+    "sub": "4"
+  },
+  "micro_cpu": "2",
+  "cpu": "13th Gen Intel(R) Core(TM) i7-13800H",
+  "nproc": 20,
+  "kernel": "6.18.33.2-microsoft-standard-WSL2",
+  "loadavg_start": [
+    2.7,
+    2.45,
+    1.81
+  ],
+  "mem_available_kb": 30329520,
+  "git": "7a3c8ef50866791914afbe5b7aaede2b0a96572c",
+  "emela": "emela 0.29.1+2ab6892",
+  "emela_cc": "native build of ./run.sh build: cc -O2 (emela 0.29.1 default) plus EMELA_CC_EXTRA=''",
+  "rclcpp_build": "CMake Release (-O3 -DNDEBUG)",
+  "python": "3.14.4",
+  "skipped": {
+    "rclrs": "not installed: the WSL machine has no Rust toolchain, and ros2_rust (colcon-ros-cargo, rosidl_generator_rs, message crates) would have to be built from source against Lyrical (bench/README.md)"
+  }
+}

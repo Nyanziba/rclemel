@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- #48's stall cell (bench/run.py): KEEP_ALL with finite resource limits on bench/stall, so a full
+     writer history makes write wait up to max_blocking_time (100 ms) and then time out. rmw_fastrtps
+     loads the profile named after the topic. -->
+<profiles xmlns="http://www.eprosima.com">
+  <data_writer profile_name="/bench/stall">
+    <topic>
+      <historyQos>
+        <kind>KEEP_ALL</kind>
+      </historyQos>
+      <resourceLimitsQos>
+        <max_samples>16</max_samples>
+        <max_instances>1</max_instances>
+        <max_samples_per_instance>16</max_samples_per_instance>
+        <allocated_samples>16</allocated_samples>
+      </resourceLimitsQos>
+    </topic>
+    <qos>
+      <reliability>
+        <kind>RELIABLE</kind>
+        <max_blocking_time>
+          <sec>0</sec>
+          <nanosec>100000000</nanosec>
+        </max_blocking_time>
+      </reliability>
+    </qos>
+  </data_writer>
+  <data_reader profile_name="/bench/stall">
+    <topic>
+      <historyQos>
+        <kind>KEEP_ALL</kind>
+      </historyQos>
+      <resourceLimitsQos>
+        <max_samples>16</max_samples>
+        <max_instances>1</max_instances>
+        <max_samples_per_instance>16</max_samples_per_instance>
+        <allocated_samples>16</allocated_samples>
+      </resourceLimitsQos>
+    </topic>
+    <qos>
+      <reliability>
+        <kind>RELIABLE</kind>
+      </reliability>
+    </qos>
+  </data_reader>
+</profiles>

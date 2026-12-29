@@ -1,0 +1,98 @@
+# Rcl.Cdr's codecs for generated types: wire bytes, and decode refusing what breaks a bound.
+
+import Rcl.Cdr
+import Rcl.Interface.{CdrError}
+import Std.Bytes.{Bytes}
+
+fn reader_of(body: String) -> Cdr.Reader {
+  Cdr.reader(Bytes.hex("00010000#{body}")) escape { _ -> panic("not CDR") }
+}
+
+fn body_of(w: Cdr.Writer) -> String {
+  b = Cdr.finish(w)
+  Bytes.to_hex(Bytes.slice(b, 4, Bytes.size(b)))
+}
+
+fn rejects[A](decode: fn() -> A fails CdrError) -> Bool {
+  Option.is_none(Some(decode()) escape { CdrError(..) -> None })
+}
+
+@test
+fn wstring_is_utf16_units_in_four_bytes_each() {
+  w = Cdr.writer().write_wstring("hé😀")
+  assert body_of(w) == "0400000068000000e90000003dd8000000de0000"
+  (s, _) = reader_of(body_of(w)).read_wstring() escape { _ -> panic("decode") }
+  assert s == "hé😀"
+}
+
+@test
+fn a_lone_surrogate_fails_to_decode() {
+  assert rejects(|| reader_of("0100000000d80000").read_wstring())
+  assert rejects(|| reader_of("0200000000dc000068000000").read_wstring())
+}
+
+@test
+fn bounded_wstring_counts_utf16_units() {
+  (s, _) = reader_of("020000006800000069000000").read_wstring_at_most(2) escape { _ -> panic("decode") }
+  assert s == "hi"
+  assert rejects(|| reader_of("020000006800000069000000").read_wstring_at_most(1))
+}
+
+@test
+fn bounded_string_fails_past_its_bound() {
+  w = Cdr.writer().write_string_at_most("héé", 5)
+  assert body_of(w) == "0600000068c3a9c3a900"
+  (s, _) = reader_of(body_of(w)).read_string_at_most(5) escape { _ -> panic("decode") }
+  assert s == "héé"
+  assert rejects(|| reader_of(body_of(w)).read_string_at_most(4))
+}
+
+@test
+fn lists_write_a_count_unless_their_size_is_fixed() {
+  assert body_of(Cdr.writer().write_list([1, 2], Cdr.Unbounded, Cdr.write_i32)) == "020000000100000002000000"
+  assert body_of(Cdr.writer().write_list([1, 2], Cdr.AtMost(2), Cdr.write_i32)) == "020000000100000002000000"
+  assert body_of(Cdr.writer().write_list([1, 2], Cdr.Exactly(2), Cdr.write_i32)) == "0100000002000000"
+  (xs, _) = reader_of("0100000002000000").read_list(Cdr.Exactly(2), Cdr.read_i32) escape { _ -> panic("decode") }
+  assert xs == [1, 2]
+}
+
+@test
+fn a_count_past_the_bound_fails_to_decode() {
+  assert rejects(|| reader_of("020000000100000002000000").read_list(Cdr.AtMost(1), Cdr.read_i32))
+}
+
+@test
+fn a_hostile_count_fails_before_any_list_is_built() {
+  assert rejects(|| reader_of("00286bee").read_list(Cdr.Unbounded, Cdr.read_i32))
+  assert rejects(|| reader_of("ffffff7f").read_list(Cdr.Unbounded, Cdr.read_i32))
+  assert rejects(|| reader_of("ffffff7f").read_octets(Cdr.Unbounded))
+  assert rejects(|| reader_of("ffffff7f").read_wstring())
+  assert rejects(|| reader_of("ffffff7f").read_string())
+}
+
+@test
+fn truncated_input_fails_to_decode() {
+  assert rejects(|| reader_of("0102").read_octets(Cdr.Exactly(4)))
+  assert rejects(|| reader_of("0300000001").read_octets(Cdr.Unbounded))
+  assert rejects(|| reader_of("02000000").read_list(Cdr.Unbounded, Cdr.read_string))
+}
+
+@test
+fn octets_are_raw_bytes_after_the_count() {
+  b = Bytes.hex("0a0b0c")
+  assert body_of(Cdr.writer().write_octets(b, Cdr.Unbounded)) == "030000000a0b0c"
+  assert body_of(Cdr.writer().write_octets(b, Cdr.Exactly(3))) == "0a0b0c"
+  (back, _) = reader_of("030000000a0b0c").read_octets(Cdr.AtMost(3)) escape { _ -> panic("decode") }
+  assert Bytes.to_hex(back) == "0a0b0c"
+}
+
+@test
+fn small_integers_keep_their_sign() {
+  w = Cdr.writer().write_u8(-128).write_i16(-2).write_i16(65535)
+  assert body_of(w) == "8000feffffff"
+  r = reader_of(body_of(w))
+  (a, r) = r.read_i8() escape { _ -> panic("decode") }
+  (b, r) = r.read_i16() escape { _ -> panic("decode") }
+  (c, _) = r.read_u16() escape { _ -> panic("decode") }
+  assert (a, b, c) == (-128, -2, 65535)
+}

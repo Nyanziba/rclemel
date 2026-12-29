@@ -1,8 +1,8 @@
 # ROS interface types as Emela types.
 #
-# A message type is an ordinary Emela type with an `impl T: Message`. Phases 1 and 2 write the impls
-# by hand (see `StdMsgs`, `ExampleInterfaces`); phase 4 (rosidl_generator_emela) generates the same
-# shape, so code that names `Publisher[StringMsg]` does not change when generation arrives.
+# A message type is an ordinary Emela type with an `impl T: Message`. rosidl_generator_emela generates
+# the impls (`StdMsgs`, `ExampleInterfaces` and the other modules it writes into `src/`; rerun
+# `tools/gen_interfaces.sh`).
 #
 # Only `Bytes` (CDR with its 4-byte encapsulation header) crosses into C. Encoding and decoding are
 # Emela, so node logic and its codecs run under `emela test` on every target, without ROS.

@@ -25,7 +25,7 @@ Full programs in `usage.md`. The essentials:
 
 ```emela
 fn main() {
-  with Process, Rcl(executor: Events), Node(name: "listener") {
+  with Process(), Rcl(executor: Events), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       Listener.listen(chatter)          # Rcl.each(chatter, |msg| console.print_line(...))
     }
@@ -40,9 +40,9 @@ fn listener_prints_what_it_hears() {
     Rcl.simulate(|| {                   # TestRos + TestClock: no ROS, any target
       ros <- Ros
       clock <- Clock
-      with TestConsole, Node(name: "listener") {
+      with TestConsole, Node(name: "listener", namespace: "/") {
         with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| Listener.listen(chatter))
             feed.publish(StringMsg(data: "one"))
             feed.publish(StringMsg(data: "two"))
@@ -74,12 +74,12 @@ Three layers, each owning one decision.
    innermost context and node of the `with` it is opened in. init opens, release closes; the
    capability cannot leave its `with` (E4405), so use-after-close cannot be written.
 3. **The middleware port**: the effect `Port`, a synchronous data plane (`take`, `publish`,
-   `take_request`, `send_request`, `take_response`, `fire`, ...), and the effect `Wait`, exactly one
-   suspension point, `wait(slot, key)`. `Port` has no suspending operation, so it is Immediate: a
-   function that uses only it runs with no task switch. Two handlers implement both: `Rcl` (C) and
-   `TestRos` (Emela over the pure `Rcl.Sim` world). `Rcl` also implements `Ros`, so the context
-   handler *is* the executor. Both effects are public, with `Slot` opaque, for layers built on `Rcl`
-   (the `Ros` module, ros-api.md).
+   `take_request`, `send_request`, `take_response`, `fire`, ...), and the effect `Wait`, the only
+   suspension points: `wait(slot, key)`, and `wait_server(slot)` for a service to appear. `Port` has
+   no suspending operation, so it is Immediate: a function that uses only it runs with no task
+   switch. Two handlers implement both: `Rcl` (C) and `TestRos` (Emela over the pure `Rcl.Sim`
+   world). `Rcl` also implements `Ros`, so the context handler *is* the executor. Both effects are
+   public, with `Slot` opaque, for layers built on `Rcl` (the `Ros` module, ros-api.md).
 
 Data structures first. Emela side: `Slot(raw: Int64)` and `NodeId(raw: Int64)` are
 generation-tagged indices into a process-wide C slot table (never pointers); `World` is an immutable
@@ -113,14 +113,15 @@ opaque outside `Rcl`. Runtime checks: stale handle (generation; a wait on one me
 closed and fails with `Shutdown`), second concurrent waiter on one entity (defect), mismatched
 request/response pair (`RclError` at open).
 
-Interface depth: the public surface is 7 effects, 7 handlers, 3 loops, 3 errors, `Qos`, the
-`Message` trait and `simulate`. Behind it: rcl/rmw lifetimes, type support lookup by name (dlopen),
+Interface depth: the public surface is a capability effect and a handler for each kind of entity,
+the loops over them (`each`, `every`, `each_event`, `serve`), a few errors, `Qos`, the `Message`
+trait and `simulate`. Behind it: rcl/rmw lifetimes, type support lookup by name (dlopen),
 service (de)serialization through introspection, request-id correlation, wait-set ownership,
 signal handling, keepalives, CAS arbitration, the simulated graph. Nothing a caller must coordinate
 takes more than one call.
 
 Deliberately not done: callbacks; an rclemela message queue; a ROS executor object; per-entity
-priorities; multi-consumer subscriptions; parameters; ROS (sim) time.
+priorities; multi-consumer subscriptions; parameters that change at run time; ROS (sim) time.
 
 **Parameters: out of scope for phases 1+2.** rcl has no parameter API (parameters are a client
 library feature: six services per node over `rcl_interfaces` types, plus YAML/`-p` overrides that
@@ -146,8 +147,8 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
    callbacks (`timer_ready_cb`, `server_poll_cb`, `keepalive_cb`).
 4. Keepalive: every park registers `em_after(2^40 ms)` before publication; completion removes it.
 5. One external call and task per wait; and no wait at all while data is there.
-6. rmw callbacks only signal: `on_rmw_event` = lock-free lookup + `notify` (clients: pick one parked
-   call under `calls_lock`). No take, no setter, no user code.
+6. rmw callbacks only signal: `on_rmw_event` = lock-free lookup + `notify` (clients: wake every
+   parked call under `calls_lock`). No take, no setter, no user code.
 7. Callback state outlives the entity: the slot is complete before the setter (which may fire on
    the spot and only sets `pending`); `user_data` is a handle; chunks are never freed; close clears
    the callback first and bumps the generation.
@@ -166,7 +167,7 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
 15. SIGINT/SIGTERM: handler writes to a self-pipe; the relay thread calls `request_shutdown`, which
     completes every waiter with SHUTDOWN and triggers the wait set's guard condition; a second
     signal restores SIG_DFL and re-raises.
-16. Pinned: Pome `emela = "0.29.1"`; emela.h prototypes and 12.6 semantics; Fast DDS 3.6.3 /
+16. Pinned: Pome `emela = "0.29.3"`; emela.h prototypes and 12.6 semantics; Fast DDS 3.6.3 /
     rmw_fastrtps_cpp 9.4.11 behaviour relied on (setter may call back synchronously; clearing the
     callback takes the listener mutex) is named in rcl_shim.h.
 
@@ -199,8 +200,9 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
    lacks).
 9. Service serialization: in the C shim, introspection-allocated structs + `rmw_serialize` /
    `rmw_deserialize` (one extra copy). Server: the request header round-trips through Emela as
-   opaque bytes (no C table). Client: correlation by sequence number in C; one parked call is woken
-   and drains for all; cancelled calls are freed and their late responses dropped.
+   opaque bytes (no C table). Client: correlation by sequence number in C; every parked call is
+   woken and the first to run drains for all (a lone woken call can be interrupted before it runs,
+   which would strand the others); cancelled calls are freed and their late responses dropped.
 10. Build/generator: consumer-side generation from the `rosidl_interfaces` ament index into pure
     Emela Pomes (works with binary distro packages); colcon-emela writes `[replace]` paths; details
     below.
@@ -236,7 +238,7 @@ does); codecs in Emela so generated types run under `emela test` on js.
 - We accept that `Shutdown` appears in the `fails` of entity operations in exchange for shutdown
   that every waiting task observes, including ones that are not in a group.
 - We accept a single consumer per subscription (a second concurrent waiter is a defect).
-- We accept three status constants mirrored by hand between `rcl_shim.h` and `rcl.emel`.
+- We accept a few status constants mirrored by hand between `rcl_shim.h` and `rcl.emel`.
 
 ## Alternatives considered
 
@@ -267,11 +269,6 @@ does); codecs in Emela so generated types run under `emela test` on js.
   registered; it has not hung a run without TSan (PR #1).
 - Is a single consumer per subscription acceptable, or should `take` serialize concurrent takers?
 
-## Next implementation step
-
-Add a native integration target that runs `verify.sh`'s smoke pairs, `stress.sh` and `faults.sh`
-under `ROS_DOMAIN_ID` isolation in CI.
-
 ## Verification
 
 Ran on the WSL machine (ROS 2 Lyrical, emela 0.29.1+2ab6892) in `/tmp/arena-rclemela-c/`, script
@@ -293,5 +290,14 @@ Ran on the WSL machine (ROS 2 Lyrical, emela 0.29.1+2ab6892) in `/tmp/arena-rcle
   protocol (cancels racing completions, SIGINT mid-stream, a backlog beside a timer) and found the
   `ws_leave` hang; a TSan build under it reports no lock cycle through the shim; `faults.sh` drives
   the `rcl_wait` failure and the `context_start` unwind by fault injection.
-- Not verified: the rmw-UNSUPPORTED fallback path (Fast DDS supports every setter), leak check
-  (`EMELA_LEAK_CHECK`).
+- Since then (#20): `faults.sh` makes the setters return `RCL_RET_UNSUPPORTED` by fault injection
+  (Fast DDS supports every setter, and it is the only RMW installed). Events then serves
+  subscriptions, services and clients from the wait thread: a listener hears a talker, a call is
+  answered, reopening subscribers keep taking, and the wait thread is finalized at the end.
+  `leaks.sh` found no leak at exit (`EMELA_LEAK_CHECK`, LeakSanitizer) over open/close cycles on
+  Events, WaitSet and the fallback. memcheck is not in it: on this WSL a busy process under valgrind
+  often never takes SIGINT (and vgdb cannot attach), so its runs end killed; the runs that did end
+  reported only two blocks lost once inside the first `rcl_node_init` (rmw_fastrtps). `leaks.sh`'s
+  growth check found that a call cut by its timeout was freed only when its response arrived, so a
+  client calling a missing server grew without bound (`sweep_calls`, from the pre-merge review of
+  #3, fixed the same thing; the growth check now guards it).

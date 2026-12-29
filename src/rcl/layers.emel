@@ -2,10 +2,10 @@
 #
 #   {"executor": "events", "layers": [{"trace": {"tag": "wire"}}]}
 #
-#   with Process {
+#   with Process() {
 #     fs <- FileSystem
 #     config = Layers.parse(fs.read_text("run.json"))
-#     Layers.run(config, || with Node(name: "listener"), chatter = Subscription[StringMsg](...) {
+#     Layers.run(config, || with Node(name: "listener", namespace: "/"), chatter = Subscription[StringMsg](...) {
 #       Listener.listen(chatter)
 #     })
 #   }
@@ -33,10 +33,15 @@ import Std.Process.{Args, Stderr}
 import Std.State.{State}
 import Rcl.Qos
 import Rcl.Sim.{World}
+import Rcl.Timing
+import Rcl.Timing.{ClockStopwatch, Measure, SteadyStopwatch, Stopwatch, Unmeasured}
 import Rcl.{
   ClientSpec,
+  EventSpec,
   Events,
   Executor,
+  FilteredSubscriptionSpec,
+  GuardSpec,
   NO_KEY,
   Port,
   PublisherSpec,
@@ -66,6 +71,10 @@ pub enum Layer {
   ## Forwards each operation, then writes it to stderr as `[tag] ...` once it returns. Config:
   ## `{"trace": {}}` or `{"trace": {"tag": "wire"}}`; the tag defaults to `trace`.
   Trace(tag: String)
+  ## Measures each handler run and each `Timing` span, and publishes the stats on `topic` every
+  ## `period_ms` (`Rcl.Timing`). Config: `{"timing": {}}`; `topic` defaults to `/rclemel/timing`
+  ## and `period_ms` to 1000.
+  Timed(topic: String, period_ms: Int)
   ## Drops, duplicates and delays what this process receives, by topic and by service, with a
   ## seeded generator: the same seed and the same arrivals give the same faults. A delay never
   ## reorders messages. Config: `{"faults": {"seed": 7, "topics": {...}, "services": {...}}}`.
@@ -124,6 +133,13 @@ fn parse_layer(d: Dynamic) -> Layer fails DecodeError | UnknownLayer | UnknownFi
     [("trace", v)] -> {
       only(v, "trace", ["tag"])
       Trace(tag: Option.or(Option.map(Dynamic.lookup(v, "tag"), Dynamic.string), "trace"))
+    }
+    [("timing", v)] -> {
+      only(v, "timing", ["topic", "period_ms"])
+      Timed(
+        topic: Option.or(Option.map(Dynamic.lookup(v, "topic"), Dynamic.string), "/rclemel/timing"),
+        period_ms: Option.or(Option.map(Dynamic.lookup(v, "period_ms"), Dynamic.int), 1000),
+      )
     }
     [("faults", v)] -> {
       only(v, "faults", ["seed", "topics", "services"])
@@ -225,11 +241,14 @@ fn only(d: Dynamic, of: String, fields: List[String]) -> () fails UnknownField {
 ## Opens `config.base`, stacks `config.layers` inside it, and runs `body` inside the stack. On
 ## TestRos the final world is dropped; a test that reads it calls `simulate`. Calling `run` links
 ## rcl even for a `test` config, so tests under `emela test` call `simulate`.
-pub fn run[A, E, R](config: Config, body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, R }) -> A
+pub fn run[A, E, R](
+  config: Config,
+  body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, Measure, R },
+) -> A
   fails E | RclError
   uses { Args, Clock, Async, ProcessHost, Stderr, R } {
   config.base match {
-    Real(executor:) -> with Rcl(executor:) { stack(config.layers, body) }
+    Real(executor:) -> with Rcl(executor:), SteadyStopwatch { stack(config.layers, body) }
     Simulated -> {
       (value, _) = simulate(config.layers, body)
       value
@@ -238,23 +257,33 @@ pub fn run[A, E, R](config: Config, body: fn() -> A fails E uses { Rcl.Ros, Port
 }
 
 ## `layers` on TestRos: `Rcl.simulate` with the stack inside it. Returns the final world as well.
-pub fn simulate[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, R })
-  -> (A, World)
+pub fn simulate[A, E, R](
+  layers: List[Layer],
+  body: fn() -> A fails E uses { Rcl.Ros, Port, Wait, Clock, Measure, R },
+) -> (A, World)
   fails E
   uses { Async, Stderr, R } {
-  Rcl.simulate(|| stack(layers, body))
+  Rcl.simulate(|| with ClockStopwatch { stack(layers, body) })
 }
 
-## Runs `body` inside `layers`, the first outermost.
-pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, R }) -> A
+## Runs `body` inside `layers`, the first outermost. `Measure` does nothing unless a timing layer
+## is among them.
+pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, Measure, R }) -> A
   fails E
-  uses { Port, Wait, Clock, Stderr, R } {
+  uses { Port, Wait, Clock, Stopwatch, Stderr, R } {
+  with Unmeasured { nest(layers, body) }
+}
+
+fn nest[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, Wait, Measure, R }) -> A
+  fails E
+  uses { Port, Wait, Measure, Clock, Stopwatch, Stderr, R } {
   layers match {
     [] -> body()
-    [Trace(tag:), ..rest] -> with Tracer(tag:) { stack(rest, body) }
+    [Trace(tag:), ..rest] -> with Tracer(tag:) { nest(rest, body) }
+    [Timed(topic:, period_ms:), ..rest] -> Timing.timed(topic, period_ms, || nest(rest, body))
     [Faults(seed:, topics:, services:), ..rest] -> {
       (value, _) = State.run(Book(lines: [], opened: []), || with FaultInjector(seed:, topics:, services:) {
-        stack(rest, body)
+        nest(rest, body)
       })
       value
     }
@@ -263,13 +292,13 @@ pub fn stack[A, E, R](layers: List[Layer], body: fn() -> A fails E uses { Port, 
 
 ## The handler of `Layer.Trace`. A line means the operation returned, so of two traces the one
 ## nearer the base writes first. Queries (`server_ready`, `matched`, `taken_at`) and takes that
-## return nothing pass without a line.
+## return nothing pass without a line, as do `parameters` and `filtered`.
 pub handler Tracer(tag: String): Port {
   init(tag: String) { Self(tag:) }
 
-  fn open_node(name) {
+  fn open_node(name, namespace) {
     outer <- Port
-    node = outer.open_node(name)
+    node = outer.open_node(name, namespace)
     note(self.tag, "open_node #{name}")
     node
   }
@@ -378,6 +407,50 @@ pub handler Tracer(tag: String): Port {
     outer <- Port
     outer.taken_at(slot)
   }
+
+  fn take_event(slot) {
+    outer <- Port
+    outer.take_event(slot)
+  }
+
+  fn assert_liveliness(slot) {
+    outer <- Port
+    outer.assert_liveliness(slot)
+    note(self.tag, "assert_liveliness #{slot}")
+  }
+
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn node_name(node) {
+    outer <- Port
+    outer.node_name(node)
+  }
+
+  fn resolve_name(node, name, kind) {
+    outer <- Port
+    outer.resolve_name(node, name, kind)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+    note(self.tag, "trigger #{slot}")
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    got = outer.take_trigger(slot)
+    if got { note(self.tag, "take_trigger #{slot}") }
+    got
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
+  }
 }
 
 fn note(tag: String, line: String) -> () uses { Stderr } {
@@ -389,9 +462,12 @@ fn describe(spec: Spec) -> String {
   spec match {
     PublisherSpec(topic:, ..) -> "publisher #{topic}"
     SubscriptionSpec(topic:, ..) -> "subscription #{topic}"
+    FilteredSubscriptionSpec(topic:, ..) -> "filtered subscription #{topic}"
     ServiceSpec(name:, ..) -> "service #{name}"
     ClientSpec(name:, ..) -> "client #{name}"
     TimerSpec(period_ms:) -> "timer #{period_ms} ms"
+    GuardSpec -> "guard"
+    EventSpec(kind:, ..) -> "qos event #{kind}"
   }
 }
 
@@ -432,9 +508,9 @@ handler FaultInjector(seed: Int, topics: List[(String, TopicFault)], services: L
     Self(seed:, topics:, services:)
   }
 
-  fn open_node(name) {
+  fn open_node(name, namespace) {
     outer <- Port
-    outer.open_node(name)
+    outer.open_node(name, namespace)
   }
 
   fn close_node(node) {
@@ -447,6 +523,7 @@ handler FaultInjector(seed: Int, topics: List[(String, TopicFault)], services: L
     slot = outer.open(node, spec)
     watched = spec match {
       SubscriptionSpec(topic:, qos:, ..) -> rule_of(self.topics, topic) |> Option.map(|f| (bare(topic), OnTopic(f), Qos.depth(qos)))
+      FilteredSubscriptionSpec(topic:, qos:, ..) -> rule_of(self.topics, topic) |> Option.map(|f| (bare(topic), OnTopic(f), Qos.depth(qos)))
       ClientSpec(name:, ..) -> rule_of(self.services, name) |> Option.map(|f| (bare(name), OnService(f), 0))
       _ -> None
     }
@@ -557,6 +634,46 @@ handler FaultInjector(seed: Int, topics: List[(String, TopicFault)], services: L
       Some(line) -> Option.map(line.taken, Instant.from_unix_milliseconds)
       None -> outer.taken_at(slot)
     }
+  }
+
+  fn take_event(slot) {
+    outer <- Port
+    outer.take_event(slot)
+  }
+
+  fn assert_liveliness(slot) {
+    outer <- Port
+    outer.assert_liveliness(slot)
+  }
+
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn node_name(node) {
+    outer <- Port
+    outer.node_name(node)
+  }
+
+  fn resolve_name(node, name, kind) {
+    outer <- Port
+    outer.resolve_name(node, name, kind)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    outer.take_trigger(slot)
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
   }
 
   ## While a held message waits for its release, sleeps toward it, at most NAP_MS at a time (a wait

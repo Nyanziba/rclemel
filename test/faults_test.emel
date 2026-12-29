@@ -133,10 +133,10 @@ fn a_lost_response_never_arrives() {
 fn a_reader_that_keeps_up_gets_every_delayed_message_whatever_its_depth() {
   heard = simulated([delays(3, 1000, 1000)], || {
     clock <- Clock
-    with Node(name: "seq") {
+    with Node(name: "seq", namespace: "/") {
       with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(2)) {
         with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(2)) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| List.each(List.range(1, 11), |k| {
               out.publish(StringMsg(data: Int.to_string(k)))
               clock.sleep(60)
@@ -154,7 +154,7 @@ fn a_reader_that_keeps_up_gets_every_delayed_message_whatever_its_depth() {
 fn released_messages_not_taken_keep_only_the_depth_of_the_subscription() {
   heard = simulated([delays(3, 100, 100)], || {
     clock <- Clock
-    with Node(name: "seq") {
+    with Node(name: "seq", namespace: "/") {
       with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(2)) {
         with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(2)) {
           List.each(List.range(1, 11), |k| {
@@ -189,7 +189,7 @@ fn rules_whose_names_differ_only_by_a_slash_are_rejected() {
 @test
 fn two_subscriptions_of_one_topic_draw_different_faults() {
   (a, b) = simulated_pair(|| {
-    with Node(name: "seq") {
+    with Node(name: "seq", namespace: "/") {
       with one = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(200)), two = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(200)) {
         with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(200)) {
           List.each(List.range(1, 101), |k| out.publish(StringMsg(data: Int.to_string(k))))
@@ -228,7 +228,7 @@ fn simulated(
 ## Publishes messages "1" to "n" at once, then takes n with the blocking take, each with the virtual
 ## time it arrived.
 fn burst_then_take(n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
-  with Node(name: "seq") {
+  with Node(name: "seq", namespace: "/") {
     with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(n)) {
       with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(n)) {
         List.each(List.range(1, n + 1), |k| out.publish(StringMsg(data: Int.to_string(k))))
@@ -241,10 +241,10 @@ fn burst_then_take(n: Int) -> List[(String, Int)] fails Shutdown | RclError | Cd
 ## Publishes "1" to "n" one millisecond apart from another task while this one takes n.
 fn trickle_then_take(n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
   clock <- Clock
-  with Node(name: "seq") {
+  with Node(name: "seq", namespace: "/") {
     with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(n)) {
       with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(n)) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| List.each(List.range(1, n + 1), |k| {
             out.publish(StringMsg(data: Int.to_string(k)))
             clock.sleep(1)
@@ -260,10 +260,10 @@ fn trickle_then_take(n: Int) -> List[(String, Int)] fails Shutdown | RclError | 
 ## unknown.
 fn trickle_then_take_all(n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
   clock <- Clock
-  with Node(name: "seq") {
+  with Node(name: "seq", namespace: "/") {
     with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(2 * n)) {
       with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(2 * n)) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| List.each(List.range(1, n + 1), |k| {
             out.publish(StringMsg(data: Int.to_string(k)))
             clock.sleep(1)
@@ -277,7 +277,7 @@ fn trickle_then_take_all(n: Int) -> List[(String, Int)] fails Shutdown | RclErro
 
 fn burst_then_take_all(n: Int) -> List[(String, Int)] fails Shutdown | RclError | CdrError {
   clock <- Clock
-  with Node(name: "seq") {
+  with Node(name: "seq", namespace: "/") {
     with sub = Subscription[StringMsg](topic: "/seq", qos: Qos.keep_last(2 * n)) {
       with out = Publisher[StringMsg](topic: "/seq", qos: Qos.keep_last(2 * n)) {
         List.each(List.range(1, n + 1), |k| out.publish(StringMsg(data: Int.to_string(k))))
@@ -321,11 +321,11 @@ fn simulated_call(injected: Layer) -> (Option[Int64], Int) fails Shutdown | RclE
   ((result, _), _) = State.run(StderrText(text: ""), || with TestStderr {
     Layers.simulate([injected], || {
       clock <- Clock
-      with Node(name: "server") {
+      with Node(name: "server", namespace: "/") {
         with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| AddTwoInts.serve_adds(add))
-            with Node(name: "client") {
+            with Node(name: "client", namespace: "/") {
               with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
                 sum = AddTwoInts.ask(client, 2, 3)
                 (sum, now_ms(clock.now()))

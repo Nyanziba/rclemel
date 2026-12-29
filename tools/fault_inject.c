@@ -3,6 +3,9 @@
  *   FAULT=rcl_wait:N   every rcl_wait after the first N fails with "injected rcl_wait failure"
  *   FAULT=signal_pipe  the first pipe() after rcl_init and rcl_clock_init fails with EMFILE (the
  *                      signal relay's pipe, the last step of rclem_context_start)
+ *   FAULT=unsupported  the on-new-data setters of subscriptions, services and clients return
+ *                      RCL_RET_UNSUPPORTED, as from an RMW without them; logged as "fault: unsupported
+ *                      <setter>", and the first rcl_wait after it as "fault: rcl_wait"
  * Calls that release what rclem_context_start acquires are logged to stderr as "fault: <name>". */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -24,9 +27,12 @@ static const char *fault(void) {
   return f ? f : "";
 }
 
+static atomic_int refused;
+
 rcl_ret_t rcl_wait(rcl_wait_set_t *ws, int64_t timeout) {
-  static atomic_int calls;
+  static atomic_int calls, logged;
   REAL(rcl_wait);
+  if (atomic_load(&refused) && !atomic_exchange(&logged, 1)) fprintf(stderr, "fault: rcl_wait\n");
   if (strncmp(fault(), "rcl_wait:", 9) == 0 && atomic_fetch_add(&calls, 1) >= atoi(fault() + 9)) {
     RCUTILS_SET_ERROR_MSG("injected rcl_wait failure");
     return RCL_RET_ERROR;
@@ -73,3 +79,17 @@ LOGGED(rcl_clock_fini, rcl_clock_t)
 LOGGED(rcl_shutdown, rcl_context_t)
 LOGGED(rcl_context_fini, rcl_context_t)
 LOGGED(rcl_init_options_fini, rcl_init_options_t)
+
+#define REFUSED(name, entity)                                                          \
+  rcl_ret_t name(const entity *e, rcl_event_callback_t cb, const void *user) {         \
+    REAL(name);                                                                        \
+    if (strcmp(fault(), "unsupported") != 0 || !cb) return real_##name(e, cb, user);   \
+    atomic_store(&refused, 1);                                                         \
+    fprintf(stderr, "fault: unsupported %s\n", #name);                                 \
+    RCUTILS_SET_ERROR_MSG("injected: no on-new-data callbacks in this RMW");           \
+    return RCL_RET_UNSUPPORTED;                                                        \
+  }
+
+REFUSED(rcl_subscription_set_on_new_message_callback, rcl_subscription_t)
+REFUSED(rcl_service_set_on_new_request_callback, rcl_service_t)
+REFUSED(rcl_client_set_on_new_response_callback, rcl_client_t)

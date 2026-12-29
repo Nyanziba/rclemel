@@ -4,3 +4,5 @@ install/
 log/
 *.log
 ._*
+__pycache__/
+*.egg-info/
