@@ -1,0 +1,277 @@
+# turtlesim driven by a behavior tree of btemel, kept in the folder `run` for btemel's viewer.
+# The pose comes from /turtle1/pose and is a key of the blackboard; the actions publish on
+# /turtle1/cmd_vel.
+import Bt.{Failed, Outcome, Step, Ticker}
+import Bt.Blackboard
+import Bt.Blackboard.{BadValue, Board, Kind, Slot}
+import Bt.Check
+import Bt.Check.{UnknownAction}
+import Bt.Live
+import Bt.Xml
+import Bt.Xml.{Invalid, Leaf, Test}
+import Rclemela.GeometryMsgs.{Twist, Vector3}
+import Rclemela.Rcl
+import Rclemela.Rcl.{
+  Events,
+  Node,
+  Publish,
+  Publisher,
+  Rcl,
+  RclError,
+  Shutdown,
+  Subscribe,
+  Subscription,
+}
+import Rclemela.Rcl.Interface.{CdrError}
+import Rclemela.Rcl.Qos
+import Rclemela.TurtlesimMsgs
+import Std.Console.{Console}
+import Std.FileSystem.{FileSystem}
+import Std.Process.{Process}
+import Std.Task
+
+type Place(x: Float, y: Float, theta: Float)
+
+# As "3.0;1.5;0.0". A goal has no direction: "3.0;1.5".
+fn place() -> Kind[Place] {
+  number = |s: String| Float.parse(s) escape {
+    ParseError(..) -> fail BadValue(reason: "not a number: #{s}")
+  }
+  Kind(
+    name: "place",
+    parse: |s| String.split(s, ";") match {
+      [x, y, t] -> Place(x: number(x), y: number(y), theta: number(t))
+      [x, y]    -> Place(x: number(x), y: number(y), theta: 0.0)
+      _         -> fail BadValue(reason: "not a place: #{s}")
+    },
+    show: |p| "#{round(p.x)};#{round(p.y)};#{round(p.theta)}",
+  )
+}
+
+fn round(v: Float) -> Float {
+  Float.from_int(Float.round(v * 100.0)) / 100.0
+}
+
+# ---- the wheels
+
+effect Wheels {
+  fn turn(forward: Float, turn: Float) -> () fails Failed
+}
+
+# Stops the turtle when the action ends, fails or is halted.
+handler Turtle: Wheels {
+  release {
+    cmd <- Publish[Twist]
+    cmd.publish(twist(0.0, 0.0)) escape {
+      _ -> ()
+    }
+  }
+
+  fn turn(forward, turn) {
+    cmd <- Publish[Twist]
+    cmd.publish(twist(forward, turn)) escape {
+      Shutdown           -> fail Failed(reason: "ROS has shut down")
+      RclError(message:) -> fail Failed(reason: message)
+    }
+  }
+}
+
+fn twist(forward: Float, turn: Float) -> Twist {
+  Twist(linear: Vector3(x: forward, y: 0.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: turn))
+}
+
+# ---- the leaves
+
+# Turns first, then drives on an arc.
+fn drive(goal: Slot[Place], pose: Slot[Place]) -> () fails Failed uses { Board, Ticker, Wheels } {
+  to = goal.read()
+  at = pose.read()
+  far = Float.max(Float.abs(to.x - at.x), Float.abs(to.y - at.y))
+  if far < 0.15 {
+    ()
+  } else {
+    wheels <- Wheels
+    ticker <- Ticker
+    off = heading(at, to)
+    wheels.turn(if Float.abs(off) > 0.5 { 0.0 } else { Float.min(1.5, far + 0.3) }, 3.0 * off)
+    ticker.next()
+    drive(goal, pose)
+  }
+}
+
+fn face(to: Place, pose: Slot[Place]) -> () fails Failed uses { Board, Ticker, Wheels } {
+  off = heading(pose.read(), to)
+  if Float.abs(off) < 0.1 {
+    ()
+  } else {
+    wheels <- Wheels
+    ticker <- Ticker
+    wheels.turn(0.0, 3.0 * off)
+    ticker.next()
+    face(to, pose)
+  }
+}
+
+fn forward(until: Float, pose: Slot[Place]) -> () fails Failed uses { Board, Ticker, Wheels } {
+  if to_wall(pose.read()) > until {
+    ()
+  } else {
+    wheels <- Wheels
+    ticker <- Ticker
+    wheels.turn(1.0, 0.0)
+    ticker.next()
+    forward(until, pose)
+  }
+}
+
+const SIZE: Float = 11.08
+
+fn to_wall(p: Place) -> Float {
+  Float.min(Float.min(p.x, SIZE - p.x), Float.min(p.y, SIZE - p.y))
+}
+
+fn goals() -> List[Place] {
+  List.map(
+    [(8.5, 2.5), (10.9, 8.0), (2.5, 8.5), (2.5, 2.5), (6.0, 0.1), (5.5, 5.5)],
+    |(x, y)| Place(x:, y:, theta: 0.0),
+  )
+}
+
+fn leaves() -> List[Leaf[{ Board, Publish[Twist], Ticker }]] {
+  pose = |ports| Xml.input(ports, "pose", place())
+  [
+    Xml.condition("AwayFromWall", |ports| {
+      margin = Xml.float(ports, "margin")
+      at = pose(ports)
+      Test(check: || to_wall(at.read()) > margin)
+    }),
+    Xml.action("DriveTo", |ports| {
+      goal = Xml.input(ports, "goal", place())
+      at = pose(ports)
+      Step(run: || with Turtle { drive(goal, at) })
+    }),
+    Xml.action("TurnToCentre", |ports| {
+      at = pose(ports)
+      Step(run: || with Turtle { face(Place(x: SIZE / 2.0, y: SIZE / 2.0, theta: 0.0), at) })
+    }),
+    Xml.action("Forward", |ports| {
+      until = Xml.float(ports, "until")
+      at = pose(ports)
+      Step(run: || with Turtle { forward(until, at) })
+    }),
+    # `left` is how many goals come after this one.
+    Xml.action("NextGoal", |ports| {
+      goal = Xml.output(ports, "goal", place())
+      left = Xml.output(ports, "left", Blackboard.int())
+      Step(run: || {
+        n = left.read() - 1
+        List.get(goals(), List.length(goals()) - 1 - n) match {
+          Some(g) -> {
+            goal.write(g)
+            left.write(n)
+          }
+          None -> fail Failed(reason: "there is no goal #{n}")
+        }
+      })
+    }),
+    Xml.condition("NoneLeft", |ports| {
+      left = Xml.input(ports, "left", Blackboard.int())
+      Test(check: || left.read() == 0)
+    }),
+  ]
+}
+
+# ---- the node
+
+fn main() {
+  with Process, Rcl(executor: Events), Node(name: "btemel_turtle", namespace: "/") {
+    console <- Console
+    fs <- FileSystem
+    {
+      tree = Xml.load(fs.read_text("tree.xml"), leaves(), 100, ["left", "pose"])
+      rules = [Check.written(["left", "pose"]), Check.never("DriveTo", "no wall near", False)]
+      console.print_line(Check.describe(Check.check(tree, rules, 10000)))
+      with (
+        poses = Subscription[TurtlesimMsgs.Pose](topic: "/turtle1/pose", qos: Qos.keep_last(1)),
+        Publisher[Twist](topic: "/turtle1/cmd_vel", qos: Qos.keep_last(10)),
+      ) {
+        console.print_line("waiting for turtlesim")
+        # Before the tree runs: a guard must not wait for a message, as every tick waits for the guards.
+        first = poses.take()
+        given = [("left", "#{List.length(goals())}"), ("pose", place().show(seen(first)))]
+        (outcome, _) = Blackboard.run(
+          given,
+          || Task.race(
+            [
+              || Some(
+                Live.operate(tree, 100, "run", values, |key, value| {
+                  board <- Board
+                  board.set(key, value)
+                }),
+              ),
+              || {
+                Rcl.each(poses, |p| {
+                  board <- Board
+                  board.set("pose", place().show(seen(p)))
+                })
+                None
+              },
+            ],
+          ),
+        )
+        console.print_line("#{outcome}")
+      }
+    } escape {
+      Invalid(problems:) -> List.each(
+        problems,
+        |p| console.print_line("line #{p.line}: #{p.reason}"),
+      )
+      UnknownAction(name:) -> console.print_line("no action #{name}")
+      Shutdown     -> ()
+      RclError(message:) -> console.print_line(message)
+      CdrError(..) -> console.print_line("a pose cannot be read")
+      _            -> console.print_line("cannot use the folder run")
+    }
+  }
+}
+
+fn seen(p: TurtlesimMsgs.Pose) -> Place {
+  Place(x: p.x, y: p.y, theta: p.theta)
+}
+
+# The keys, and the place once more as numbers, which the viewer draws as lines.
+fn values() -> List[(String, String)] uses { Board } {
+  board <- Board
+  p = Blackboard.at("pose", place()).read() escape {
+    Failed(..) -> Place(x: 0.0, y: 0.0, theta: 0.0)
+  }
+  List.append(
+    board.all(),
+    [("x", "#{round(p.x)}"), ("y", "#{round(p.y)}"), ("to wall", "#{round(to_wall(p))}")],
+  )
+}
+
+# ---- angles
+
+# How far to turn from `at` to look at `to`, in [-pi, pi).
+fn heading(at: Place, to: Place) -> Float {
+  a = atan2(to.y - at.y, to.x - at.x) - at.theta
+  a - 6.283185307 * Float.from_int(Float.floor((a + 3.141592654) / 6.283185307))
+}
+
+# As in Examples.Turtle: to about 0.0015 rad.
+fn atan2(y: Float, x: Float) -> Float {
+  ax = Float.abs(x)
+  ay = Float.abs(y)
+  if ax == 0.0 && ay == 0.0 {
+    0.0
+  } else {
+    a = if ax >= ay { atan_unit(ay / ax) } else { 1.570796327 - atan_unit(ax / ay) }
+    b = if x < 0.0 { 3.141592654 - a } else { a }
+    if y < 0.0 { 0.0 - b } else { b }
+  }
+}
+
+fn atan_unit(z: Float) -> Float {
+  0.785398163 * z - z * (z - 1.0) * (0.2447 + 0.0663 * z)
+}
