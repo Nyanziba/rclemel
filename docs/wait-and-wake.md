@@ -233,6 +233,6 @@ emela test --target js . shutdown_ends_the_wait
 test result: ok. 1 passed; 0 failed; 315 filtered out
 ```
 
-emela 0.29.2 で動かした（リポジトリの指定は 0.29.1）。`--target native` でも同じ。ROS 2 の上では動かしていない。
+emela 0.29.2 で動かした（当時のリポジトリの指定は 0.29.1）。`--target native` でも同じ。ROS 2 の上では動かしていない。
 
 `TestRos` には、C の欄も DDS のスレッドも無い。待つときは、仮想の時計で少し眠っては見直す。だから、誰がどの順で起こすかは確かめられない。2 つのタスクが同じエンティティを待っても失敗しないので、defect になる誤りも見つからない。

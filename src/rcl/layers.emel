@@ -2,7 +2,7 @@
 #
 #   {"executor": "events", "layers": [{"trace": {"tag": "wire"}}]}
 #
-#   with Process {
+#   with Process() {
 #     fs <- FileSystem
 #     config = Layers.parse(fs.read_text("run.json"))
 #     Layers.run(config, || with Node(name: "listener", namespace: "/"), chatter = Subscription[StringMsg](...) {

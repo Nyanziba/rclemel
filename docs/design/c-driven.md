@@ -105,7 +105,7 @@ Each limit comes from the spec at v0.29.2 or was measured with emela 0.29.1 on t
 
 - A handler cannot suspend. Async in the R of an export is E5202 (16.7.6), and that holds for an
   entry adapter too. Measured: with an adapter whose function type allows `Async` and `ProcessHost`,
-  a handler that sleeps and a handler that only prints inside `with Process` both fail with E5202.
+  a handler that sleeps and a handler that only prints inside `with Process()` both fail with E5202.
   With `uses {}`, as in `Rcl.Driven`, both fail earlier with E5105. So a handler cannot print. It
   reports a problem in its reply, and C prints it.
 - Each call is its own launch, and launches share no Emela state (12.7). State that outlives one

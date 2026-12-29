@@ -1,6 +1,6 @@
 # Lifecycle: managed nodes, as rclcpp_lifecycle has them.
 #
-#   with Process, Rcl(executor: Events), Node(name: "lc_talker", namespace: "/") {
+#   with Process(), Rcl(executor: Events), Node(name: "lc_talker", namespace: "/") {
 #     Lifecycle.run(|_step| Success, || {
 #       with chatter = LifecyclePublisher[StringMsg](topic: "lifecycle_chatter", qos: Qos.keep_last(10)) {
 #         ...
@@ -93,7 +93,7 @@ pub fn run[E, R](
       with available = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_available_transitions", qos: Qos.services()), graph = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_transition_graph", qos: Qos.services()) {
         State.run(Machine(current: UNCONFIGURED), || {
           ros <- Ros
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| Rcl.serve(change, |req| ChangeStateResponse(success: change_state(events, req.transition, on_transition))))
             tasks.start(|| Rcl.serve(get, |_| GetStateResponse(current_state: state_msg(current()))))
             tasks.start(|| Rcl.serve(states, |_| GetAvailableStatesResponse(available_states: List.map(STATES, |(id, _)| state_msg(id)))))

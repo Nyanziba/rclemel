@@ -1,6 +1,6 @@
 # rclemela: ROS 2 as Emela effects.
 #
-#   with Process, Rcl(executor: Events), Node(name: "listener", namespace: "/") {
+#   with Process(), Rcl(executor: Events), Node(name: "listener", namespace: "/") {
 #     console <- Console
 #     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
 #       Rcl.each(chatter, |msg| console.print_line("I heard: [#{msg.data}]"))

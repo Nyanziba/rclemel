@@ -54,7 +54,7 @@ import Std.Task.{Task}
 const USAGE: String = "usage: main qos_watch[_ws] sub|sub_late|sub_reopen|sub_idle|sub_closed|sub_unread|pub|pub_closed TOPIC reliable|best_effort DEADLINE_MS [PERIOD_MS [LIFESPAN_MS [LEASE_MS]]]"
 
 pub fn main(executor: Executor, args: List[String]) {
-  with Process {
+  with Process() {
     console <- Console
     parsed = {
       args match {
