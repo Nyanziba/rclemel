@@ -259,6 +259,40 @@ ROS concepts map onto Emela's own tools rather than new API:
 | `create_publisher<T>(topic, qos)` | `with p = Publisher[T](topic:, qos:) { ... }` |
 | entity destruction | the end of its `with` |
 | message queue | none of ours: the QoS history is the only buffer (pull) |
+| `use_intra_process_comms(true)` | `Intra.topic(name, body)` with `IntraPublisher` and `IntraSubscription` inside |
+
+## Within one process
+
+Publishers and subscriptions that share a process can hand each other the message itself.
+`Intra.topic(name, body)` provides the topic `name` by name, as `Node` provides its node; the
+`IntraPublisher[M]`s and `IntraSubscription[M]`s opened inside share it, and they give `Publish[M]`
+and `Subscribe[M]` like the plain handlers, so node code does not change.
+
+```emela
+Intra.topic("chatter", || {
+  with out = IntraPublisher[StringMsg](qos: Qos.keep_last(10)), heard = IntraSubscription[StringMsg](qos: Qos.keep_last(10)) {
+    out.publish(StringMsg(data: "hi"))
+    heard.take()
+  }
+})
+```
+
+- A message reaches the topic's subscriptions as the value: no encode, no decode, no DDS. A waiting
+  subscription wakes through `Port.notify`, on the same wake word as a sample from rmw.
+- The publisher also publishes through DDS when it is matched with more subscriptions than the topic
+  has (other processes, plain `Subscription`s of this one), and always when it is transient local,
+  so DDS keeps the history for late joiners elsewhere. The topic's subscriptions drop what its own
+  publishers send them through DDS (by publisher GID in C), so nothing arrives twice.
+- QoS means what it means in DDS: each subscription keeps its newest `depth`; a reliable one gets
+  nothing from a best-effort publisher, a transient-local one nothing from a volatile publisher; a
+  transient-local subscription that opens late gets the transient-local publishers' histories, cut
+  to its newest `depth`. A take reads DDS first, so other processes' samples are not starved.
+- Why a scope and not every entity of the `Rcl`: Emela has no dynamic typing, so a value of type `M`
+  can only travel between entities that share a type naming `M`. A registry keyed by topic name
+  could hold bytes, not values.
+
+`./intra.sh` checks it on the real rcl: alone, only the transient-local publishes reach rcl; beside a
+listener in another process, every publish does, once.
 
 ## Switching executors
 

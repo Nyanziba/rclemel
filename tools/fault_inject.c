@@ -3,7 +3,8 @@
  *   FAULT=rcl_wait:N   every rcl_wait after the first N fails with "injected rcl_wait failure"
  *   FAULT=signal_pipe  the first pipe() after rcl_init and rcl_clock_init fails with EMFILE (the
  *                      signal relay's pipe, the last step of rclem_context_start)
- * Calls that release what rclem_context_start acquires are logged to stderr as "fault: <name>". */
+ * Calls that release what rclem_context_start acquires, and every rcl_publish_serialized_message
+ * (intra.sh counts what reaches the middleware), are logged to stderr as "fault: <name>". */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -73,3 +74,11 @@ LOGGED(rcl_clock_fini, rcl_clock_t)
 LOGGED(rcl_shutdown, rcl_context_t)
 LOGGED(rcl_context_fini, rcl_context_t)
 LOGGED(rcl_init_options_fini, rcl_init_options_t)
+
+rcl_ret_t rcl_publish_serialized_message(const rcl_publisher_t *publisher,
+                                         const rcl_serialized_message_t *message,
+                                         rmw_publisher_allocation_t *allocation) {
+  REAL(rcl_publish_serialized_message);
+  fprintf(stderr, "fault: rcl_publish_serialized_message\n");
+  return real_rcl_publish_serialized_message(publisher, message, allocation);
+}
