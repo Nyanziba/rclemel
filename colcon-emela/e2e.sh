@@ -35,7 +35,7 @@ cat > "$pkg/Pome.toml" <<'X'
 [pome]
 name = "example.com/emela_talker"
 version = "0.1.0"
-emela = "0.29.1"
+emela = "0.29.3"
 
 [build]
 target = "native"
@@ -66,7 +66,7 @@ import Std.Duration
 import Std.Process.{Process}
 
 fn main() {
-  with Process, Rcl(executor: Events), Node(name: "emela_talker") {
+  with Process(), Rcl(executor: Events), Node(name: "emela_talker", namespace: "/") {
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(200)) {
       Talker.talk(chatter, tick)
     }
@@ -88,9 +88,9 @@ fn talks_once_per_period() {
   (_, world) = Rcl.simulate(|| {
     ros <- Ros
     clock <- Clock
-    with Node(name: "t") {
+    with Node(name: "t", namespace: "/") {
       with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(200)) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| Talker.talk(chatter, tick))
           clock.sleep(500)
           ros.shutdown()
@@ -98,7 +98,7 @@ fn talks_once_per_period() {
       }
     }
   })
-  sent: List[StringMsg] = Sim.messages(world, "chatter")
+  sent: List[StringMsg] = Sim.messages(world, "/chatter")
   assert sent == [StringMsg(data: "Hello from Emela: 1"), StringMsg(data: "Hello from Emela: 2")]
 }
 X

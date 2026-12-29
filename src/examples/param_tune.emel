@@ -74,7 +74,7 @@ pub fn moving(values: List[(String, ParamValue)], _current: Map[String, ParamVal
 }
 
 pub fn main() {
-  with Process {
+  with Process() {
     Ros.run("emela_tune", || {
       console <- Console
       node <- Rcl.NodeScope

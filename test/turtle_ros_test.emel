@@ -22,7 +22,7 @@ fn it_steers_from_the_newest_pose_and_notices_turtlesim_come_and_go() {
       Ros.simulate("emela_turtle", || {
         clock <- Clock
         TurtleRos.node()
-        with Node(name: "turtlesim"), turtlesim = Publisher[Pose](topic: POSE.name, qos: POSE.qos) {
+        with Node(name: "turtlesim", namespace: "/"), turtlesim = Publisher[Pose](topic: POSE.name, qos: POSE.qos) {
           clock.sleep(150)
           turtlesim.publish(pose(5.0, 5.0, 0.0))
           clock.sleep(100)

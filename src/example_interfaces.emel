@@ -2,6 +2,7 @@
 
 import BuiltinInterfaces
 import UniqueIdentifierMsgs
+import Std.Dynamic.{Decode, Encode}
 import Rcl.Cdr
 import Rcl.Interface
 import Std.Bytes.{Bytes}
@@ -849,7 +850,7 @@ impl WString: Cdr.Struct {
 pub fn default_w_string() -> WString { WString(data: "") }
 
 ## example_interfaces/srv/AddTwoInts_Request
-pub type AddTwoIntsRequest(a: Int64, b: Int64) derive Eq, Show
+pub type AddTwoIntsRequest(a: Int64, b: Int64) derive Eq, Show, Encode, Decode
 
 impl AddTwoIntsRequest: Interface.Message {
   fn type_name() { Interface.TypeName(name: "example_interfaces/srv/AddTwoInts_Request") }
@@ -872,7 +873,7 @@ impl AddTwoIntsRequest: Cdr.Struct {
 pub fn default_add_two_ints_request() -> AddTwoIntsRequest { AddTwoIntsRequest(a: 0, b: 0) }
 
 ## example_interfaces/srv/AddTwoInts_Response
-pub type AddTwoIntsResponse(sum: Int64) derive Eq, Show
+pub type AddTwoIntsResponse(sum: Int64) derive Eq, Show, Encode, Decode
 
 impl AddTwoIntsResponse: Interface.Message {
   fn type_name() { Interface.TypeName(name: "example_interfaces/srv/AddTwoInts_Response") }

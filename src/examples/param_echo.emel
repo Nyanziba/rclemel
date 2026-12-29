@@ -36,7 +36,7 @@ pub fn settings() -> Settings fails MissingParam | ParamTypeMismatch | ParamReje
 }
 
 pub fn main() {
-  with Process {
+  with Process() {
     Ros.run("emela_params", || {
       console <- Console
       console.print_line("#{settings()}")
