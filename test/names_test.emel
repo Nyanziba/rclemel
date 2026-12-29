@@ -1,0 +1,95 @@
+# Name resolution in TestRos: `Rcl.Names` on the cases that rcl also passes (names_check), and the
+# simulated graph routing by the names it resolves.
+
+import Examples.NameCases
+import Rcl.{Node, NodeScope, Publisher, Ros, RclError, Subscription}
+import Rcl.Qos
+import Rcl.Sim
+import StdMsgs.{StringMsg}
+import Std.Clock.{Clock}
+
+@test
+fn names_resolve_as_rcl_resolves_them() {
+  misses = List.filter(NameCases.names(), |c| NameCases.by_names(c) != (c.topic, c.service))
+  assert misses == []
+}
+
+@test
+fn nodes_are_named_as_rcl_names_them() {
+  misses = List.filter(NameCases.nodes(), |c| NameCases.node_by_names(c) != c.expected)
+  assert misses == []
+}
+
+fn say(text: String) -> StringMsg { StringMsg(data: text) }
+
+@test
+fn a_relative_topic_reaches_only_its_own_namespace() {
+  ((same, other, absolute), world) = Rcl.simulate(|| {
+    clock <- Clock
+    q = Qos.keep_last(10)
+    with Node(name: "talker", namespace: "/r1"), out = Publisher[StringMsg](topic: "chatter", qos: q) {
+      with Node(name: "near", namespace: "r1"), near = Subscription[StringMsg](topic: "chatter", qos: q) {
+        with Node(name: "far", namespace: "/r2"), far = Subscription[StringMsg](topic: "chatter", qos: q) {
+          with Node(name: "root", namespace: "/"), root = Subscription[StringMsg](topic: "/r1/chatter", qos: q) {
+            out.publish(say("hi"))
+            clock.sleep(5)
+            (near.try_take(), far.try_take(), root.try_take())
+          }
+        }
+      }
+    }
+  })
+  assert (same, other, absolute) == (Some(say("hi")), None, Some(say("hi")))
+  sent: List[StringMsg] = Sim.messages(world, "/r1/chatter")
+  assert sent == [say("hi")]
+}
+
+@test
+fn a_private_topic_is_under_the_node() {
+  (names, _) = Rcl.simulate(|| {
+    with Node(name: "talker", namespace: "/robot") {
+      (Rcl.resolve_topic_name("~/state"), Rcl.resolve_service_name("~"), Rcl.resolve_topic_name("{node}/x"))
+    }
+  })
+  assert names == ("/robot/talker/state", "/robot/talker", "/robot/talker/x")
+}
+
+@test
+fn launch_arguments_rename_move_and_remap_the_node() {
+  args = ["--ros-args", "-r", "__node:=t2", "-r", "__ns:=/x", "-r", "chatter:=talk", "--", "extra"]
+  ((name, namespace, topic), world) = Rcl.simulate_args(args, || {
+    with Node(name: "talker", namespace: "/robot"), out = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
+      node <- NodeScope
+      out.publish(say("moved"))
+      (node.name(), node.namespace(), Rcl.resolve_topic_name("chatter"))
+    }
+  })
+  assert (name, namespace, topic) == ("t2", "/x", "/x/talk")
+  sent: List[StringMsg] = Sim.messages(world, "/x/talk")
+  assert sent == [say("moved")]
+}
+
+@test
+fn a_bad_name_fails_as_rcl_fails() {
+  bad_topic = {
+    Rcl.simulate(|| {
+      with Node(name: "talker", namespace: "/"), _p = Publisher[StringMsg](topic: "a//b", qos: Qos.keep_last(10)) { "opened" }
+    })
+    "opened"
+  } escape {
+    RclError(_) -> "refused"
+  }
+  bad_node = {
+    Rcl.simulate(|| { with Node(name: "1talker", namespace: "/") { "opened" } })
+    "opened"
+  } escape {
+    RclError(_) -> "refused"
+  }
+  bad_rule = {
+    Rcl.simulate_args(["--ros-args", "-r", "chatter"], || "ran")
+    "ran"
+  } escape {
+    RclError(_) -> "refused"
+  }
+  assert (bad_topic, bad_node, bad_rule) == ("refused", "refused", "refused")
+}

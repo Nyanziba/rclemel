@@ -122,7 +122,7 @@ pub fn send[G, R, F](client: use CallAction[G, R, F], goal: G, on_feedback: fn(F
   handle = client.send_goal(goal)
   (outcome, _) = State.run(Pending, || {
     with CancelUnlessSettled(goal_id: handle.goal_id, service: handle.cancel_service) {
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         tasks.start(|| loop next() {
           on_feedback(client.feedback(handle))
           next()
@@ -156,7 +156,7 @@ pub fn serve[G, R, F: Message + Cdr.Struct, E, U](
 ) {
   topic = server.feedback_slot()
   State.run(Goals(entries: Map.empty()), || {
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       tasks.start(|| serve_requests(|| answer_cancels(server)))
       tasks.start(|| serve_requests(|| answer_results(server)))
       serve_requests(|| {

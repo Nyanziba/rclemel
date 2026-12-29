@@ -1,0 +1,367 @@
+# Names of nodes, topics and services, resolved as rcl resolves them, for TestRos. `Rcl` itself
+# leaves this to rcl; `Examples.NameCases` holds the cases on which both must agree.
+#
+#   node = Names.node_name(rules, "talker", "/robot")    # NodeName("talker", "/robot") or remapped
+#   Names.resolve(rules, "chatter", node)                # "/robot/chatter"
+#   Names.resolve(rules, "~/state", node)                # "/robot/talker/state"
+#
+# A name is expanded first (`~` is the node, `{node}` and `{ns}` substitute, a relative name goes
+# into the node's namespace), then the first remap rule that names the expanded name replaces it.
+
+## Whether a name is a topic's or a service's. They resolve alike, except that a `rostopic://` rule
+## applies to topics only and a `rosservice://` rule to services only.
+pub enum NameKind {
+  TopicName
+  ServiceName
+}
+  derive Eq, Show
+
+## A node's name and namespace, after `__node` and `__ns` remapping. The namespace is absolute.
+pub type NodeName(name: String, namespace: String) derive Eq, Show
+
+## A remap rule given by `--ros-args -r [node:][scheme]from:=to`. `node`, if given, restricts the
+## rule to the nodes of that name.
+pub enum Rule {
+  ## `from:=to`: a topic or service name. `kind` is set by a `rostopic://` or `rosservice://` scheme.
+  NameRule(node: Option[String], kind: Option[NameKind], from: String, to: String)
+  ## `__node:=name` (or `__name:=name`).
+  NodeRule(node: Option[String], name: String)
+  ## `__ns:=/namespace`.
+  NamespaceRule(node: Option[String], namespace: String)
+}
+  derive Eq, Show
+
+## `name` is not a valid name, or a remap rule is malformed; `reason` says what is wrong.
+pub error InvalidName(name: String, reason: String) derive Show
+
+## The node's fully qualified name: `/robot/talker`, or `/talker` in the root namespace.
+pub fn fully_qualified(node: NodeName) -> String {
+  if node.namespace == "/" { "/#{node.name}" } else { "#{node.namespace}/#{node.name}" }
+}
+
+## The remap rules in a program's arguments, in the order rcl tries them: the `-r` and `--remap`
+## values of every `--ros-args` section. A `--ros-args` section ends at `--`. Outside `--ros-args`,
+## an argument that parses as a rule is one too: rcl still reads that deprecated form.
+pub fn rules(args: List[String]) -> List[Rule] fails InvalidName {
+  collect(args, False, [])
+}
+
+## The name and namespace of a node opened as `name` in `namespace`: the first `__node` rule for
+## `name` renames it, then the first `__ns` rule for the new name moves it. An empty namespace is
+## `/`; a relative one is under `/`.
+pub fn node_name(rules: List[Rule], name: String, namespace: String) -> NodeName fails InvalidName {
+  check_node(name)
+  ns = if namespace == "" {
+    "/"
+  } else if String.starts_with(namespace, "/") {
+    namespace
+  } else {
+    "/#{namespace}"
+  }
+  check_namespace(ns)
+  renamed = List.filter_map(rules, |r| r match {
+    NodeRule(node:, name: to) where for_node(node, name) -> Some(to)
+    _ -> None
+  }) |> List.head |> Option.or(name)
+  moved = List.filter_map(rules, |r| r match {
+    NamespaceRule(node:, namespace: to) where for_node(node, renamed) -> Some(to)
+    _ -> None
+  })
+  NodeName(name: renamed, namespace: Option.or(List.head(moved), ns))
+}
+
+## The fully qualified name that the topic or service `name` of `node` resolves to.
+pub fn resolve(rules: List[Rule], name: String, kind: NameKind, node: NodeName) -> String fails InvalidName {
+  expanded = expand(name, node)
+  target = List.filter_map(rules, |r| r match {
+    NameRule(node: only, kind: k, from:, to:) where for_node(only, node.name) && for_kind(k, kind) -> Some((from, to))
+    _ -> None
+  }) |> List.find(|(from, _)| expand(from, node) == expanded)
+  target match {
+    Some((_, to)) -> expand(to, node)
+    None -> expanded
+  }
+}
+
+## `name` made absolute in `node`'s namespace, with `~` and the substitutions replaced.
+pub fn expand(name: String, node: NodeName) -> String fails InvalidName {
+  check_topic(name)
+  fqn = fully_qualified(node)
+  tilded = if name == "~" {
+    fqn
+  } else if String.starts_with(name, "~/") {
+    "#{fqn}#{String.concat(List.drop(String.split(name, "~"), 1))}"
+  } else {
+    name
+  }
+  substituted = substitute(name, tilded, node)
+  full = if String.starts_with(substituted, "/") {
+    substituted
+  } else if node.namespace == "/" {
+    "/#{substituted}"
+  } else {
+    "#{node.namespace}/#{substituted}"
+  }
+  check_full(full)
+  full
+}
+
+# ---- Arguments ----
+
+fn collect(args: List[String], ros: Bool, acc: List[Rule]) -> List[Rule] fails InvalidName {
+  args match {
+    [] -> List.reverse(acc)
+    ["--ros-args", ..rest] -> collect(rest, True, acc)
+    ["--", ..rest] where ros -> collect(rest, False, acc)
+    [flag, rule, ..rest] where ros && (flag == "-r" || flag == "--remap") -> {
+      collect(rest, ros, [parse_rule(rule), ..acc])
+    }
+    [flag, _, ..rest] where ros && List.any(VALUED_FLAGS, |f| f == flag) -> collect(rest, ros, acc)
+    [flag] where ros && (flag == "-r" || flag == "--remap" || List.any(VALUED_FLAGS, |f| f == flag)) -> {
+      fail InvalidName(name: flag, reason: "needs a value")
+    }
+    [arg, ..rest] where !ros && String.contains(arg, ":=") -> {
+      deprecated = Some(parse_rule(arg)) escape {
+        InvalidName(..) -> None
+      }
+      collect(rest, ros, deprecated match {
+        Some(r) -> [r, ..acc]
+        None -> acc
+      })
+    }
+    [_, ..rest] -> collect(rest, ros, acc)
+  }
+}
+
+## The `--ros-args` flags other than `-r` that take a value.
+const VALUED_FLAGS: List[String] = [
+  "-p",
+  "--param",
+  "--params-file",
+  "-e",
+  "--enclave",
+  "--log-level",
+  "--log-config-file",
+  "--log-file-name",
+]
+
+fn parse_rule(rule: String) -> Rule fails InvalidName {
+  (target, to) = String.split(rule, ":=") match {
+    [l, r] -> (l, r)
+    _ -> fail malformed(rule)
+  }
+  (head, kind, from) = String.split(target, "://") match {
+    [plain] -> {
+      String.split(plain, ":") match {
+        [f] -> (None, None, f)
+        [n, f] -> (Some(n), None, f)
+        _ -> fail malformed(rule)
+      }
+    }
+    [scoped, f] -> {
+      String.split(scoped, ":") match {
+        [k] -> (None, Some(scheme(rule, k)), f)
+        [n, k] -> (Some(n), Some(scheme(rule, k)), f)
+        _ -> fail malformed(rule)
+      }
+    }
+    _ -> fail malformed(rule)
+  }
+  node = head match {
+    Some(n) -> {
+      check_node(n)
+      Some(n)
+    }
+    None -> None
+  }
+  if from == "__node" || from == "__name" {
+    check_node(to)
+    NodeRule(node:, name: to)
+  } else if from == "__ns" {
+    check_namespace(to)
+    NamespaceRule(node:, namespace: to)
+  } else if String.contains(rule, "{") || String.contains(rule, "}") {
+    fail InvalidName(name: rule, reason: "a remap rule cannot use substitutions")
+  } else {
+    check_topic(from)
+    check_topic(to)
+    NameRule(node:, kind:, from:, to:)
+  }
+}
+
+fn malformed(rule: String) -> InvalidName {
+  InvalidName(name: rule, reason: "a remap rule is `[node:][rostopic:// or rosservice://]from:=to`")
+}
+
+fn scheme(rule: String, name: String) -> NameKind fails InvalidName {
+  if name == "rostopic" {
+    TopicName
+  } else if name == "rosservice" {
+    ServiceName
+  } else {
+    fail InvalidName(name: rule, reason: "unknown scheme `#{name}://`")
+  }
+}
+
+fn for_kind(only: Option[NameKind], kind: NameKind) -> Bool {
+  only match {
+    Some(k) -> k == kind
+    None -> True
+  }
+}
+
+fn for_node(only: Option[String], name: String) -> Bool {
+  only match {
+    Some(n) -> n == name
+    None -> True
+  }
+}
+
+# ---- Substitutions ----
+
+## `name` after `{node}`, `{ns}` and `{namespace}` in `text` are replaced (`name` is for errors).
+fn substitute(name: String, text: String, node: NodeName) -> String fails InvalidName {
+  String.split(text, "{") match {
+    [] -> text
+    [first, ..rest] -> {
+      parts = List.map(rest, |part| String.split(part, "}") match {
+        [key, after] -> "#{substitution(name, key, node)}#{after}"
+        _ -> fail InvalidName(name:, reason: "unbalanced `{` and `}`")
+      })
+      String.concat([first, ..parts])
+    }
+  }
+}
+
+fn substitution(name: String, key: String, node: NodeName) -> String fails InvalidName {
+  if key == "node" {
+    node.name
+  } else if key == "ns" || key == "namespace" {
+    node.namespace
+  } else {
+    fail InvalidName(name:, reason: "unknown substitution `{#{key}}`")
+  }
+}
+
+# ---- Validation, as rcl_validate_topic_name, rmw_validate_full_topic_name,
+# ---- rmw_validate_node_name and rmw_validate_namespace
+
+fn check_topic(name: String) -> () fails InvalidName {
+  cps = String.code_points(name)
+  problem = if name == "" {
+    Some("is empty")
+  } else if String.ends_with(name, "/") {
+    Some("ends with `/`")
+  } else if String.contains(name, "//") {
+    Some("contains `//`")
+  } else if !List.all(cps, |c| word(c) || c == SLASH || c == TILDE || c == OPEN || c == CLOSE) {
+    Some("has a character other than letters, digits, `_`, `/`, `~`, `{` and `}`")
+  } else if !tilde_leads(name, cps) {
+    Some("has `~` other than as `~` or a leading `~/`")
+  } else if !balanced(cps, False) {
+    Some("has unbalanced `{` and `}`")
+  } else if List.any(String.split(name, "/"), digit_first) {
+    Some("has a part that starts with a digit")
+  } else {
+    None
+  }
+  reject(name, problem)
+}
+
+fn check_full(name: String) -> () fails InvalidName {
+  reject(name, if String.byte_size(name) > TOPIC_MAX { Some(TOO_LONG) } else { path_problem(name) })
+}
+
+fn check_namespace(ns: String) -> () fails InvalidName {
+  problem = if ns == "/" {
+    None
+  } else if String.byte_size(ns) > NAMESPACE_MAX {
+    Some(TOO_LONG)
+  } else {
+    path_problem(ns)
+  }
+  reject(ns, problem)
+}
+
+fn check_node(name: String) -> () fails InvalidName {
+  problem = if name == "" {
+    Some("is empty")
+  } else if !List.all(String.code_points(name), word) {
+    Some("has a character other than letters, digits and `_`")
+  } else if digit_first(name) {
+    Some("starts with a digit")
+  } else if String.byte_size(name) > NODE_MAX {
+    Some(TOO_LONG)
+  } else {
+    None
+  }
+  reject(name, problem)
+}
+
+fn path_problem(name: String) -> Option[String] {
+  if !String.starts_with(name, "/") {
+    Some("is not absolute")
+  } else if String.ends_with(name, "/") {
+    Some("ends with `/`")
+  } else if String.contains(name, "//") {
+    Some("contains `//`")
+  } else if !List.all(String.code_points(name), |c| word(c) || c == SLASH) {
+    Some("has a character other than letters, digits, `_` and `/`")
+  } else if List.any(String.split(name, "/"), digit_first) {
+    Some("has a part that starts with a digit")
+  } else {
+    None
+  }
+}
+
+fn reject(name: String, problem: Option[String]) -> () fails InvalidName {
+  problem match {
+    Some(reason) -> fail InvalidName(name:, reason:)
+    None -> ()
+  }
+}
+
+fn tilde_leads(name: String, cps: List[Int]) -> Bool {
+  later = List.all(List.drop(cps, 1), |c| c != TILDE)
+  later && (!String.starts_with(name, "~") || name == "~" || String.starts_with(name, "~/"))
+}
+
+## Whether every `{` closes before the next `{`, and what is between is a word.
+fn balanced(cps: List[Int], open: Bool) -> Bool {
+  cps match {
+    [] -> !open
+    [c, ..rest] -> {
+      if c == OPEN {
+        !open && balanced(rest, True)
+      } else if c == CLOSE {
+        open && balanced(rest, False)
+      } else if open && !word(c) {
+        False
+      } else {
+        balanced(rest, open)
+      }
+    }
+  }
+}
+
+fn digit_first(part: String) -> Bool {
+  List.head(String.code_points(part)) match {
+    Some(c) -> c >= 48 && c <= 57
+    None -> False
+  }
+}
+
+fn word(c: Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+## rmw's limits: RMW_TOPIC_MAX_NAME_LENGTH, RMW_NAMESPACE_MAX_LENGTH, RMW_NODE_NAME_MAX_NAME_LENGTH.
+const TOPIC_MAX: Int = 247
+const NAMESPACE_MAX: Int = 245
+const NODE_MAX: Int = 255
+const TOO_LONG: String = "is longer than rmw allows"
+
+const SLASH: Int = 47
+const TILDE: Int = 126
+const OPEN: Int = 123
+const CLOSE: Int = 125

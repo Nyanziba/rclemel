@@ -1,0 +1,7 @@
+build/
+.venv/
+results/*
+!results/smoke-*/
+results/smoke-*/logs/
+build.log
+cmake.log

@@ -1,0 +1,147 @@
+# Parameters on TestRos: the overrides given at launch, which node sees which, and typed reads.
+
+import Examples.ParamEcho
+import Examples.ParamEcho.{Settings}
+import Ros
+import Rcl.{Node, NodeScope}
+import Rcl.Params
+import Rcl.Params.{ParamType}
+import Rcl.Params.{
+  BoolParam,
+  DoubleArrayParam,
+  DoubleParam,
+  IntegerArrayParam,
+  IntegerParam,
+  MissingParam,
+  ParamTypeMismatch,
+  Section,
+  StringArrayParam,
+  StringParam,
+}
+import Std.Map.{Map}
+import Std.State.{State}
+
+fn keep(s: Settings) -> () uses { State[Option[Settings]] } {
+  st <- State[Option[Settings]]
+  st.set(Some(s))
+}
+
+@test
+fn a_node_reads_the_values_given_and_the_defaults_for_the_rest() {
+  (_, got) = State.run(None, || {
+    Ros.simulate_with(
+      "emela_params",
+      [
+        ("robot", StringParam("r1")),
+        ("speed", DoubleParam(0.5)),
+        ("waypoints", IntegerArrayParam([1, 2, 3])),
+        ("frames", StringArrayParam(["odom"])),
+      ],
+      || {
+        keep(ParamEcho.settings())
+        Ros.shutdown()
+      },
+    )
+  })
+  assert got == Some(Settings(
+    robot: "r1",
+    speed: 0.5,
+    enabled: True,
+    waypoints: [1, 2, 3],
+    gains: [1.0, 0.0, 0.1],
+    frames: ["odom"],
+  ))
+}
+
+@test
+fn a_missing_required_parameter_fails_with_its_name() {
+  missing = {
+    Ros.simulate_with("emela_params", [("speed", DoubleParam(0.5))], || {
+      ParamEcho.settings()
+      Ros.shutdown()
+    })
+    None
+  } escape {
+    MissingParam(name:) -> Some(name)
+  }
+  assert missing == Some("robot")
+}
+
+@test
+fn an_integer_is_not_read_as_a_double() {
+  mismatch = {
+    Ros.simulate_with("emela_params", [("robot", StringParam("r1")), ("speed", IntegerParam(1))], || {
+      ParamEcho.settings()
+      Ros.shutdown()
+    })
+    None
+  } escape {
+    ParamTypeMismatch(name:, expected:, actual:) -> Some((name, expected, actual))
+  }
+  assert mismatch == Some(("speed", "double", IntegerParam(1)))
+}
+
+fn note_speed(node: String) -> () fails ParamTypeMismatch uses { State[List[(String, Float)]], NodeScope } {
+  st <- State[List[(String, Float)]]
+  speed = Rcl.param("speed", default: 0.0)
+  st.update(|l| List.append(l, [(node, speed)]))
+}
+
+@test
+fn each_node_sees_the_sections_that_name_it_the_later_winning() {
+  sections = [
+    Section(node: "/**", values: [("speed", DoubleParam(1.0))]),
+    Section(node: "/fast", values: [("speed", DoubleParam(2.0))]),
+    Section(node: "/*", values: [("gains", DoubleArrayParam([0.5]))]),
+  ]
+  (_, speeds) = State.run([], || {
+    Rcl.simulate_with(sections, || {
+      with Node(name: "slow", namespace: "/") { note_speed("slow") }
+      with Node(name: "fast", namespace: "/") { note_speed("fast") }
+    })
+  })
+  assert speeds == [("slow", 1.0), ("fast", 2.0)]
+}
+
+@test
+fn section_names_match_by_segment() {
+  assert Params.names("/**", "/talker")
+  assert Params.names("/**", "/ns/deep/talker")
+  assert Params.names("talker", "/talker")
+  assert Params.names("/*", "/talker")
+  assert !Params.names("/*", "/ns/talker")
+  assert Params.names("/ns/*", "/ns/talker")
+  assert Params.names("/**/talker", "/a/b/talker")
+  assert Params.names("/**/talker", "/talker")
+  assert !Params.names("/ns/talker", "/talker")
+}
+
+@test
+fn a_later_section_overrides_an_earlier_one_for_the_same_node() {
+  params = Params.resolve(
+    [
+      Section(node: "/talker", values: [("rate", IntegerParam(5)), ("loud", BoolParam(False))]),
+      Section(node: "/**", values: [("rate", IntegerParam(10))]),
+      Section(node: "/listener", values: [("loud", BoolParam(True))]),
+    ],
+    "/talker",
+  )
+  assert Map.get(params, "rate") == Some(IntegerParam(10))
+  assert Map.get(params, "loud") == Some(BoolParam(False))
+}
+
+@test
+fn an_int_read_fails_on_a_value_beyond_32_bits_and_an_int64_read_takes_it() {
+  big = IntegerParam(5000000000)
+  wide: Int64 = ParamType.from_param("n", big)
+  assert wide == 5000000000
+  narrow = {
+    n: Int = ParamType.from_param("n", big)
+    Some(n)
+  } escape {
+    ParamTypeMismatch(..) -> None
+  }
+  assert narrow == None
+  small: Int = ParamType.from_param("n", IntegerParam(-7))
+  assert small == -7
+}

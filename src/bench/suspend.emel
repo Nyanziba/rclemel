@@ -1,0 +1,95 @@
+# What a `suspend fn publish` would cost (#48, docs/design/decision-suspend-publish.md). The micro
+# case calls `publish` through two effects shaped like `Publish[M]` and `Port`, with a port that
+# hands the bytes to C, so neither DDS nor CDR is in the number:
+#
+#   V0  `fn` all the way down, as today
+#   V1  both operations `suspend fn`, resumed on the spot
+#   V2  V0 with one pass-through layer on the port
+#   V3  V0 with a layer that starts one background task per message (the Spawn delay at 0 ms)
+#
+# The end-to-end case wraps the real `Publish[Stamped]` in `Send`, one `suspend fn` resumed on the
+# spot, and compares it with calling `publish` directly.
+
+import Std.Bytes.{Bytes}
+import Std.Clock.{Clock}
+import Std.Task.{Spawn}
+import Rcl.{Publish, RclError, Shutdown}
+import Bench.Stamped.{Stamped}
+
+pub effect FnPort {
+  fn publish(slot: Int64, cdr: Bytes) -> ()
+}
+
+pub effect SuspendPort {
+  suspend fn publish(slot: Int64, cdr: Bytes) -> ()
+}
+
+pub effect FnPublish {
+  fn publish(cdr: Bytes) -> ()
+}
+
+pub effect SuspendPublish {
+  suspend fn publish(cdr: Bytes) -> ()
+}
+
+## Hands the bytes to C, which the compiler cannot see into.
+pub handler NullPort: FnPort {
+  fn publish(slot, cdr) { sink(slot, cdr) }
+}
+
+pub handler NullSuspendPort: SuspendPort {
+  suspend fn publish(slot, cdr, resume) {
+    sink(slot, cdr)
+    resume(())
+  }
+}
+
+pub handler PassPort: FnPort {
+  fn publish(slot, cdr) {
+    outer <- FnPort
+    outer.publish(slot, cdr)
+  }
+}
+
+pub handler SpawnPort: FnPort {
+  fn publish(slot, cdr) {
+    outer <- FnPort
+    clock <- Clock
+    bg <- Spawn
+    bg.start(|| {
+      clock.sleep(0)
+      outer.publish(slot, cdr)
+    })
+  }
+}
+
+pub handler FnPublisher: FnPublish {
+  fn publish(cdr) {
+    port <- FnPort
+    port.publish(Int64.from_int(1), cdr)
+  }
+}
+
+pub handler SuspendPublisher: SuspendPublish {
+  suspend fn publish(cdr, resume) {
+    port <- SuspendPort
+    port.publish(Int64.from_int(1), cdr)
+    resume(())
+  }
+}
+
+@external(c, "./clock.c", "rclemel_bench_sink")
+fn sink(slot: Int64, cdr: Bytes) -> ()
+
+## The end-to-end V1: `publish` behind one `suspend fn`, resumed on the spot.
+pub effect Send {
+  suspend fn send(m: Stamped) -> () fails Shutdown | RclError
+}
+
+pub handler OnTheSpot: Send {
+  suspend fn send(m, resume) {
+    out <- Publish[Stamped]
+    out.publish(m)
+    resume(())
+  }
+}

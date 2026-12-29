@@ -39,11 +39,11 @@ const FIB: String = "fibonacci"
 fn a_goal_sends_feedback_and_succeeds() {
   ((outcome, _), lines) = State.run([], || {
     Rcl.simulate(|| {
-      with TestConsole, Node(name: "server") {
+      with TestConsole, Node(name: "server", namespace: "/") {
         with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| Fibonacci.serve_fibonacci(fib, 100))
-            with Node(name: "client") {
+            with Node(name: "client", namespace: "/") {
               with client = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
                 Fibonacci.ask(client, 5, 10000)
               }
@@ -65,9 +65,9 @@ fn a_goal_sends_feedback_and_succeeds() {
 @test
 fn the_server_rejects_a_goal_it_does_not_accept() {
   ((rejected, _), _) = State.run([], || Rcl.simulate(|| {
-    with TestConsole, Node(name: "server") {
+    with TestConsole, Node(name: "server", namespace: "/") {
       with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| Fibonacci.serve_fibonacci(fib, 100))
           with client = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
             {
@@ -90,9 +90,9 @@ fn interrupting_send_cancels_the_goal() {
     Rcl.simulate(|| {
       ros <- Ros
       clock <- Clock
-      with TestConsole, Node(name: "server") {
+      with TestConsole, Node(name: "server", namespace: "/") {
         with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| Fibonacci.serve_fibonacci(fib, 100))
             with client = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
               o = Fibonacci.ask(client, 10, 250)
@@ -106,7 +106,7 @@ fn interrupting_send_cancels_the_goal() {
     })
   })
   assert outcome == None
-  statuses: List[GoalStatusArray] = Sim.messages(world, "#{FIB}/_action/status")
+  statuses: List[GoalStatusArray] = Sim.messages(world, "/#{FIB}/_action/status")
   last = List.last(statuses) |> Option.map(|a| List.map(a.status_list, |s| s.status))
   assert last == Some([GOAL_STATUS_STATUS_CANCELED])
 }
@@ -114,9 +114,9 @@ fn interrupting_send_cancels_the_goal() {
 @test
 fn a_goal_that_ended_keeps_its_result_for_late_requests() {
   ((first, second), _) = Rcl.simulate(|| {
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| Fibonacci.serve_fibonacci(fib, 10))
           with client = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
             client.wait_for_server()
@@ -136,9 +136,9 @@ fn a_goal_that_ended_keeps_its_result_for_late_requests() {
 @test
 fn the_wire_types_round_trip_through_the_server() {
   ((accepted, known, unknown), _) = Rcl.simulate(|| {
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| Fibonacci.serve_fibonacci(fib, 10))
           with send = Client[FibonacciSendGoalRequest, FibonacciSendGoalResponse](name: "#{FIB}/_action/send_goal", qos: Qos.services()), get = Client[FibonacciGetResultRequest, FibonacciGetResultResponse](name: "#{FIB}/_action/get_result", qos: Qos.services()) {
             send.wait_for_service()
@@ -160,9 +160,9 @@ fn the_wire_types_round_trip_through_the_server() {
 @test
 fn a_cancel_request_names_goals_by_id_or_all_at_once() {
   ((everything, stranger), _) = Rcl.simulate(|| {
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| Fibonacci.serve_fibonacci(fib, 100))
           with client = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB), cancel = Client[CancelGoalRequest, CancelGoalResponse](name: "#{FIB}/_action/cancel_goal", qos: Qos.services()) {
             client.wait_for_server()
@@ -209,9 +209,9 @@ fn odd_server(fib: use ServeAction[FibonacciGoal, FibonacciResult, FibonacciFeed
 @test
 fn a_failing_goal_ends_aborted_and_the_server_goes_on() {
   ((failed, unasked, after), _) = Rcl.simulate(|| {
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB), idle = Subscription[StringMsg](topic: "idle", qos: Qos.keep_last(1)) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| odd_server(fib, idle))
           with client = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
             client.wait_for_server()
@@ -234,9 +234,9 @@ fn shutdown_while_a_goal_waits_ends_serve_normally() {
   (ended, _) = Rcl.simulate(|| {
     ros <- Ros
     clock <- Clock
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB), idle = Subscription[StringMsg](topic: "idle", qos: Qos.keep_last(1)) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           serving = tasks.start(|| {
             odd_server(fib, idle)
             True
@@ -259,9 +259,9 @@ fn shutdown_while_a_goal_waits_ends_serve_normally() {
 fn results_expire_and_waiting_requests_all_get_answers() {
   ((waiting, expired), _) = Rcl.simulate(|| {
     clock <- Clock
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| Fibonacci.serve_fibonacci(fib, 100))
           with client = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB), get = Client[FibonacciGetResultRequest, FibonacciGetResultResponse](name: "#{FIB}/_action/get_result", qos: Qos.services()) {
             client.wait_for_server()
@@ -283,9 +283,9 @@ fn results_expire_and_waiting_requests_all_get_answers() {
 @test
 fn a_duplicate_goal_id_is_rejected_and_cancel_all_on_an_idle_server_succeeds() {
   ((second, idle), _) = Rcl.simulate(|| {
-    with Node(name: "server") {
+    with Node(name: "server", namespace: "/") {
       with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: FIB) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| Fibonacci.serve_fibonacci(fib, 100))
           with send = Client[FibonacciSendGoalRequest, FibonacciSendGoalResponse](name: "#{FIB}/_action/send_goal", qos: Qos.services()), cancel = Client[CancelGoalRequest, CancelGoalResponse](name: "#{FIB}/_action/cancel_goal", qos: Qos.services()) {
             send.wait_for_service()

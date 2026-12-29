@@ -2,6 +2,7 @@
 
 import ExampleInterfaces.{AddTwoIntsRequest}
 import GeometryMsgs.{Twist, Vector3}
+import Rcl.Cdr
 import Rcl.Interface.{Message}
 import StdMsgs.{StringMsg}
 import TurtlesimMsgs.{Pose}
@@ -42,4 +43,10 @@ fn twist_is_six_float64s() {
   assert Bytes.size(cdr) == 4 + 48
   back: Twist = Message.decode(cdr)
   assert back == t
+}
+
+@test
+fn scalars_after_a_string_are_aligned_from_the_header() {
+  cdr = Cdr.writer().write_string("a").write_i64(1).write_u8(7).write_i32(-2).finish()
+  assert Bytes.to_hex(cdr) == "000100000200000061000000010000000000000007000000feffffff"
 }

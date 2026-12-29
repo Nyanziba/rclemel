@@ -61,7 +61,7 @@ pub fn ask(fib: use CallAction[FibonacciGoal, FibonacciResult, FibonacciFeedback
 }
 
 pub fn server_main(executor: Executor) {
-  with Process, Rcl(executor:), Node(name: "fibonacci_server") {
+  with Process(), Rcl(executor:), Node(name: "fibonacci_server", namespace: "/") {
     with fib = ActionServer[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: "fibonacci") {
       serve_fibonacci(fib, 500)
     }
@@ -70,7 +70,7 @@ pub fn server_main(executor: Executor) {
 
 ## Sends `order`; with `limit_ms` shorter than the goal takes, the goal is canceled.
 pub fn client_main(executor: Executor, order: Int, limit_ms: Int) {
-  with Process, Rcl(executor:), Node(name: "fibonacci_client") {
+  with Process(), Rcl(executor:), Node(name: "fibonacci_client", namespace: "/") {
     console <- Console
     with fib = ActionClient[FibonacciGoal, FibonacciResult, FibonacciFeedback](name: "fibonacci") {
       line = {

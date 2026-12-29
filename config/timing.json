@@ -1,0 +1,6 @@
+{
+  "executor": "events",
+  "layers": [
+    {"timing": {"period_ms": 1000}}
+  ]
+}

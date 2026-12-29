@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rclemel_plugin_host</name>
+  <version>0.1.0</version>
+  <description>Loads an Emela program built as a shared library through pluginlib (docs/design/pluginlib-host.md).</description>
+  <maintainer email="noreply@example.com">rclemel</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
