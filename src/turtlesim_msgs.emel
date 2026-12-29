@@ -26,6 +26,8 @@ impl Color: Cdr.Struct {
     (b, r3) = r2.read_u8()
     (Color(r:, g:, b:), r3)
   }
+
+  fn zero() { default_color() }
 }
 
 pub fn default_color() -> Color { Color(r: 0, g: 0, b: 0) }
@@ -59,6 +61,8 @@ impl Pose: Cdr.Struct {
     (angular_velocity, r5) = r4.read_f32()
     (Pose(x:, y:, theta:, linear_velocity:, angular_velocity:), r5)
   }
+
+  fn zero() { default_pose() }
 }
 
 pub fn default_pose() -> Pose {
@@ -83,6 +87,8 @@ impl KillRequest: Cdr.Struct {
     (name, r1) = r0.read_string()
     (KillRequest(name:), r1)
   }
+
+  fn zero() { default_kill_request() }
 }
 
 pub fn default_kill_request() -> KillRequest { KillRequest(name: "") }
@@ -105,6 +111,8 @@ impl KillResponse: Cdr.Struct {
     (_, r1) = r0.read_u8()
     (KillResponse, r1)
   }
+
+  fn zero() { default_kill_response() }
 }
 
 pub fn default_kill_response() -> KillResponse { KillResponse }
@@ -137,6 +145,8 @@ impl SetPenRequest: Cdr.Struct {
     (off, r5) = r4.read_u8()
     (SetPenRequest(r:, g:, b:, width:, off:), r5)
   }
+
+  fn zero() { default_set_pen_request() }
 }
 
 pub fn default_set_pen_request() -> SetPenRequest {
@@ -161,6 +171,8 @@ impl SetPenResponse: Cdr.Struct {
     (_, r1) = r0.read_u8()
     (SetPenResponse, r1)
   }
+
+  fn zero() { default_set_pen_response() }
 }
 
 pub fn default_set_pen_response() -> SetPenResponse { SetPenResponse }
@@ -191,6 +203,8 @@ impl SpawnRequest: Cdr.Struct {
     (name, r4) = r3.read_string()
     (SpawnRequest(x:, y:, theta:, name:), r4)
   }
+
+  fn zero() { default_spawn_request() }
 }
 
 pub fn default_spawn_request() -> SpawnRequest {
@@ -215,6 +229,8 @@ impl SpawnResponse: Cdr.Struct {
     (name, r1) = r0.read_string()
     (SpawnResponse(name:), r1)
   }
+
+  fn zero() { default_spawn_response() }
 }
 
 pub fn default_spawn_response() -> SpawnResponse { SpawnResponse(name: "") }
@@ -239,6 +255,8 @@ impl TeleportAbsoluteRequest: Cdr.Struct {
     (theta, r3) = r2.read_f32()
     (TeleportAbsoluteRequest(x:, y:, theta:), r3)
   }
+
+  fn zero() { default_teleport_absolute_request() }
 }
 
 pub fn default_teleport_absolute_request() -> TeleportAbsoluteRequest {
@@ -263,6 +281,8 @@ impl TeleportAbsoluteResponse: Cdr.Struct {
     (_, r1) = r0.read_u8()
     (TeleportAbsoluteResponse, r1)
   }
+
+  fn zero() { default_teleport_absolute_response() }
 }
 
 pub fn default_teleport_absolute_response() -> TeleportAbsoluteResponse { TeleportAbsoluteResponse }
@@ -286,6 +306,8 @@ impl TeleportRelativeRequest: Cdr.Struct {
     (angular, r2) = r1.read_f32()
     (TeleportRelativeRequest(linear:, angular:), r2)
   }
+
+  fn zero() { default_teleport_relative_request() }
 }
 
 pub fn default_teleport_relative_request() -> TeleportRelativeRequest {
@@ -310,6 +332,8 @@ impl TeleportRelativeResponse: Cdr.Struct {
     (_, r1) = r0.read_u8()
     (TeleportRelativeResponse, r1)
   }
+
+  fn zero() { default_teleport_relative_response() }
 }
 
 pub fn default_teleport_relative_response() -> TeleportRelativeResponse { TeleportRelativeResponse }
@@ -332,6 +356,8 @@ impl RotateAbsoluteGoal: Cdr.Struct {
     (theta, r1) = r0.read_f32()
     (RotateAbsoluteGoal(theta:), r1)
   }
+
+  fn zero() { default_rotate_absolute_goal() }
 }
 
 pub fn default_rotate_absolute_goal() -> RotateAbsoluteGoal { RotateAbsoluteGoal(theta: 0.0) }
@@ -354,6 +380,8 @@ impl RotateAbsoluteResult: Cdr.Struct {
     (delta, r1) = r0.read_f32()
     (RotateAbsoluteResult(delta:), r1)
   }
+
+  fn zero() { default_rotate_absolute_result() }
 }
 
 pub fn default_rotate_absolute_result() -> RotateAbsoluteResult { RotateAbsoluteResult(delta: 0.0) }
@@ -376,6 +404,8 @@ impl RotateAbsoluteFeedback: Cdr.Struct {
     (remaining, r1) = r0.read_f32()
     (RotateAbsoluteFeedback(remaining:), r1)
   }
+
+  fn zero() { default_rotate_absolute_feedback() }
 }
 
 pub fn default_rotate_absolute_feedback() -> RotateAbsoluteFeedback {
@@ -404,6 +434,8 @@ impl RotateAbsoluteSendGoalRequest: Cdr.Struct {
     (goal, r2) = r1.read_struct()
     (RotateAbsoluteSendGoalRequest(goal_id:, goal:), r2)
   }
+
+  fn zero() { default_rotate_absolute_send_goal_request() }
 }
 
 pub fn default_rotate_absolute_send_goal_request() -> RotateAbsoluteSendGoalRequest {
@@ -435,6 +467,8 @@ impl RotateAbsoluteSendGoalResponse: Cdr.Struct {
     (stamp, r2) = r1.read_struct()
     (RotateAbsoluteSendGoalResponse(accepted:, stamp:), r2)
   }
+
+  fn zero() { default_rotate_absolute_send_goal_response() }
 }
 
 pub fn default_rotate_absolute_send_goal_response() -> RotateAbsoluteSendGoalResponse {
@@ -461,6 +495,8 @@ impl RotateAbsoluteGetResultRequest: Cdr.Struct {
     (goal_id, r1) = r0.read_struct()
     (RotateAbsoluteGetResultRequest(goal_id:), r1)
   }
+
+  fn zero() { default_rotate_absolute_get_result_request() }
 }
 
 pub fn default_rotate_absolute_get_result_request() -> RotateAbsoluteGetResultRequest {
@@ -488,6 +524,8 @@ impl RotateAbsoluteGetResultResponse: Cdr.Struct {
     (result, r2) = r1.read_struct()
     (RotateAbsoluteGetResultResponse(status:, result:), r2)
   }
+
+  fn zero() { default_rotate_absolute_get_result_response() }
 }
 
 pub fn default_rotate_absolute_get_result_response() -> RotateAbsoluteGetResultResponse {
@@ -518,6 +556,8 @@ impl RotateAbsoluteFeedbackMessage: Cdr.Struct {
     (feedback, r2) = r1.read_struct()
     (RotateAbsoluteFeedbackMessage(goal_id:, feedback:), r2)
   }
+
+  fn zero() { default_rotate_absolute_feedback_message() }
 }
 
 pub fn default_rotate_absolute_feedback_message() -> RotateAbsoluteFeedbackMessage {

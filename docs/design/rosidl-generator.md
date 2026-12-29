@@ -69,7 +69,8 @@ Each message type produces:
    `structure_needs_at_least_one_member` becomes `pub enum T { T }`. The byte stays on the wire.
 2. `pub const T_NAME: Ty = literal` for each constant.
 3. `impl T: Interface.Message`, whose bodies call `Cdr.encode(self)` and `Cdr.decode(cdr)`.
-4. `impl T: Cdr.Struct` with `write_fields` and `read_fields`, one line per member.
+4. `impl T: Cdr.Struct` with `write_fields` and `read_fields`, one line per member, and `zero`, which
+   returns `default_t()`.
 5. `pub fn default_t() -> T`, from the `@default` values and zero values elsewhere.
 
 `Cdr.Struct` is a trait in `Rcl.Cdr`. A nested type is written in place through it, so a parent

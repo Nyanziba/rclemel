@@ -48,6 +48,8 @@ impl State: Cdr.Struct {
     (label, r2) = r1.read_string()
     (State(id:, label:), r2)
   }
+
+  fn zero() { default_state() }
 }
 
 pub fn default_state() -> State { State(id: 0, label: "") }
@@ -134,6 +136,8 @@ impl Transition: Cdr.Struct {
     (label, r2) = r1.read_string()
     (Transition(id:, label:), r2)
   }
+
+  fn zero() { default_transition() }
 }
 
 pub fn default_transition() -> Transition { Transition(id: 0, label: "") }
@@ -165,6 +169,8 @@ impl TransitionDescription: Cdr.Struct {
     (goal_state, r3) = r2.read_struct()
     (TransitionDescription(transition:, start_state:, goal_state:), r3)
   }
+
+  fn zero() { default_transition_description() }
 }
 
 pub fn default_transition_description() -> TransitionDescription {
@@ -208,6 +214,8 @@ impl TransitionEvent: Cdr.Struct {
     (goal_state, r4) = r3.read_struct()
     (TransitionEvent(stamp:, transition:, start_state:, goal_state:), r4)
   }
+
+  fn zero() { default_transition_event() }
 }
 
 pub fn default_transition_event() -> TransitionEvent {
@@ -237,6 +245,8 @@ impl ChangeStateRequest: Cdr.Struct {
     (transition, r1) = r0.read_struct()
     (ChangeStateRequest(transition:), r1)
   }
+
+  fn zero() { default_change_state_request() }
 }
 
 pub fn default_change_state_request() -> ChangeStateRequest {
@@ -261,6 +271,8 @@ impl ChangeStateResponse: Cdr.Struct {
     (success, r1) = r0.read_bool()
     (ChangeStateResponse(success:), r1)
   }
+
+  fn zero() { default_change_state_response() }
 }
 
 pub fn default_change_state_response() -> ChangeStateResponse {
@@ -285,6 +297,8 @@ impl GetAvailableStatesRequest: Cdr.Struct {
     (_, r1) = r0.read_u8()
     (GetAvailableStatesRequest, r1)
   }
+
+  fn zero() { default_get_available_states_request() }
 }
 
 pub fn default_get_available_states_request() -> GetAvailableStatesRequest { GetAvailableStatesRequest }
@@ -307,6 +321,8 @@ impl GetAvailableStatesResponse: Cdr.Struct {
     (available_states, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (GetAvailableStatesResponse(available_states:), r1)
   }
+
+  fn zero() { default_get_available_states_response() }
 }
 
 pub fn default_get_available_states_response() -> GetAvailableStatesResponse {
@@ -331,6 +347,8 @@ impl GetAvailableTransitionsRequest: Cdr.Struct {
     (_, r1) = r0.read_u8()
     (GetAvailableTransitionsRequest, r1)
   }
+
+  fn zero() { default_get_available_transitions_request() }
 }
 
 pub fn default_get_available_transitions_request() -> GetAvailableTransitionsRequest { GetAvailableTransitionsRequest }
@@ -356,6 +374,8 @@ impl GetAvailableTransitionsResponse: Cdr.Struct {
     (available_transitions, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (GetAvailableTransitionsResponse(available_transitions:), r1)
   }
+
+  fn zero() { default_get_available_transitions_response() }
 }
 
 pub fn default_get_available_transitions_response() -> GetAvailableTransitionsResponse {
@@ -380,6 +400,8 @@ impl GetStateRequest: Cdr.Struct {
     (_, r1) = r0.read_u8()
     (GetStateRequest, r1)
   }
+
+  fn zero() { default_get_state_request() }
 }
 
 pub fn default_get_state_request() -> GetStateRequest { GetStateRequest }
@@ -402,6 +424,8 @@ impl GetStateResponse: Cdr.Struct {
     (current_state, r1) = r0.read_struct()
     (GetStateResponse(current_state:), r1)
   }
+
+  fn zero() { default_get_state_response() }
 }
 
 pub fn default_get_state_response() -> GetStateResponse {

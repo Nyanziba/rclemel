@@ -31,6 +31,8 @@ impl FloatingPointRange: Cdr.Struct {
     (step, r3) = r2.read_f64()
     (FloatingPointRange(from_value:, to_value:, step:), r3)
   }
+
+  fn zero() { default_floating_point_range() }
 }
 
 pub fn default_floating_point_range() -> FloatingPointRange {
@@ -63,6 +65,8 @@ impl IntegerRange: Cdr.Struct {
     (step, r3) = r2.read_i64()
     (IntegerRange(from_value:, to_value:, step:), r3)
   }
+
+  fn zero() { default_integer_range() }
 }
 
 pub fn default_integer_range() -> IntegerRange { IntegerRange(from_value: 0, to_value: 0, step: 0) }
@@ -91,6 +95,8 @@ impl ListParametersResult: Cdr.Struct {
     (prefixes, r2) = r1.read_list(Cdr.Unbounded, Cdr.read_string)
     (ListParametersResult(names:, prefixes:), r2)
   }
+
+  fn zero() { default_list_parameters_result() }
 }
 
 pub fn default_list_parameters_result() -> ListParametersResult {
@@ -158,6 +164,8 @@ impl Log: Cdr.Struct {
     (line, r7) = r6.read_i32()
     (Log(stamp:, level:, name:, msg:, file:, function:, line:), r7)
   }
+
+  fn zero() { default_log() }
 }
 
 pub fn default_log() -> Log {
@@ -205,6 +213,8 @@ impl LoggerLevel: Cdr.Struct {
     (level, r2) = r1.read_i32()
     (LoggerLevel(name:, level:), r2)
   }
+
+  fn zero() { default_logger_level() }
 }
 
 pub fn default_logger_level() -> LoggerLevel { LoggerLevel(name: "", level: 0) }
@@ -231,6 +241,8 @@ impl Parameter: Cdr.Struct {
     (value, r2) = r1.read_struct()
     (Parameter(name:, value:), r2)
   }
+
+  fn zero() { default_parameter() }
 }
 
 pub fn default_parameter() -> Parameter { Parameter(name: "", value: default_parameter_value()) }
@@ -292,6 +304,8 @@ impl ParameterDescriptor: Cdr.Struct {
       r8,
     )
   }
+
+  fn zero() { default_parameter_descriptor() }
 }
 
 pub fn default_parameter_descriptor() -> ParameterDescriptor {
@@ -345,6 +359,8 @@ impl ParameterEvent: Cdr.Struct {
     (deleted_parameters, r5) = r4.read_list(Cdr.Unbounded, Cdr.read_struct)
     (ParameterEvent(stamp:, node:, new_parameters:, changed_parameters:, deleted_parameters:), r5)
   }
+
+  fn zero() { default_parameter_event() }
 }
 
 pub fn default_parameter_event() -> ParameterEvent {
@@ -389,6 +405,8 @@ impl ParameterEventDescriptors: Cdr.Struct {
     (deleted_parameters, r3) = r2.read_list(Cdr.Unbounded, Cdr.read_struct)
     (ParameterEventDescriptors(new_parameters:, changed_parameters:, deleted_parameters:), r3)
   }
+
+  fn zero() { default_parameter_event_descriptors() }
 }
 
 pub fn default_parameter_event_descriptors() -> ParameterEventDescriptors {
@@ -435,6 +453,8 @@ impl ParameterType: Cdr.Struct {
     (_, r1) = r0.read_u8()
     (ParameterType, r1)
   }
+
+  fn zero() { default_parameter_type() }
 }
 
 pub fn default_parameter_type() -> ParameterType { ParameterType }
@@ -507,6 +527,8 @@ impl ParameterValue: Cdr.Struct {
       r10,
     )
   }
+
+  fn zero() { default_parameter_value() }
 }
 
 pub fn default_parameter_value() -> ParameterValue {
@@ -545,6 +567,8 @@ impl SetLoggerLevelsResult: Cdr.Struct {
     (reason, r2) = r1.read_string()
     (SetLoggerLevelsResult(successful:, reason:), r2)
   }
+
+  fn zero() { default_set_logger_levels_result() }
 }
 
 pub fn default_set_logger_levels_result() -> SetLoggerLevelsResult {
@@ -573,6 +597,8 @@ impl SetParametersResult: Cdr.Struct {
     (reason, r2) = r1.read_string()
     (SetParametersResult(successful:, reason:), r2)
   }
+
+  fn zero() { default_set_parameters_result() }
 }
 
 pub fn default_set_parameters_result() -> SetParametersResult {
@@ -597,6 +623,8 @@ impl DescribeParametersRequest: Cdr.Struct {
     (names, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_string)
     (DescribeParametersRequest(names:), r1)
   }
+
+  fn zero() { default_describe_parameters_request() }
 }
 
 pub fn default_describe_parameters_request() -> DescribeParametersRequest {
@@ -621,6 +649,8 @@ impl DescribeParametersResponse: Cdr.Struct {
     (descriptors, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (DescribeParametersResponse(descriptors:), r1)
   }
+
+  fn zero() { default_describe_parameters_response() }
 }
 
 pub fn default_describe_parameters_response() -> DescribeParametersResponse {
@@ -645,6 +675,8 @@ impl GetLoggerLevelsRequest: Cdr.Struct {
     (names, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_string)
     (GetLoggerLevelsRequest(names:), r1)
   }
+
+  fn zero() { default_get_logger_levels_request() }
 }
 
 pub fn default_get_logger_levels_request() -> GetLoggerLevelsRequest {
@@ -669,6 +701,8 @@ impl GetLoggerLevelsResponse: Cdr.Struct {
     (levels, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (GetLoggerLevelsResponse(levels:), r1)
   }
+
+  fn zero() { default_get_logger_levels_response() }
 }
 
 pub fn default_get_logger_levels_response() -> GetLoggerLevelsResponse {
@@ -693,6 +727,8 @@ impl GetParameterTypesRequest: Cdr.Struct {
     (names, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_string)
     (GetParameterTypesRequest(names:), r1)
   }
+
+  fn zero() { default_get_parameter_types_request() }
 }
 
 pub fn default_get_parameter_types_request() -> GetParameterTypesRequest {
@@ -717,6 +753,8 @@ impl GetParameterTypesResponse: Cdr.Struct {
     (types, r1) = r0.read_octets(Cdr.Unbounded)
     (GetParameterTypesResponse(types:), r1)
   }
+
+  fn zero() { default_get_parameter_types_response() }
 }
 
 pub fn default_get_parameter_types_response() -> GetParameterTypesResponse {
@@ -741,6 +779,8 @@ impl GetParametersRequest: Cdr.Struct {
     (names, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_string)
     (GetParametersRequest(names:), r1)
   }
+
+  fn zero() { default_get_parameters_request() }
 }
 
 pub fn default_get_parameters_request() -> GetParametersRequest { GetParametersRequest(names: []) }
@@ -763,6 +803,8 @@ impl GetParametersResponse: Cdr.Struct {
     (values, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (GetParametersResponse(values:), r1)
   }
+
+  fn zero() { default_get_parameters_response() }
 }
 
 pub fn default_get_parameters_response() -> GetParametersResponse {
@@ -793,6 +835,8 @@ impl ListParametersRequest: Cdr.Struct {
     (depth, r2) = r1.read_i64()
     (ListParametersRequest(prefixes:, depth:), r2)
   }
+
+  fn zero() { default_list_parameters_request() }
 }
 
 pub fn default_list_parameters_request() -> ListParametersRequest {
@@ -817,6 +861,8 @@ impl ListParametersResponse: Cdr.Struct {
     (result, r1) = r0.read_struct()
     (ListParametersResponse(result:), r1)
   }
+
+  fn zero() { default_list_parameters_response() }
 }
 
 pub fn default_list_parameters_response() -> ListParametersResponse {
@@ -841,6 +887,8 @@ impl SetLoggerLevelsRequest: Cdr.Struct {
     (levels, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (SetLoggerLevelsRequest(levels:), r1)
   }
+
+  fn zero() { default_set_logger_levels_request() }
 }
 
 pub fn default_set_logger_levels_request() -> SetLoggerLevelsRequest {
@@ -865,6 +913,8 @@ impl SetLoggerLevelsResponse: Cdr.Struct {
     (results, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (SetLoggerLevelsResponse(results:), r1)
   }
+
+  fn zero() { default_set_logger_levels_response() }
 }
 
 pub fn default_set_logger_levels_response() -> SetLoggerLevelsResponse {
@@ -889,6 +939,8 @@ impl SetParametersRequest: Cdr.Struct {
     (parameters, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (SetParametersRequest(parameters:), r1)
   }
+
+  fn zero() { default_set_parameters_request() }
 }
 
 pub fn default_set_parameters_request() -> SetParametersRequest {
@@ -913,6 +965,8 @@ impl SetParametersResponse: Cdr.Struct {
     (results, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (SetParametersResponse(results:), r1)
   }
+
+  fn zero() { default_set_parameters_response() }
 }
 
 pub fn default_set_parameters_response() -> SetParametersResponse {
@@ -937,6 +991,8 @@ impl SetParametersAtomicallyRequest: Cdr.Struct {
     (parameters, r1) = r0.read_list(Cdr.Unbounded, Cdr.read_struct)
     (SetParametersAtomicallyRequest(parameters:), r1)
   }
+
+  fn zero() { default_set_parameters_atomically_request() }
 }
 
 pub fn default_set_parameters_atomically_request() -> SetParametersAtomicallyRequest {
@@ -961,6 +1017,8 @@ impl SetParametersAtomicallyResponse: Cdr.Struct {
     (result, r1) = r0.read_struct()
     (SetParametersAtomicallyResponse(result:), r1)
   }
+
+  fn zero() { default_set_parameters_atomically_response() }
 }
 
 pub fn default_set_parameters_atomically_response() -> SetParametersAtomicallyResponse {

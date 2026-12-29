@@ -307,6 +307,7 @@ ROS concepts map onto Emela's own tools rather than new API:
 | `is_cft_enabled()` | `s.is_filtered()` |
 | `wait_for_message(msg, node, topic, timeout)` | `Task.timeout(ms, \|\| { with s = Subscription[T](topic:, qos:) { s.take() } })`; in `Ros`, `topic.once()` |
 | message queue | none of ours: the QoS history is the only buffer (pull) |
+| `rclcpp_action` server and client | `Rcl.Action.serve` and `Rcl.Action.send` ([actions.md](actions.md)) |
 
 ## QoS and its events
 

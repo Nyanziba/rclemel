@@ -27,7 +27,8 @@ with Process(), Rcl(executor: Events), Node(name: "talker", namespace: "/") {
    Step by step, from `take` to its wake-up (in Japanese): [docs/wait-and-wake.md](docs/wait-and-wake.md).
 
 The API is in [docs/design/usage.md](docs/design/usage.md); the reasons are in
-[docs/design/rationale.md](docs/design/rationale.md).
+[docs/design/rationale.md](docs/design/rationale.md). Actions (`Rcl.Action`, `./run.sh run --
+fib_server` and `fib_client`) are in [docs/design/actions.md](docs/design/actions.md).
 
 ## Topics as values: the Ros layer
 
