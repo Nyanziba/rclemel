@@ -23,7 +23,7 @@ fn ticker_publishes_once_per_period() {
     clock <- Clock
     with Node(name: "ticker", namespace: "/") {
       with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| Ticker.tick_talk(chatter, tick))
           clock.sleep(1600)
           ros.shutdown()
@@ -43,7 +43,7 @@ fn listener_prints_what_it_hears() {
       clock <- Clock
       with TestConsole, Node(name: "listener", namespace: "/") {
         with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| Listener.listen(chatter))
             feed.publish(StringMsg(data: "one"))
             feed.publish(StringMsg(data: "two"))
@@ -62,7 +62,7 @@ fn add_two_ints_answers_a_client() {
   (sum, _) = Rcl.simulate(|| {
     with Node(name: "server", namespace: "/") {
       with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| AddTwoInts.serve_adds(add))
           with Node(name: "client", namespace: "/") {
             with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
@@ -98,7 +98,7 @@ fn fusion_publishes_the_nearest_reading_on_each_tick() {
       with left = Subscription[Int32](topic: "l", qos: q), right = Subscription[Int32](topic: "r", qos: q) {
         with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "out", qos: q) {
           with feed_l = Publisher[Int32](topic: "l", qos: q), feed_r = Publisher[Int32](topic: "r", qos: q) {
-            with tasks = Task.Group {
+            with tasks = Task.Group() {
               tasks.start(|| Fusion.fuse(left, right, tick, out))
               feed_l.publish(Int32(data: 700))
               clock.sleep(150)
@@ -123,13 +123,13 @@ fn a_guard_wakes_its_waiter_and_keeps_early_triggers_as_one() {
     Rcl.simulate(|| {
       clock <- Clock
       st <- State[List[String]]
-      with Node(name: "guarded", namespace: "/"), guard = GuardCondition {
+      with Node(name: "guarded", namespace: "/"), guard = GuardCondition() {
         guard.trigger()
         guard.trigger()
         guard.wait()
         again = Task.timeout(50, || guard.wait())
         st.update(|l| List.append(l, ["second wait returned #{Option.is_some(again)}"]))
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| {
             guard.wait()
             st.update(|l| List.append(l, ["woke"]))
@@ -150,8 +150,8 @@ fn a_wait_on_a_guard_fails_with_shutdown_once_the_context_shuts_down() {
   (ended, _) = Rcl.simulate(|| {
     ros <- Ros
     clock <- Clock
-    with Node(name: "guarded", namespace: "/"), guard = GuardCondition {
-      with tasks = Task.Group {
+    with Node(name: "guarded", namespace: "/"), guard = GuardCondition() {
+      with tasks = Task.Group() {
         tasks.start(|| {
           clock.sleep(10)
           ros.shutdown()

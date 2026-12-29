@@ -120,7 +120,7 @@ fn a_service_call_goes_through_the_trace() {
     Layers.simulate([Trace(tag: "t")], || {
       with Node(name: "server", namespace: "/") {
         with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| AddTwoInts.serve_adds(add))
             with Node(name: "client", namespace: "/") {
               with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {

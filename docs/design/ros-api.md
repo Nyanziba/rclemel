@@ -23,7 +23,7 @@ import Std.Task.{Task}
 const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")   # a topic as a const, Qos.keep_last(10)
 
 pub fn main() {
-  with Process {
+  with Process() {
     Ros.run("emela_turtle", || {
       console <- Console
       qos = Qos.keep_last(10)                               # QoS is a value: bind it, change it
@@ -158,7 +158,7 @@ one reader and one writer. The same name with another QoS is another reader and 
 with Node(name:, namespace: "/") {
   State.run(empty(), || {
     ros <- Rcl.Ros
-    with Task.Group {
+    with Task.Group() {
       {
         body()
         ros.wait_for_shutdown()
@@ -199,7 +199,7 @@ Two tasks that use a topic for the first time at once still open one entity.
 ### Callbacks are tasks
 
 `on`, `every`, `on_lost` and `on_found` start a task in the run's group. The unnamed
-`with Task.Group` provides `TaskGroup` by name. Each `on` opens its own subscription: DDS hands every callback each
+`with Task.Group()` provides `TaskGroup` by name. Each `on` opens its own subscription: DDS hands every callback each
 message its QoS keeps, and no fan-out queue exists in Emela. The task loops `take`, then `f(msg)`,
 then `wait` when nothing is there, as `Rcl.each` does. No callback crosses into C (E5201): C only
 completes the waiting task, as before.
@@ -244,7 +244,7 @@ fn start_calling(f: fn() -> ()) {
 }
 
 fn main() {
-  with Task.Group { start_calling(|| start_one()) }   # E4301: TaskGroup[{}, {}] is not provided
+  with Task.Group() { start_calling(|| start_one()) }   # E4301: TaskGroup[{}, {}] is not provided
 }
 ```
 

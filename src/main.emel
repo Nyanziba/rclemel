@@ -54,7 +54,7 @@ import Std.Process.{Args, Process}
 import Std.Task.{Task}
 
 fn main() {
-  with Process {
+  with Process() {
     args <- Args
     console <- Console
     args.get(0) match {
@@ -110,7 +110,7 @@ fn executor_named(name: Option[String]) -> Executor {
 }
 
 fn listener_on_wait_set() {
-  with Process, Rcl(executor: WaitSet), Node(name: "listener", namespace: "/") {
+  with Process(), Rcl(executor: WaitSet), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       Listener.listen(chatter)
     }
@@ -118,7 +118,7 @@ fn listener_on_wait_set() {
 }
 
 fn ticker_on_wait_set() {
-  with Process, Rcl(executor: WaitSet), Node(name: "ticker", namespace: "/") {
+  with Process(), Rcl(executor: WaitSet), Node(name: "ticker", namespace: "/") {
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(
       period: Duration.milliseconds(500),
     ) {
@@ -128,7 +128,7 @@ fn ticker_on_wait_set() {
 }
 
 fn add_server_on_wait_set() {
-  with Process, Rcl(executor: WaitSet), Node(name: "add_two_ints_server", namespace: "/") {
+  with Process(), Rcl(executor: WaitSet), Node(name: "add_two_ints_server", namespace: "/") {
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](
       name: "add_two_ints",
       qos: Qos.services(),
@@ -140,7 +140,7 @@ fn add_server_on_wait_set() {
 
 ## Waits for a server that never comes; Ctrl-C resolves the wait with Shutdown, handled here.
 fn client_waiting_forever() {
-  with Process, Rcl(executor: Events), Node(name: "patient_client", namespace: "/") {
+  with Process(), Rcl(executor: Events), Node(name: "patient_client", namespace: "/") {
     console <- Console
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](
       name: "nobody_serves_this",
@@ -160,8 +160,8 @@ fn guard_demo(executor: Executor) {
     ros <- Rcl.Ros
     console <- Console
     clock <- Clock
-    with guard = GuardCondition {
-      with tasks = Task.Group {
+    with guard = GuardCondition() {
+      with tasks = Task.Group() {
         tasks.start(|| {
           loop next(n: 1) {
             woke = {

@@ -25,7 +25,7 @@ Full programs in `usage.md`. The essentials:
 
 ```emela
 fn main() {
-  with Process, Rcl(executor: Events), Node(name: "listener", namespace: "/") {
+  with Process(), Rcl(executor: Events), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       Listener.listen(chatter)          # Rcl.each(chatter, |msg| console.print_line(...))
     }
@@ -42,7 +42,7 @@ fn listener_prints_what_it_hears() {
       clock <- Clock
       with TestConsole, Node(name: "listener", namespace: "/") {
         with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| Listener.listen(chatter))
             feed.publish(StringMsg(data: "one"))
             feed.publish(StringMsg(data: "two"))
@@ -167,7 +167,7 @@ time (`use_sim_time`) is a parameter, so it waits too; timers are on the steady 
 15. SIGINT/SIGTERM: handler writes to a self-pipe; the relay thread calls `request_shutdown`, which
     completes every waiter with SHUTDOWN and triggers the wait set's guard condition; a second
     signal restores SIG_DFL and re-raises.
-16. Pinned: Pome `emela = "0.29.1"`; emela.h prototypes and 12.6 semantics; Fast DDS 3.6.3 /
+16. Pinned: Pome `emela = "0.29.3"`; emela.h prototypes and 12.6 semantics; Fast DDS 3.6.3 /
     rmw_fastrtps_cpp 9.4.11 behaviour relied on (setter may call back synchronously; clearing the
     callback takes the listener mutex) is named in rcl_shim.h.
 

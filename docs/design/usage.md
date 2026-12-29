@@ -1,7 +1,7 @@
 # rclemela: ROS 2 as Emela effects
 
 Candidate C ("effects-first"). Every snippet below is copied from the Pome in `rclemela/` and
-passes `emela check` with emela 0.29.1; the tests at the end pass under `emela test` on both the js
+passes `emela check` with emela 0.29.3; the tests at the end pass under `emela test` on both the js
 and the native target without ROS installed.
 
 ```text
@@ -50,7 +50,7 @@ import Std.Console.{Console}
 import Std.Process.{Process}
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "talker", namespace: "/") {
+  with Process(), Rcl(executor: Events), Node(name: "talker", namespace: "/") {
     console <- Console
     clock <- Clock
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
@@ -87,7 +87,7 @@ pub fn listen(chatter: use Subscribe[StringMsg]) {
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "listener", namespace: "/") {
+  with Process(), Rcl(executor: Events), Node(name: "listener", namespace: "/") {
     with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
       listen(chatter)
     }
@@ -125,7 +125,7 @@ pub fn tick_talk(chatter: use Publish[StringMsg], tick: use Tick) {
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "ticker", namespace: "/") {
+  with Process(), Rcl(executor: Events), Node(name: "ticker", namespace: "/") {
     with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
       tick_talk(chatter, tick)
     }
@@ -163,7 +163,7 @@ pub fn ask(add: use Call[AddTwoIntsRequest, AddTwoIntsResponse], a: Int64, b: In
 }
 
 pub fn server_main() {
-  with Process, Rcl(executor: Events), Node(name: "add_two_ints_server", namespace: "/") {
+  with Process(), Rcl(executor: Events), Node(name: "add_two_ints_server", namespace: "/") {
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       serve_adds(add)
     }
@@ -171,7 +171,7 @@ pub fn server_main() {
 }
 
 pub fn client_main() {
-  with Process, Rcl(executor: Events), Node(name: "add_two_ints_client", namespace: "/") {
+  with Process(), Rcl(executor: Events), Node(name: "add_two_ints_client", namespace: "/") {
     console <- Console
     with add = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       ask(add, 2, 3) match {
@@ -197,8 +197,8 @@ every other operation, `trigger()` and `wait()` fail with `Shutdown` once the co
 a loop on them ends with the node.
 
 ```emela
-with guard = GuardCondition {
-  with tasks = Task.Group {
+with guard = GuardCondition() {
+  with tasks = Task.Group() {
     tasks.start(|| {
       guard.wait()
       console.print_line("woken")
@@ -279,7 +279,7 @@ pub fn fuse(
 }
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "fusion", namespace: "/") {
+  with Process(), Rcl(executor: Events), Node(name: "fusion", namespace: "/") {
     sensors = Qos.sensor_data()
     with left = Subscription[Int32](topic: "range/left", qos: sensors), right = Subscription[Int32](topic: "range/right", qos: sensors) {
       with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)) {
@@ -302,7 +302,7 @@ ROS concepts map onto Emela's own tools rather than new API:
 | `rclcpp::shutdown()` | `ros <- Ros` then `ros.shutdown()` |
 | `create_publisher<T>(topic, qos)` | `with p = Publisher[T](topic:, qos:) { ... }` |
 | entity destruction | the end of its `with` |
-| `create_guard_condition()`, `trigger()` | `with g = GuardCondition { ... }`, `g.trigger()`, and `g.wait()` in the waiting task |
+| `create_guard_condition()`, `trigger()` | `with g = GuardCondition() { ... }`, `g.trigger()`, and `g.wait()` in the waiting task |
 | `SubscriptionOptions::content_filter_options` | `with s = FilteredSubscription[T](topic:, qos:, filter: ContentFilter(expression:, parameters:))` |
 | `is_cft_enabled()` | `s.is_filtered()` |
 | `wait_for_message(msg, node, topic, timeout)` | `Task.timeout(ms, \|\| { with s = Subscription[T](topic:, qos:) { s.take() } })`; in `Ros`, `topic.once()` |
@@ -365,8 +365,8 @@ raised with the `Faults` effect.
 Change one `with` item. Nothing else in the program, and nothing in node code, mentions the executor.
 
 ```emela
-with Process, Rcl(executor: Events), Node(name: "ticker", namespace: "/") { ... }   # event-driven
-with Process, Rcl(executor: WaitSet), Node(name: "ticker", namespace: "/") { ... }  # the Emela-native executor
+with Process(), Rcl(executor: Events), Node(name: "ticker", namespace: "/") { ... }   # event-driven
+with Process(), Rcl(executor: WaitSet), Node(name: "ticker", namespace: "/") { ... }  # the Emela-native executor
 ```
 
 - `Events` (event-driven): rmw on-new-data callbacks wake the waiting task directly from the DDS
@@ -515,7 +515,7 @@ import Std.Console.{Console}
 import Std.Process.{Process}
 
 pub fn main() {
-  with Process, Rcl(executor: Events), Node(name: "driver", namespace: "/") {
+  with Process(), Rcl(executor: Events), Node(name: "driver", namespace: "/") {
     console <- Console
     speed = Rcl.param("speed", default: 0.3)          # Float
     waypoints = Rcl.param("waypoints", default: [0])  # List[Int]
@@ -578,7 +578,7 @@ fn ticker_publishes_once_per_period() {
     clock <- Clock
     with Node(name: "ticker", namespace: "/") {
       with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), tick = Timer(period: Duration.milliseconds(500)) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| Ticker.tick_talk(chatter, tick))
           clock.sleep(1600)
           ros.shutdown()
@@ -598,7 +598,7 @@ fn listener_prints_what_it_hears() {
       clock <- Clock
       with TestConsole, Node(name: "listener", namespace: "/") {
         with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)), feed = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| Listener.listen(chatter))
             feed.publish(StringMsg(data: "one"))
             feed.publish(StringMsg(data: "two"))
@@ -617,7 +617,7 @@ fn add_two_ints_answers_a_client() {
   (sum, _) = Rcl.simulate(|| {
     with Node(name: "server", namespace: "/") {
       with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| AddTwoInts.serve_adds(add))
           with Node(name: "client", namespace: "/") {
             with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {

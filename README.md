@@ -5,7 +5,7 @@ the executor is the handler the program opens: `Rcl(executor: Events)`, `Rcl(exe
 `TestRos` in tests.
 
 ```emela
-with Process, Rcl(executor: Events), Node(name: "talker", namespace: "/") {
+with Process(), Rcl(executor: Events), Node(name: "talker", namespace: "/") {
   with chatter = Publisher[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
     chatter.publish(StringMsg(data: "Hello"))
   }
@@ -39,7 +39,7 @@ const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")
 const CMD: Topic[Twist] = Ros.topic("/turtle1/cmd_vel")
 
 pub fn main() {
-  with Process {
+  with Process() {
     Ros.run("emela_turtle", || {
       Ros.every(Duration.milliseconds(100), || CMD.publish(Turtle.steer(POSE.latest())))
       ()
@@ -60,7 +60,7 @@ speaks the rosbridge v2 protocol (JSON over WebSocket) to a `rosbridge_server`, 
 runs in a browser page and talks to native ROS nodes:
 
 ```emela
-with Platform, Rosbridge(url: "ws://localhost:9090", codecs: JsonCodecs.all()), Node(name: "listener", namespace: "/") {
+with Platform(), Rosbridge(url: "ws://localhost:9090", codecs: JsonCodecs.all()), Node(name: "listener", namespace: "/") {
   with chatter = Subscription[StringMsg](topic: "chatter", qos: Qos.keep_last(10)) {
     Listener.listen(chatter)
   }
@@ -83,7 +83,7 @@ It serves the services that `ros2 lifecycle` calls and publishes `~/transition_e
 `LifecyclePublisher` drops what is published unless the node is active.
 
 ```emela
-with Process, Rcl(executor: Events), Node(name: "lc_talker", namespace: "/") {
+with Process(), Rcl(executor: Events), Node(name: "lc_talker", namespace: "/") {
   Lifecycle.run(|_step| Success, || {
     with chatter = LifecyclePublisher[StringMsg](topic: "lifecycle_chatter", qos: Qos.keep_last(10)) {
       ...
@@ -104,7 +104,7 @@ latest samples, with no state in Emela. See
 
 ## Build, run, test
 
-Needs Linux, ROS 2 Lyrical in `/opt/ros/lyrical` (`setup/install_ros2_lyrical.sh`) and Emela 0.29.1
+Needs Linux, ROS 2 Lyrical in `/opt/ros/lyrical` (`setup/install_ros2_lyrical.sh`) and Emela 0.29.3
 in `~/.emela/bin/emela`.
 
 ```sh

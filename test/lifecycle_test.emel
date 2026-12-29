@@ -66,7 +66,7 @@ fn with_node(
     Rcl.simulate(|| {
       ros <- Ros
       with Node(name: "lc", namespace: "/") {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(|| {
             Lifecycle.run(on_transition, || {
               with out = LifecyclePublisher[Int32](topic: "out", qos: Qos.keep_last(100)), tick = Timer(period: Duration.milliseconds(100)) {
@@ -211,7 +211,7 @@ fn get_state_answers_with_the_step_while_it_runs() {
     Success
   }
   (notes, _) = with_node(slow, || {
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       configuring = tasks.start(|| set("configure"))
       clock <- Clock
       clock.sleep(100)
@@ -244,7 +244,7 @@ fn available_transitions_are_those_from_the_current_state() {
   (labels, _) = Rcl.simulate(|| {
     ros <- Ros
     with Node(name: "lc", namespace: "/") {
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         tasks.start(|| Lifecycle.run(|_| Success, || ()))
         with available = Client[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_available_transitions", qos: Qos.services()) {
           available.wait_for_service()
@@ -306,7 +306,7 @@ fn shutdown_ends_the_run_and_interrupts_a_step_and_a_body_that_still_wait() {
       clock <- Clock
       with Node(name: "lc", namespace: "/") {
         Lifecycle.run(stuck, || {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| set("configure") escape { Shutdown -> () })
             clock.sleep(100)
             ros.shutdown()

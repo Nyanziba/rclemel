@@ -100,7 +100,7 @@ fn a_timer_run_lasts_from_its_call_to_the_next() {
     ros <- Ros
     clock <- Clock
     with Node(name: "ticker", namespace: "/") {
-      with tick = Timer(period: Duration.milliseconds(10)), tasks = Task.Group {
+      with tick = Timer(period: Duration.milliseconds(10)), tasks = Task.Group() {
         tasks.start(|| Rcl.every(tick, |_| clock.sleep(3)))
         clock.sleep(25)
         ros.shutdown()
@@ -124,7 +124,7 @@ fn a_service_run_includes_its_response() {
         name: "add_two_ints",
         qos: Qos.services(),
       ) {
-        with tasks = Task.Group {
+        with tasks = Task.Group() {
           tasks.start(
             || Rcl.serve(add, |req| {
               clock.sleep(4)
@@ -161,7 +161,7 @@ fn runs_that_overlap_on_two_topics_are_kept_apart() {
           topic: "b",
           qos: Qos.keep_last(10),
         ) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| Rcl.each(a, |msg| clock.sleep(msg.data)))
             tasks.start(|| Rcl.each(b, |msg| clock.sleep(msg.data)))
             to_a.publish(Int32(data: 10))
@@ -213,7 +213,7 @@ fn handle_each(sleeps: List[Int], f: fn(Int32) -> () uses { Measure, Clock }) ->
       qos: Qos.keep_last(10),
     ) {
       List.each(sleeps, |ms| out.publish(Int32(data: ms)))
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         tasks.start(
           || Rcl.each(sub, |msg| {
             clock.sleep(msg.data)
