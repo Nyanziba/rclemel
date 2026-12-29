@@ -1,0 +1,331 @@
+# The rules of declared parameters, as rclcpp applies them. The reasons and the list results are
+# the ones turtlesim and even_parameters_node (rclcpp, ROS 2 Lyrical) gave for the same requests.
+
+import Rcl.ParamStore
+import Rcl.ParamStore.{Change, Store}
+import Rcl.Params.{
+  Accept,
+  BoolParam,
+  DoubleArrayParam,
+  DoubleParam,
+  IntegerArrayParam,
+  IntegerParam,
+  ParamRejected,
+  ParamValue,
+  Reject,
+  StringParam,
+  Verdict,
+}
+import RclInterfaces
+import RclInterfaces.{
+  FloatingPointRange,
+  IntegerRange,
+  ListParametersResult,
+  Parameter,
+  ParameterDescriptor,
+  ParameterValue,
+  SetParametersResult,
+}
+import Std.Bytes.{Bytes}
+import Std.Map.{Map}
+
+fn plain() -> ParameterDescriptor { RclInterfaces.default_parameter_descriptor() }
+
+fn color_range() -> ParameterDescriptor {
+  ParameterDescriptor(integer_range: [IntegerRange(from_value: 0, to_value: 255, step: 1)], ..plain())
+}
+
+fn declared(entries: List[(String, ParamValue, ParameterDescriptor)]) -> Store fails ParamRejected {
+  List.fold(entries, from: ParamStore.empty(), f: |s, (n, v, d)| {
+    (s2, _) = ParamStore.declare(s, n, v, d)
+    s2
+  })
+}
+
+fn turtlesim() -> Store fails ParamRejected {
+  qos = ParameterDescriptor(read_only: True, ..plain())
+  declared([
+    ("background_b", IntegerParam(255), color_range()),
+    ("background_g", IntegerParam(86), color_range()),
+    ("background_r", IntegerParam(69), color_range()),
+    ("holonomic", BoolParam(False), plain()),
+    ("qos_overrides./parameter_events.publisher.depth", IntegerParam(1000), qos),
+    ("qos_overrides./parameter_events.publisher.durability", StringParam("volatile"), qos),
+    ("qos_overrides./parameter_events.publisher.history", StringParam("keep_last"), qos),
+    ("qos_overrides./parameter_events.publisher.reliability", StringParam("reliable"), qos),
+    ("start_type_description_service", BoolParam(True), qos),
+    ("use_sim_time", BoolParam(False), plain()),
+  ])
+}
+
+fn refusal(s: Store, values: List[(String, ParamValue)]) -> Option[String] {
+  {
+    ParamStore.set(s, values)
+    None
+  } escape {
+    ParamRejected(reason:) -> Some(reason)
+  }
+}
+
+fn set_one(name: String, v: ParamValue) -> Parameter { ParamStore.parameter_message(name, v) }
+
+@test
+fn a_declaration_fills_in_the_descriptor_and_reports_a_new_parameter() {
+  (s, change) = ParamStore.declare(ParamStore.empty(), "background_r", IntegerParam(69), color_range())
+  assert change == Change(new: [("background_r", IntegerParam(69))], changed: [])
+  assert List.map(ParamStore.describe(s, ["background_r"]), |d| (d.name, d.type_, d.integer_range)) == [
+    ("background_r", 2, [IntegerRange(from_value: 0, to_value: 255, step: 1)]),
+  ]
+  (s2, again) = ParamStore.declare(s, "background_r", IntegerParam(1), color_range())
+  assert again == Change(new: [], changed: [])
+  assert ParamStore.get(s2, "background_r") == Some(IntegerParam(69))
+}
+
+@test
+fn a_set_is_refused_with_rclcpp_reasons() {
+  s = turtlesim()
+  assert refusal(s, [("background_r", IntegerParam(300))]) == Some(
+    "Parameter {background_r} doesn't comply with integer range.",
+  )
+  assert refusal(s, [("background_r", DoubleParam(3.5))]) == Some(
+    "Wrong parameter type, parameter {background_r} is of type {integer}, setting it to {double} is not allowed.",
+  )
+  assert refusal(s, [("holonomic", IntegerArrayParam([1, 2]))]) == Some(
+    "Wrong parameter type, parameter {holonomic} is of type {bool}, setting it to {integer_array} is not allowed.",
+  )
+  assert refusal(s, [("nope", IntegerParam(1))]) == Some("parameter 'nope' cannot be set because it was not declared")
+  assert refusal(s, [("qos_overrides./parameter_events.publisher.depth", IntegerParam(5))]) == Some(
+    "parameter 'qos_overrides./parameter_events.publisher.depth' cannot be set because it is read-only",
+  )
+  assert refusal(s, [("background_r", IntegerParam(100))]) == None
+}
+
+@test
+fn ranges_pass_their_bounds_and_follow_the_step_from_the_lower_bound() {
+  evens = ParameterDescriptor(integer_range: [IntegerRange(from_value: 1, to_value: 9, step: 2)], ..plain())
+  quarters = ParameterDescriptor(
+    floating_point_range: [FloatingPointRange(from_value: 0.0, to_value: 1.0, step: 0.25)],
+    ..plain(),
+  )
+  s = declared([("odd", IntegerParam(1), evens), ("q", DoubleParam(0.0), quarters)])
+  assert refusal(s, [("odd", IntegerParam(5))]) == None
+  assert refusal(s, [("odd", IntegerParam(9))]) == None
+  assert refusal(s, [("odd", IntegerParam(4))]) == Some("Parameter {odd} doesn't comply with integer range.")
+  assert refusal(s, [("q", DoubleParam(0.75))]) == None
+  assert refusal(s, [("q", DoubleParam(1.0))]) == None
+  assert refusal(s, [("q", DoubleParam(0.3))]) == Some("Parameter {q} doesn't comply with floating point range.")
+  assert refusal(s, [("q", DoubleParam(1.5))]) == Some("Parameter {q} doesn't comply with floating point range.")
+}
+
+@test
+fn a_huge_or_not_a_number_double_is_refused_by_the_range() {
+  fine = ParameterDescriptor(
+    floating_point_range: [FloatingPointRange(from_value: 0.0, to_value: 1000000000.0, step: 0.001)],
+    ..plain(),
+  )
+  quarters = ParameterDescriptor(
+    floating_point_range: [FloatingPointRange(from_value: 0.0, to_value: 1.0, step: 0.25)],
+    ..plain(),
+  )
+  s = declared([("fine", DoubleParam(0.0), fine), ("q", DoubleParam(0.0), quarters)])
+  assert refusal(s, [("fine", DoubleParam(3000000.0))]) == None
+  assert refusal(s, [("fine", DoubleParam(3000000.0005))]) == Some("Parameter {fine} doesn't comply with floating point range.")
+  assert refusal(s, [("q", DoubleParam(1000000000.0))]) == Some("Parameter {q} doesn't comply with floating point range.")
+  nan = 0.0 / 0.0
+  assert refusal(s, [("q", DoubleParam(nan))]) == Some("Parameter {q} doesn't comply with floating point range.")
+  infinity = 1.0 / 0.0
+  assert refusal(s, [("q", DoubleParam(infinity))]) == Some("Parameter {q} doesn't comply with floating point range.")
+  assert refusal(s, [("q", DoubleParam(0.0 - infinity))]) == Some("Parameter {q} doesn't comply with floating point range.")
+}
+
+@test
+fn each_item_of_an_array_must_be_in_the_range() {
+  gains = ParameterDescriptor(floating_point_range: [FloatingPointRange(from_value: 0.0, to_value: 2.0, step: 0.0)], ..plain())
+  counts = ParameterDescriptor(integer_range: [IntegerRange(from_value: 0, to_value: 10, step: 0)], ..plain())
+  s = declared([("gains", DoubleArrayParam([1.0]), gains), ("counts", IntegerArrayParam([1]), counts)])
+  assert refusal(s, [("gains", DoubleArrayParam([0.5, 2.0]))]) == None
+  assert refusal(s, [("gains", DoubleArrayParam([0.5, 3.0]))]) == Some("Parameter {gains} doesn't comply with floating point range.")
+  assert refusal(s, [("counts", IntegerArrayParam([99]))]) == Some("Parameter {counts} doesn't comply with integer range.")
+}
+
+@test
+fn declaring_again_keeps_the_value_and_refuses_another_descriptor() {
+  s = declared([("speed", DoubleParam(0.3), plain())])
+  (_, same) = ParamStore.declare(s, "speed", DoubleParam(0.9), plain())
+  assert same == Change(new: [], changed: [])
+  refused = {
+    ParamStore.declare(s, "speed", DoubleParam(0.3), ParameterDescriptor(read_only: True, ..plain()))
+    None
+  } escape {
+    ParamRejected(reason:) -> Some(reason)
+  }
+  assert refused == Some("parameter 'speed' is already declared with another descriptor")
+}
+
+@test
+fn a_declaration_outside_the_range_declares_nothing() {
+  refused = {
+    ParamStore.declare(ParamStore.empty(), "background_r", IntegerParam(300), color_range())
+    None
+  } escape {
+    ParamRejected(reason:) -> Some(reason)
+  }
+  assert refused == Some("Parameter {background_r} doesn't comply with integer range.")
+}
+
+@test
+fn dynamic_typing_lets_a_set_change_the_type() {
+  s = declared([("any", IntegerParam(1), ParameterDescriptor(dynamic_typing: True, ..plain()))])
+  (s2, change) = ParamStore.set(s, [("any", StringParam("one"))])
+  assert change == Change(new: [], changed: [("any", StringParam("one"))])
+  assert ParamStore.get(s2, "any") == Some(StringParam("one"))
+  assert Bytes.to_list(ParamStore.types(s2, ["any"])) == [4]
+  assert List.map(ParamStore.describe(s2, ["any"]), |d| d.type_) == [4]
+}
+
+fn only_even(values: List[(String, ParamValue)], _current: Map[String, ParamValue]) -> Verdict {
+  odd = List.any(values, |(_, v)| {
+    v match {
+      IntegerParam(n) -> n % 2 != 0
+      _ -> False
+    }
+  })
+  if odd { Reject(reason: "only even integers can be set") } else { Accept }
+}
+
+@test
+fn a_check_refuses_declarations_and_sets_after_it_is_added() {
+  s = ParamStore.add_check(declared([("param1", IntegerParam(3), plain())]), only_even)
+  assert refusal(s, [("param1", IntegerParam(3))]) == Some("only even integers can be set")
+  assert refusal(s, [("param1", IntegerParam(4))]) == None
+  refused = {
+    ParamStore.declare(s, "param2", IntegerParam(5), plain())
+    None
+  } escape {
+    ParamRejected(reason:) -> Some(reason)
+  }
+  assert refused == Some("only even integers can be set")
+}
+
+@test
+fn set_parameters_sets_each_on_its_own_and_atomically_all_or_none() {
+  s = turtlesim()
+  (s2, results, changes) = ParamStore.set_each(
+    s,
+    [set_one("background_g", IntegerParam(10)), set_one("nope", IntegerParam(1)), set_one("background_b", IntegerParam(20))],
+  )
+  assert results == [
+    SetParametersResult(successful: True, reason: ""),
+    SetParametersResult(successful: False, reason: "parameter 'nope' cannot be set because it was not declared"),
+    SetParametersResult(successful: True, reason: ""),
+  ]
+  assert changes == [
+    Change(new: [], changed: [("background_g", IntegerParam(10))]),
+    Change(new: [], changed: [("background_b", IntegerParam(20))]),
+  ]
+  (s3, refused, none) = ParamStore.set_atomically(
+    s2,
+    [set_one("background_g", IntegerParam(11)), set_one("background_b", IntegerParam(999))],
+  )
+  assert refused == SetParametersResult(successful: False, reason: "Parameter {background_b} doesn't comply with integer range.")
+  assert none == Change(new: [], changed: [])
+  assert ParamStore.get(s3, "background_g") == Some(IntegerParam(10))
+  (s4, done, both) = ParamStore.set_atomically(
+    s3,
+    [set_one("background_g", IntegerParam(12)), set_one("background_b", IntegerParam(13))],
+  )
+  assert done == SetParametersResult(successful: True, reason: "")
+  assert both == Change(new: [], changed: [("background_g", IntegerParam(12)), ("background_b", IntegerParam(13))])
+  assert ParamStore.get(s4, "background_b") == Some(IntegerParam(13))
+}
+
+fn atomic_reason(s: Store, params: List[Parameter]) -> String {
+  (_, result, _) = ParamStore.set_atomically(s, params)
+  result.reason
+}
+
+@test
+fn a_batch_is_checked_name_by_name_first_as_rclcpp_checks_it() {
+  s = turtlesim()
+  depth = "qos_overrides./parameter_events.publisher.depth"
+  assert atomic_reason(s, [set_one("background_r", StringParam("x")), set_one("nope", StringParam("y"))]) == (
+    "One or more parameters were not declared before setting"
+  )
+  assert atomic_reason(s, [set_one("background_r", StringParam("x")), set_one(depth, IntegerParam(5))]) == (
+    "parameter '#{depth}' cannot be set because it is read-only"
+  )
+  assert atomic_reason(s, [set_one(depth, IntegerParam(5)), set_one("nope", IntegerParam(1))]) == (
+    "parameter '#{depth}' cannot be set because it is read-only"
+  )
+  assert atomic_reason(s, [set_one("nope", IntegerParam(1)), set_one("", IntegerParam(1))]) == (
+    "One or more parameters were not declared before setting"
+  )
+  unset = Parameter(name: depth, value: RclInterfaces.default_parameter_value())
+  assert atomic_reason(s, [unset]) == "parameter '#{depth}' cannot be set because it is read-only"
+  assert atomic_reason(s, []) == (
+    "parameter list cannot be empty, this might be due to pre_set_parameters_callback modifying the original parameters list."
+  )
+  (_, results, _) = ParamStore.set_each(
+    s,
+    [set_one("", IntegerParam(1)), Parameter(name: "background_r", value: ParameterValue(type_: 11, ..RclInterfaces.default_parameter_value()))],
+  )
+  assert List.map(results, |r| r.reason) == ["parameter name must not be empty", "Unknown type: 11"]
+}
+
+@test
+fn a_check_sees_the_current_values_too() {
+  ordered = |values: List[(String, ParamValue)], current: Map[String, ParamValue]| {
+    get = |n: String| Option.or(List.find(values, |(k, _)| k == n) |> Option.map(|(_, v)| v), Option.or(Map.get(current, n), IntegerParam(0)))
+    (get("min"), get("max")) match {
+      (IntegerParam(lo), IntegerParam(hi)) where lo > hi -> Reject(reason: "min must not exceed max")
+      _ -> Accept
+    }
+  }
+  s = ParamStore.add_check(declared([("min", IntegerParam(1), plain()), ("max", IntegerParam(5), plain())]), ordered)
+  assert refusal(s, [("min", IntegerParam(9))]) == Some("min must not exceed max")
+  assert refusal(s, [("min", IntegerParam(9)), ("max", IntegerParam(10))]) == None
+}
+
+@test
+fn unsetting_and_byte_arrays_are_refused_over_the_services() {
+  s = turtlesim()
+  unset = Parameter(name: "holonomic", value: RclInterfaces.default_parameter_value())
+  (_, results, _) = ParamStore.set_each(s, [unset])
+  assert results == [SetParametersResult(successful: False, reason: "cannot undeclare a statically typed parameter")]
+  (_, unknown, _) = ParamStore.set_each(s, [Parameter(name: "nope", value: RclInterfaces.default_parameter_value())])
+  assert unknown == [
+    SetParametersResult(successful: False, reason: "parameter 'nope' cannot be set because it was not declared"),
+  ]
+}
+
+@test
+fn get_describe_and_types_answer_nothing_if_one_name_is_not_declared() {
+  s = turtlesim()
+  assert ParamStore.get_values(s, ["background_r", "nope"]) == []
+  assert ParamStore.describe(s, ["background_r", "nope"]) == []
+  assert Bytes.is_empty(ParamStore.types(s, ["background_r", "nope", "holonomic"]))
+  assert List.map(ParamStore.get_values(s, ["background_r", "holonomic"]), |v| v.type_) == [2, 1]
+  assert Bytes.to_list(ParamStore.types(s, ["background_r", "holonomic"])) == [2, 1]
+}
+
+@test
+fn list_follows_prefixes_and_depth_as_rclcpp_does() {
+  s = turtlesim()
+  qos = [
+    "qos_overrides./parameter_events.publisher.depth",
+    "qos_overrides./parameter_events.publisher.durability",
+    "qos_overrides./parameter_events.publisher.history",
+    "qos_overrides./parameter_events.publisher.reliability",
+  ]
+  publisher = ["qos_overrides./parameter_events.publisher"]
+  all = ParamStore.list(s, [], 0)
+  assert List.length(all.names) == 10
+  assert all.prefixes == publisher
+  assert ParamStore.list(s, [], 1) == ListParametersResult(
+    names: ["background_b", "background_g", "background_r", "holonomic", "start_type_description_service", "use_sim_time"],
+    prefixes: [],
+  )
+  assert ParamStore.list(s, ["qos_overrides"], 1) == ListParametersResult(names: [], prefixes: [])
+  assert ParamStore.list(s, ["qos_overrides"], 3) == ListParametersResult(names: qos, prefixes: publisher)
+  assert ParamStore.list(s, ["qos_overrides./parameter_events"], 0) == ListParametersResult(names: qos, prefixes: publisher)
+}

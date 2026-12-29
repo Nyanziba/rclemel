@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(ref_tune CXX)
+find_package(rclcpp REQUIRED)
+add_executable(ref_tune ref_tune.cpp)
+target_link_libraries(ref_tune rclcpp::rclcpp)

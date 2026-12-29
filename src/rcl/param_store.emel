@@ -1,0 +1,374 @@
+# The parameters a node has declared, and the rules rclcpp applies when one is declared or set.
+# Pure: `Rcl.with_parameters` keeps a Store in `State`, serves the six parameter services from it
+# (the functions below that take and give rcl_interfaces messages), and publishes each `Change` on
+# `/parameter_events`.
+#
+# A set is checked in rclcpp's order: each name is not empty, declared and not read-only, none asks
+# to be undeclared, each value has the declared type (unless the descriptor allows dynamic typing) and is
+# in the descriptor's range, then the checks of `add_check` see the values. A set of several values
+# is all or nothing.
+
+import Std.Bytes.{Bytes}
+import Std.Map.{Map}
+import Rcl.Params.{
+  BoolArrayParam,
+  BoolParam,
+  DoubleArrayParam,
+  DoubleParam,
+  IntegerArrayParam,
+  IntegerParam,
+  ParamRejected,
+  ParamValue,
+  Reject,
+  StringArrayParam,
+  StringParam,
+  Verdict,
+}
+import RclInterfaces
+import RclInterfaces.{
+  FloatingPointRange,
+  IntegerRange,
+  ListParametersResult,
+  Parameter,
+  ParameterDescriptor,
+  ParameterValue,
+  SetParametersResult,
+}
+
+type Declared(value: ParamValue, descriptor: ParameterDescriptor)
+
+pub opaque type Store(
+  declared: Map[String, Declared],
+  checks: List[fn(List[(String, ParamValue)], Map[String, ParamValue]) -> Verdict],
+)
+
+## What a declaration or a set changed, for `/parameter_events`.
+pub type Change(new: List[(String, ParamValue)], changed: List[(String, ParamValue)]) derive Eq, Show
+
+## What a set over the services asks for one parameter. `ParamValue` has no byte arrays, and
+## rclemel does not undeclare parameters; both are refused, at the step where rclcpp would act on them.
+enum Wanted {
+  Value(ParamValue)
+  ## ParameterType NOT_SET: undeclare the parameter (`ros2 param delete`).
+  Unset
+  ByteArray
+}
+  derive Eq
+
+pub fn empty() -> Store { Store(declared: Map.empty(), checks: []) }
+
+pub fn get(s: Store, name: String) -> Option[ParamValue] {
+  Map.get(s.declared, name) |> Option.map(|d| d.value)
+}
+
+## Adds a check that every later declaration and set must pass. It sees the values about to be set
+## and the current values of every declared parameter.
+pub fn add_check(
+  s: Store,
+  check: fn(List[(String, ParamValue)], Map[String, ParamValue]) -> Verdict fails {} uses {},
+) -> Store {
+  Store(checks: List.append(s.checks, [check]), ..s)
+}
+
+## Declares `name` with `value`. The descriptor's `name` and `type_` become the parameter's. Fails if
+## `value` is outside the descriptor's range or a check refuses it. Declaring a declared name again
+## changes nothing, and fails if the descriptor differs.
+pub fn declare(s: Store, name: String, value: ParamValue, descriptor: ParameterDescriptor) -> (Store, Change)
+  fails ParamRejected {
+  Map.get(s.declared, name) match {
+    Some(d) -> {
+      if ParameterDescriptor(name:, type_: d.descriptor.type_, ..descriptor) != d.descriptor {
+        fail ParamRejected(reason: "parameter '#{name}' is already declared with another descriptor")
+      }
+      (s, no_change())
+    }
+    None -> {
+      d = ParameterDescriptor(name:, type_: type_code(value), ..descriptor)
+      refuse(range_reason(d, value))
+      run_checks(s, [(name, value)])
+      (Store(declared: Map.insert(s.declared, name, Declared(value:, descriptor: d)), ..s), Change(new: [(name, value)], changed: []))
+    }
+  }
+}
+
+## Sets the declared parameters in `values`, all of them or none.
+pub fn set(s: Store, values: List[(String, ParamValue)]) -> (Store, Change) fails ParamRejected {
+  apply(s, List.map(values, |(n, v)| (n, Value(v))), False)
+}
+
+## `atomic` picks rclcpp's reason for an undeclared name: `set_parameters_atomically` does not name it.
+fn apply(s: Store, wanted: List[(String, Wanted)], atomic: Bool) -> (Store, Change) fails ParamRejected {
+  entries = List.map(wanted, |(n, w)| {
+    if n == "" { fail ParamRejected(reason: "parameter name must not be empty") }
+    d = Map.get(s.declared, n) match {
+      Some(found) -> found.descriptor
+      None where atomic -> fail ParamRejected(reason: "One or more parameters were not declared before setting")
+      None -> fail ParamRejected(reason: "parameter '#{n}' cannot be set because it was not declared")
+    }
+    if d.read_only { fail ParamRejected(reason: "parameter '#{n}' cannot be set because it is read-only") }
+    (n, w, d)
+  })
+  List.each(entries, |(_, w, d)| {
+    if w == Unset {
+      fail ParamRejected(reason: if d.dynamic_typing { "rclemel cannot undeclare a parameter" } else { "cannot undeclare a statically typed parameter" })
+    }
+  })
+  values = List.map(entries, |(n, w, d)| {
+    w match {
+      Value(v) -> {
+        if !d.dynamic_typing && d.type_ != type_code(v) { fail ParamRejected(reason: wrong_type(n, d.type_, type_code(v))) }
+        refuse(range_reason(d, v))
+        (n, v)
+      }
+      _ -> {
+        if d.dynamic_typing { fail ParamRejected(reason: "rclemel has no byte array parameters") }
+        fail ParamRejected(reason: wrong_type(n, d.type_, 5))
+      }
+    }
+  })
+  run_checks(s, values)
+  declared = List.fold(values, from: s.declared, f: |m, (name, value)| {
+    Map.get(m, name) match {
+      Some(d) -> Map.insert(m, name, Declared(value:, descriptor: ParameterDescriptor(type_: type_code(value), ..d.descriptor)))
+      None -> m
+    }
+  })
+  (Store(declared:, ..s), Change(new: [], changed: values))
+}
+
+fn wrong_type(name: String, declared: Int, given: Int) -> String {
+  "Wrong parameter type, parameter {#{name}} is of type {#{type_label(declared)}}, setting it to {#{type_label(given)}} is not allowed."
+}
+
+fn no_change() -> Change { Change(new: [], changed: []) }
+
+fn refuse(reason: Option[String]) -> () fails ParamRejected {
+  reason match {
+    Some(r) -> fail ParamRejected(reason: r)
+    None -> ()
+  }
+}
+
+fn run_checks(s: Store, values: List[(String, ParamValue)]) -> () fails ParamRejected {
+  current = Map.map_values(s.declared, |d: Declared| d.value)
+  List.each(s.checks, |check| {
+    check(values, current) match {
+      Reject(reason:) -> fail ParamRejected(reason:)
+      _ -> ()
+    }
+  })
+}
+
+# rclcpp checks an integer or a double, and each item of an integer or double array, against the
+# first range of its type. The bounds always pass, and a step counts from `from_value`.
+fn range_reason(d: ParameterDescriptor, value: ParamValue) -> Option[String] {
+  ints = |ns: List[Int64]| List.head(d.integer_range) |> Option.and_then(|r| {
+    if List.all(ns, |n| in_integer_range(r, n)) { None } else { Some("Parameter {#{d.name}} doesn't comply with integer range.") }
+  })
+  floats = |xs: List[Float]| List.head(d.floating_point_range) |> Option.and_then(|r| {
+    if List.all(xs, |x| in_floating_point_range(r, x)) { None } else { Some("Parameter {#{d.name}} doesn't comply with floating point range.") }
+  })
+  value match {
+    IntegerParam(n) -> ints([n])
+    IntegerArrayParam(ns) -> ints(ns)
+    DoubleParam(x) -> floats([x])
+    DoubleArrayParam(xs) -> floats(xs)
+    _ -> None
+  }
+}
+
+fn in_integer_range(r: IntegerRange, n: Int64) -> Bool {
+  n == r.from_value || n == r.to_value || (
+    n >= r.from_value && n <= r.to_value && (r.step == 0 || (n - r.from_value) % r.step == 0)
+  )
+}
+
+# The step is tested in Float: `Float.round` gives a 32-bit Int, which a fine step overflows.
+fn in_floating_point_range(r: FloatingPointRange, x: Float) -> Bool {
+  nearly_equal(x, r.from_value) || nearly_equal(x, r.to_value) || (
+    x >= r.from_value && x <= r.to_value && (
+      r.step == 0.0 || nearly_equal(x, r.from_value + whole((x - r.from_value) / r.step) * r.step)
+    )
+  )
+}
+
+## The whole number nearest to `q` (a tie goes to the even one). From 2^52 up, every Float is whole.
+fn whole(q: Float) -> Float {
+  big = 4503599627370496.0
+  if Float.abs(q) >= big { q } else if q >= 0.0 { (q + big) - big } else { (q - big) + big }
+}
+
+## rclcpp's `__are_doubles_equal`: within 100 ULP of the pair's magnitude, and exactly equal when
+## either is infinite or NaN, so that no range takes an infinity.
+fn nearly_equal(x: Float, y: Float) -> Bool {
+  if finite(x) && finite(y) { Float.abs(x - y) <= 2.220446049250313e-16 * Float.abs(x + y) * 100.0 } else { x == y }
+}
+
+fn finite(x: Float) -> Bool { x - x == 0.0 }
+
+# ---- The parameter services ----
+
+## `get_parameters`: the values in order; none at all if a name is not declared, as rclcpp answers.
+pub fn get_values(s: Store, names: List[String]) -> List[ParameterValue] {
+  all_declared(s, names, |d| to_message(d.value))
+}
+
+## `describe_parameters`: the descriptors in order; none at all if a name is not declared.
+pub fn describe(s: Store, names: List[String]) -> List[ParameterDescriptor] {
+  all_declared(s, names, |d| d.descriptor)
+}
+
+## `get_parameter_types`: the ParameterType codes in order; none at all if a name is not declared.
+pub fn types(s: Store, names: List[String]) -> Bytes {
+  codes = all_declared(s, names, |d| d.descriptor.type_)
+  Option.or(Bytes.from_list(codes), Bytes.empty())
+}
+
+fn all_declared[A](s: Store, names: List[String], f: fn(Declared) -> A) -> List[A] {
+  found = List.filter_map(names, |n| Map.get(s.declared, n))
+  if List.length(found) == List.length(names) { List.map(found, f) } else { [] }
+}
+
+## `list_parameters`, as rclcpp lists them: with no prefixes, the names with fewer than `depth` dots
+## (every name when `depth` is 0); with prefixes, each prefix itself and the names under `prefix.`
+## whose rest has fewer than `depth` dots. `prefixes` of the result are the names up to their last dot.
+pub fn list(s: Store, prefixes: List[String], depth: Int64) -> ListParametersResult {
+  shallow = |rest: String| depth == 0 || Int64.from_int(dots(rest)) < depth
+  wanted = |name: String| {
+    if List.is_empty(prefixes) {
+      shallow(name)
+    } else {
+      List.any(prefixes, |p| {
+        name == p || (String.starts_with(name, "#{p}.") && shallow(rest_after(name, p)))
+      })
+    }
+  }
+  names = Map.keys(s.declared) |> List.filter(wanted)
+  parents = List.fold(names, from: [], f: |acc, name| {
+    parts = String.split(name, ".")
+    if List.length(parts) < 2 {
+      acc
+    } else {
+      parent = String.join(List.take(parts, List.length(parts) - 1), ".")
+      if List.any(acc, |p| p == parent) { acc } else { List.append(acc, [parent]) }
+    }
+  })
+  ListParametersResult(names:, prefixes: parents)
+}
+
+fn dots(s: String) -> Int { List.length(String.split(s, ".")) - 1 }
+
+fn rest_after(name: String, prefix: String) -> String {
+  String.join(List.drop(String.split(name, "."), dots(prefix) + 1), ".")
+}
+
+## `set_parameters`: each parameter on its own, as rclcpp sets them; a result and a change for each.
+pub fn set_each(s: Store, params: List[Parameter]) -> (Store, List[SetParametersResult], List[Change]) {
+  (store, results, changes) = List.fold(params, from: (s, [], []), f: |(st, rs, cs), p| {
+    {
+      (st2, change) = apply(st, [(p.name, wanted(p.value))], False)
+      (st2, [ok(), ..rs], [change, ..cs])
+    } escape {
+      ParamRejected(reason:) -> (st, [refused(reason), ..rs], cs)
+    }
+  })
+  (store, List.reverse(results), List.reverse(changes))
+}
+
+## `set_parameters_atomically`: all of them or none.
+pub fn set_atomically(s: Store, params: List[Parameter]) -> (Store, SetParametersResult, Change) {
+  {
+    if List.is_empty(params) {
+      fail ParamRejected(
+        reason: "parameter list cannot be empty, this might be due to pre_set_parameters_callback modifying the original parameters list.",
+      )
+    }
+    asked = List.map(params, |p| (p.name, wanted(p.value)))
+    (st, change) = apply(s, asked, True)
+    (st, ok(), change)
+  } escape {
+    ParamRejected(reason:) -> (s, refused(reason), no_change())
+  }
+}
+
+fn ok() -> SetParametersResult { SetParametersResult(successful: True, reason: "") }
+
+fn refused(reason: String) -> SetParametersResult { SetParametersResult(successful: False, reason:) }
+
+## What a ParameterValue asks for; an unknown type is refused at once, as rclcpp refuses to read it.
+fn wanted(m: ParameterValue) -> Wanted fails ParamRejected {
+  from_value_message(m) match {
+    Some(v) -> Value(v)
+    None where m.type_ == 0 -> Unset
+    None where m.type_ == 5 -> ByteArray
+    None -> fail ParamRejected(reason: "Unknown type: #{m.type_}")
+  }
+}
+
+# ---- rcl_interfaces/msg/ParameterValue ----
+
+pub fn type_code(v: ParamValue) -> Int {
+  v match {
+    BoolParam(_) -> 1
+    IntegerParam(_) -> 2
+    DoubleParam(_) -> 3
+    StringParam(_) -> 4
+    BoolArrayParam(_) -> 6
+    IntegerArrayParam(_) -> 7
+    DoubleArrayParam(_) -> 8
+    StringArrayParam(_) -> 9
+  }
+}
+
+## rclcpp's name of a ParameterType, as its messages print it.
+fn type_label(code: Int) -> String {
+  Option.or(
+    List.get(
+      [
+        "not set",
+        "bool",
+        "integer",
+        "double",
+        "string",
+        "byte_array",
+        "bool_array",
+        "integer_array",
+        "double_array",
+        "string_array",
+      ],
+      code,
+    ),
+    "unknown",
+  )
+}
+
+pub fn to_message(v: ParamValue) -> ParameterValue {
+  m = ParameterValue(type_: type_code(v), ..RclInterfaces.default_parameter_value())
+  v match {
+    BoolParam(b) -> ParameterValue(bool_value: b, ..m)
+    IntegerParam(n) -> ParameterValue(integer_value: n, ..m)
+    DoubleParam(x) -> ParameterValue(double_value: x, ..m)
+    StringParam(t) -> ParameterValue(string_value: t, ..m)
+    BoolArrayParam(bs) -> ParameterValue(bool_array_value: bs, ..m)
+    IntegerArrayParam(ns) -> ParameterValue(integer_array_value: ns, ..m)
+    DoubleArrayParam(xs) -> ParameterValue(double_array_value: xs, ..m)
+    StringArrayParam(ts) -> ParameterValue(string_array_value: ts, ..m)
+  }
+}
+
+## The value a message holds; None for NOT_SET, byte arrays and unknown types.
+pub fn from_value_message(m: ParameterValue) -> Option[ParamValue] {
+  m.type_ match {
+    1 -> Some(BoolParam(m.bool_value))
+    2 -> Some(IntegerParam(m.integer_value))
+    3 -> Some(DoubleParam(m.double_value))
+    4 -> Some(StringParam(m.string_value))
+    6 -> Some(BoolArrayParam(m.bool_array_value))
+    7 -> Some(IntegerArrayParam(m.integer_array_value))
+    8 -> Some(DoubleArrayParam(m.double_array_value))
+    9 -> Some(StringArrayParam(m.string_array_value))
+    _ -> None
+  }
+}
+
+pub fn parameter_message(name: String, v: ParamValue) -> Parameter { Parameter(name:, value: to_message(v)) }
