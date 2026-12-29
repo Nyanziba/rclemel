@@ -2,6 +2,7 @@
 # simulated graph routing by the names it resolves.
 
 import Examples.NameCases
+import Rcl.Names.{InvalidName}
 import Rcl.{Node, NodeScope, Publisher, Ros, RclError, Subscription}
 import Rcl.Qos
 import Rcl.Sim
@@ -18,6 +19,16 @@ fn names_resolve_as_rcl_resolves_them() {
 fn nodes_are_named_as_rcl_names_them() {
   misses = List.filter(NameCases.nodes(), |c| NameCases.node_by_names(c) != c.expected)
   assert misses == []
+}
+
+@test
+fn digits_can_follow_a_letter_but_cannot_start_a_segment() {
+  node = Names.node_name([], "AZaz09_", "/")
+  assert Names.expand("AZaz09_", node) == "/AZaz09_"
+  ["a/0x", "a/9x"].each(|name| {
+    expanded = Some(Names.expand(name, node)) escape { InvalidName(..) -> None }
+    assert expanded == None
+  })
 }
 
 fn say(text: String) -> StringMsg { StringMsg(data: text) }

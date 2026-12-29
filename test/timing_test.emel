@@ -74,6 +74,16 @@ fn runs_within_a_period_are_published_together() {
 }
 
 @test
+fn a_run_ending_at_the_period_boundary_starts_a_fresh_batch() {
+  stats = published(Timed(topic: TOPIC, period_ms: 10), || handle_each([7, 3, 10], |_| ()))
+  assert stats
+    == [
+      ["scan/scan 2 5000000 7000000 3000000"],
+      ["scan/scan 1 10000000 10000000 10000000"],
+    ]
+}
+
+@test
 fn nested_spans_are_named_by_their_path() {
   stats = published(Timed(topic: TOPIC, period_ms: 0), || {
     clock <- Clock

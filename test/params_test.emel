@@ -3,6 +3,7 @@
 import Examples.ParamEcho
 import Examples.ParamEcho.{Settings}
 import Ros
+import Rcl.Cdr
 import Rcl.{Node, NodeScope}
 import Rcl.Params
 import Rcl.Params.{ParamType}
@@ -144,4 +145,29 @@ fn an_int_read_fails_on_a_value_beyond_32_bits_and_an_int64_read_takes_it() {
   assert narrow == None
   small: Int = ParamType.from_param("n", IntegerParam(-7))
   assert small == -7
+}
+
+@test
+fn int_parameters_include_both_limits_and_refuse_their_neighbours() {
+  low: Int = ParamType.from_param("n", IntegerParam(-2147483648))
+  high: Int = ParamType.from_param("n", IntegerParam(2147483647))
+  assert Int64.from_int(low) == -2147483648
+  assert high == 2147483647
+  [IntegerParam(-2147483649), IntegerParam(2147483648)].each(|value| {
+    result = {
+      n: Int = ParamType.from_param("n", value)
+      Some(n)
+    } escape {
+      ParamTypeMismatch(..) -> None
+    }
+    assert result == None
+  })
+}
+
+@test
+fn a_launch_section_decodes_its_node_and_boolean_override() {
+  # One section, one entry, ParameterType 1 (bool).
+  cdr = Cdr.writer().write_string("/n").write_i32(1).write_string("/**").write_i32(1)
+    .write_string("debug").write_i32(1).write_bool(True).finish()
+  assert Params.decode(cdr) == ("/n", [Section(node: "/**", values: [("debug", BoolParam(True))])])
 }
