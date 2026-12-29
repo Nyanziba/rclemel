@@ -431,6 +431,7 @@ to the `Port` outside it, so it sees every publish, take, request and timer of e
 - `trace` forwards each operation, then writes it to stderr as `[tag] ...`. The tag defaults to
   `trace`.
 - `timing` measures handler runs and spans, and publishes the stats (next section).
+- `faults` drops, duplicates and delays what the process receives (below).
 - An unknown executor, layer or key fails with `UnknownExecutor(name:)`, `UnknownLayer(name:)` or
   `UnknownField(name:, of:)` before the context opens. A layer that is not an object with one key
   fails with `DecodeError`.
@@ -502,6 +503,36 @@ Rcl.each(chatter, |msg| {
 ```bash
 ros2 topic echo /rclemel/timing diagnostic_msgs/msg/DiagnosticArray
 ```
+
+### Faults
+
+The `faults` layer runs a node under a broken network with no change to its code
+(`config/faults.json`):
+
+```json
+{"faults": {
+  "seed": 14,
+  "topics": {"chatter": {"drop": 0.2, "duplicate": 0.2, "delay_ms": [0, 1500]}},
+  "services": {"add_two_ints": {"no_response": 0.1, "delay_ms": [50, 300]}}
+}}
+```
+
+- A topic rule applies to every subscription of that topic opened inside the layer. `drop` and
+  `duplicate` are probabilities per message. `delay_ms` is `[min, max]`, drawn uniformly, or one
+  number.
+- A service rule applies to every client of that service. `no_response` loses the response, so the
+  call waits until the node's own timeout or shutdown. `delay_ms` delays the response.
+- A delay never reorders messages. A message is released at the later of its own time and the
+  release of the message before it, so a long delay holds back the messages behind it.
+- Of the delayed messages whose time has come and that the node has not taken, a subscription keeps
+  at most its QoS depth and drops the oldest, as its history would. A duplicate counts.
+- The same seed gives the same faults: each subscription and client draws from its own stream, so the
+  n-th message it receives gets the same fate whatever else the process does. Changing a
+  probability does not shift the stream either.
+- Names match as the node wrote them, before namespaces and remapping. A leading `/` is ignored, and
+  two rules whose names differ only by it fail with `DecodeError`.
+- Faults act where this process receives. Publishes, requests to a server, and timers pass
+  through. To fault what a node sends, run the faults layer in the receiving process.
 
 ## Parameters
 
