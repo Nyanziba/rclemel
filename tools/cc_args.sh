@@ -14,5 +14,5 @@ args+=" $root/src/driven/rclemel_driven.c"
 for p in "$@"; do
   if [ -d "$p/lib" ]; then args+=" -L$p/lib -Wl,-rpath,$p/lib"; fi
 done
-args+=" -lrcl -lrmw -lrmw_implementation -lrcutils -lrosidl_runtime_c -ldl -Wl,--wrap=main -rdynamic"
+args+=" -lrcl -lrcl_yaml_param_parser -lrmw -lrmw_implementation -lrcutils -lrosidl_runtime_c -ldl -Wl,--wrap=main -rdynamic"
 echo "$args"

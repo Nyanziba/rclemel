@@ -105,7 +105,7 @@ Each limit comes from the spec at v0.29.2 or was measured with emela 0.29.1 on t
 
 - A handler cannot suspend. Async in the R of an export is E5202 (16.7.6), and that holds for an
   entry adapter too. Measured: with an adapter whose function type allows `Async` and `ProcessHost`,
-  a handler that sleeps and a handler that only prints inside `with Process` both fail with E5202.
+  a handler that sleeps and a handler that only prints inside `with Process()` both fail with E5202.
   With `uses {}`, as in `Rcl.Driven`, both fail earlier with E5105. So a handler cannot print. It
   reports a problem in its reply, and C prints it.
 - Each call is its own launch, and launches share no Emela state (12.7). State that outlives one
@@ -141,13 +141,19 @@ line per entity, fields separated by one space:
 
 ```text
 node <ros-node-name>
-publisher <topic> <type> <history> <depth> <reliability> <durability>
-subscription <topic> <type> <history> <depth> <reliability> <durability> <export>|-
+publisher <topic> <type> <qos>
+subscription <topic> <type> <qos> <export>|-
 every <period-ms> <latest-topic> <export>
+refused <topic>: <why>
 ```
 
+`<qos>` is eight fields: `<history> <depth> <reliability> <durability> <deadline-ms> <lifespan-ms>
+<liveliness> <lease-ms>`.
+
 `<type>` is `Message.type_name()` of the topic's Emela type, such as `turtlesim_msgs/msg/Pose`. The
-four QoS fields are the codes of `Rcl.Qos` that `rcl_shim.c` already reads. `Driven.each` writes
+QoS fields are the codes of `Rcl.Qos` that `rcl_shim.c` already reads (-1 for Unlimited), and C
+builds the whole profile from them, with no rmw default. A QoS that `Qos.check` refuses becomes a
+`refused` line, and C reports it and creates nothing. `Driven.each` writes
 `rclemel_on_message` as the export, `Driven.every` writes `rclemel_on_tick`, and
 `Driven.subscription` writes `-`. An `every` line skips ticks until the first sample arrives, so a
 handler never sees "no pose yet". C rejects a table with an unknown line, a duplicate topic, an

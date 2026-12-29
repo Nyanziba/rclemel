@@ -1,6 +1,9 @@
 # QoS profiles. Every entity takes one explicitly, as rclcpp's `create_publisher(topic, qos)` does:
-# there is no hidden default to discover later. Deadline, lifespan and liveliness come later; the
-# C side passes rmw defaults for them.
+# there is no hidden default to discover later. Every field is set, deadline, lifespan and liveliness
+# included; the C side builds the whole rmw profile from them and keeps no rmw default.
+
+import Std.Duration
+import Std.Duration.{Duration}
 
 ## How many samples the middleware keeps for a reader that has not taken them yet. This is the only
 ## buffer between DDS and a waiting task: rclemela adds no queue of its own (pull model).
@@ -22,31 +25,140 @@ pub enum Durability {
 }
   derive Eq, Show
 
-pub type Qos(history: History, reliability: Reliability, durability: Durability) derive Eq, Show
+## A time bound. `Unlimited` is rmw's infinite. There is no "unspecified": rmw reads 0 as "use the
+## default", so `AtMost` with zero or negative time is refused at open (`check`).
+pub enum Limit {
+  Unlimited
+  AtMost(duration: Duration)
+}
+  derive Eq, Show
+
+## How a writer shows it is alive, with the lease that goes with it. rmw's SYSTEM_DEFAULT and
+## BEST_AVAILABLE are left out: both let rmw pick.
+pub enum Liveliness {
+  ## Alive while its process runs.
+  Automatic(lease: Limit)
+  ## Alive only if it publishes or asserts liveliness within the lease.
+  ManualByTopic(lease: Limit)
+}
+  derive Eq, Show
+
+## `deadline`: the longest gap between samples. `lifespan`: how long a sample stays deliverable.
+pub type Qos(
+  history: History,
+  reliability: Reliability,
+  durability: Durability,
+  deadline: Limit,
+  lifespan: Limit,
+  liveliness: Liveliness,
+) derive Eq, Show
+
+## The policy that made an offered and a requested QoS incompatible (rmw_qos_policy_kind_t).
+pub enum QosPolicy {
+  ReliabilityPolicy
+  DurabilityPolicy
+  DeadlinePolicy
+  LivelinessPolicy
+  LeaseDurationPolicy
+  HistoryPolicy
+  DepthPolicy
+  LifespanPolicy
+  ## A policy this version does not know, by its rmw code.
+  OtherPolicy(code: Int)
+}
+  derive Eq, Show
 
 ## rclcpp's `QoS(depth)`: keep the last `depth`, reliable, volatile.
 pub fn keep_last(depth: Int) -> Qos {
-  Qos(history: KeepLast(depth:), reliability: Reliable, durability: Volatile)
+  profile(KeepLast(depth:), Reliable, Volatile)
 }
 
 ## `rmw_qos_profile_sensor_data`: keep the last 5, best effort, volatile.
 pub fn sensor_data() -> Qos {
-  Qos(history: KeepLast(depth: 5), reliability: BestEffort, durability: Volatile)
+  profile(KeepLast(depth: 5), BestEffort, Volatile)
 }
 
 ## `rmw_qos_profile_services_default`: keep the last 10, reliable, volatile.
 pub fn services() -> Qos {
-  Qos(history: KeepLast(depth: 10), reliability: Reliable, durability: Volatile)
+  profile(KeepLast(depth: 10), Reliable, Volatile)
 }
 
 ## A latched topic: the last `depth` samples are delivered to late joiners.
 pub fn transient_local(depth: Int) -> Qos {
-  Qos(history: KeepLast(depth:), reliability: Reliable, durability: TransientLocal)
+  profile(KeepLast(depth:), Reliable, TransientLocal)
 }
 
 ## The same profile, best effort.
 pub fn best_effort(qos: Qos) -> Qos {
   Qos(reliability: BestEffort, ..qos)
+}
+
+## Why `qos` cannot be used, or None. Rcl and TestRos both refuse what this refuses.
+pub fn check(qos: Qos) -> Option[String] {
+  shallow = qos.history match {
+    KeepLast(depth:) -> depth <= 0
+    KeepAll -> False
+  }
+  bounds = [("deadline", qos.deadline), ("lifespan", qos.lifespan), ("liveliness lease", lease(qos))]
+  if shallow {
+    Some("the KeepLast depth must be positive (KeepAll for no limit): rmw reads 0 as its default")
+  } else {
+    bounds |> List.find(|(_, l)| ms(l) == 0) |> Option.map(|(name, _)| {
+      "the #{name} must be positive (Unlimited for none): rmw reads 0 as its default"
+    })
+  }
+}
+
+## The DDS rule, offered (writer) against requested (reader): the first policy that fails, in the
+## order of QosPolicy, or None when they match. Sim uses it; under Rcl the middleware decides.
+pub fn incompatible(offered: Qos, requested: Qos) -> Option[QosPolicy] {
+  if offered.reliability == BestEffort && requested.reliability == Reliable {
+    Some(ReliabilityPolicy)
+  } else if offered.durability == Volatile && requested.durability == TransientLocal {
+    Some(DurabilityPolicy)
+  } else if longer(offered.deadline, requested.deadline) {
+    Some(DeadlinePolicy)
+  } else if liveliness_code(offered) < liveliness_code(requested) {
+    Some(LivelinessPolicy)
+  } else if longer(lease(offered), lease(requested)) {
+    Some(LeaseDurationPolicy)
+  } else {
+    None
+  }
+}
+
+fn profile(history: History, reliability: Reliability, durability: Durability) -> Qos {
+  Qos(
+    history:,
+    reliability:,
+    durability:,
+    deadline: Unlimited,
+    lifespan: Unlimited,
+    liveliness: Automatic(lease: Unlimited),
+  )
+}
+
+fn lease(qos: Qos) -> Limit {
+  qos.liveliness match {
+    Automatic(lease:) -> lease
+    ManualByTopic(lease:) -> lease
+  }
+}
+
+fn longer(a: Limit, b: Limit) -> Bool {
+  (a, b) match {
+    (_, Unlimited) -> False
+    (Unlimited, AtMost(_)) -> True
+    (AtMost(duration: x), AtMost(duration: y)) -> Duration.to_milliseconds(x) > Duration.to_milliseconds(y)
+  }
+}
+
+## Milliseconds, -1 for Unlimited; a non-positive bound comes out as 0.
+fn ms(l: Limit) -> Int64 {
+  l match {
+    Unlimited -> -1
+    AtMost(duration:) -> Int64.max(0, Duration.to_milliseconds(duration))
+  }
 }
 
 # ---- The C encoding (used by the Rcl handler only) ----
@@ -80,5 +192,35 @@ pub fn durability_code(qos: Qos) -> Int {
   qos.durability match {
     Volatile -> 0
     TransientLocal -> 1
+  }
+}
+
+## Milliseconds, -1 for Unlimited.
+pub fn deadline_ms(qos: Qos) -> Int64 { ms(qos.deadline) }
+
+pub fn lifespan_ms(qos: Qos) -> Int64 { ms(qos.lifespan) }
+
+pub fn lease_ms(qos: Qos) -> Int64 { ms(lease(qos)) }
+
+## rmw's numbers: 1 automatic, 3 manual by topic.
+pub fn liveliness_code(qos: Qos) -> Int {
+  qos.liveliness match {
+    Automatic(_) -> 1
+    ManualByTopic(_) -> 3
+  }
+}
+
+## An rmw_qos_policy_kind_t as a QosPolicy.
+pub fn policy_of(code: Int) -> QosPolicy {
+  code match {
+    2 -> DurabilityPolicy
+    4 -> DeadlinePolicy
+    8 -> LivelinessPolicy
+    16 -> ReliabilityPolicy
+    32 -> HistoryPolicy
+    64 -> LifespanPolicy
+    128 -> DepthPolicy
+    256 -> LeaseDurationPolicy
+    _ -> OtherPolicy(code:)
   }
 }

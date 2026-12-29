@@ -1,0 +1,3 @@
+# rmw_fastrtps's own lock-order cycle (reader mutex and on_new_message_m_), see docs/design/rationale.md.
+deadlock:librmw_fastrtps_cpp.so
+deadlock:librmw_fastrtps_shared_cpp.so

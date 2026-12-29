@@ -1,0 +1,241 @@
+# Parameters given at launch, as rcl parsed them: `--ros-args -p name:=value` and
+# `--params-file file.yaml`. Read-only: the values a node sees are fixed when it opens.
+#
+#   speed = Rcl.param("speed", default: 0.3)        # Float, from the default
+#   robot: String = Rcl.required_param("robot")     # the annotation picks the type
+#
+# rcl keeps the overrides as sections, one per node name or pattern in the YAML (`-p` adds to
+# `/**`). `resolve` picks a node's values from them; reading a value as a type is `ParamType`.
+
+import Std.Bytes.{Bytes}
+import Std.Map.{Map}
+import Rcl.Cdr
+import Rcl.Cdr.{Reader}
+import Rcl.Interface.{CdrError}
+
+## A parameter value: one variant per type of rcl_interfaces/msg/ParameterType that rcl's YAML
+## parser produces (it has no byte arrays).
+pub enum ParamValue {
+  BoolParam(Bool)
+  IntegerParam(Int64)
+  DoubleParam(Float)
+  StringParam(String)
+  BoolArrayParam(List[Bool])
+  IntegerArrayParam(List[Int64])
+  DoubleArrayParam(List[Float])
+  StringArrayParam(List[String])
+}
+  derive Eq, Show
+
+## The values for the nodes that `node` names: a fully qualified node name, or a pattern in which a
+## `*` segment stands for one name segment and `**` for any number of them (`/**` is every node).
+pub type Section(node: String, values: List[(String, ParamValue)]) derive Eq, Show
+
+## The read asked for a parameter that was not given, and has no default.
+pub error MissingParam(name: String) derive Show
+
+## The parameter was given as another type than the read asked for (`expected` is the
+## ParameterType name, such as `double`). `-p speed:=1` is an integer; a double is `1.0`.
+pub error ParamTypeMismatch(name: String, expected: String, actual: ParamValue) derive Show
+
+## A type that a parameter can be read as: Bool, Int, Int64, Float, String, and a List of any of
+## them. ROS integers are 64-bit; an Int read fails on a value outside Int's 32 bits.
+pub trait ParamType {
+  fn from_param(name: String, value: ParamValue) -> Self fails ParamTypeMismatch
+}
+
+## A type that an array parameter can hold.
+pub trait ParamItem {
+  fn from_array_param(name: String, value: ParamValue) -> List[Self] fails ParamTypeMismatch
+}
+
+impl Bool: ParamType {
+  fn from_param(name, value) {
+    value match {
+      BoolParam(b) -> b
+      _ -> fail ParamTypeMismatch(name:, expected: "bool", actual: value)
+    }
+  }
+}
+
+impl Int: ParamType {
+  fn from_param(name, value) {
+    value match {
+      IntegerParam(n) where fits_int(n) -> Int64.to_int(n)
+      _ -> fail ParamTypeMismatch(name:, expected: INT32, actual: value)
+    }
+  }
+}
+
+impl Int64: ParamType {
+  fn from_param(name, value) {
+    value match {
+      IntegerParam(n) -> n
+      _ -> fail ParamTypeMismatch(name:, expected: "integer", actual: value)
+    }
+  }
+}
+
+impl Float: ParamType {
+  fn from_param(name, value) {
+    value match {
+      DoubleParam(x) -> x
+      _ -> fail ParamTypeMismatch(name:, expected: "double", actual: value)
+    }
+  }
+}
+
+impl String: ParamType {
+  fn from_param(name, value) {
+    value match {
+      StringParam(s) -> s
+      _ -> fail ParamTypeMismatch(name:, expected: "string", actual: value)
+    }
+  }
+}
+
+impl List[T: ParamItem]: ParamType {
+  fn from_param(name, value) { ParamItem.from_array_param(name, value) }
+}
+
+impl Bool: ParamItem {
+  fn from_array_param(name, value) {
+    value match {
+      BoolArrayParam(bs) -> bs
+      _ -> fail ParamTypeMismatch(name:, expected: "bool array", actual: value)
+    }
+  }
+}
+
+impl Int: ParamItem {
+  fn from_array_param(name, value) {
+    value match {
+      IntegerArrayParam(ns) where List.all(ns, fits_int) -> List.map(ns, Int64.to_int)
+      _ -> fail ParamTypeMismatch(name:, expected: "#{INT32} array", actual: value)
+    }
+  }
+}
+
+impl Int64: ParamItem {
+  fn from_array_param(name, value) {
+    value match {
+      IntegerArrayParam(ns) -> ns
+      _ -> fail ParamTypeMismatch(name:, expected: "integer array", actual: value)
+    }
+  }
+}
+
+## What an Int read expects: `Int64.to_int` keeps only the low 32 bits.
+const INT32: String = "32-bit integer"
+
+fn fits_int(n: Int64) -> Bool { n >= -2147483648 && n <= 2147483647 }
+
+impl Float: ParamItem {
+  fn from_array_param(name, value) {
+    value match {
+      DoubleArrayParam(xs) -> xs
+      _ -> fail ParamTypeMismatch(name:, expected: "double array", actual: value)
+    }
+  }
+}
+
+impl String: ParamItem {
+  fn from_array_param(name, value) {
+    value match {
+      StringArrayParam(ss) -> ss
+      _ -> fail ParamTypeMismatch(name:, expected: "string array", actual: value)
+    }
+  }
+}
+
+## The values the node named `node` (fully qualified) sees: those of every section that names it,
+## a later section overriding an earlier one, as rclcpp resolves them.
+pub fn resolve(sections: List[Section], node: String) -> Map[String, ParamValue] {
+  List.fold(sections, from: Map.empty(), f: |acc, s| {
+    if names(s.node, node) {
+      List.fold(s.values, from: acc, f: |m, (k, v)| Map.insert(m, k, v))
+    } else {
+      acc
+    }
+  })
+}
+
+## Whether the section name `pattern` names the node `node`.
+pub fn names(pattern: String, node: String) -> Bool {
+  segments_match(segments(pattern), segments(node))
+}
+
+fn segments(name: String) -> List[String] {
+  String.split(name, "/") |> List.filter(|s| s != "")
+}
+
+fn segments_match(pattern: List[String], node: List[String]) -> Bool {
+  pattern match {
+    [] -> List.is_empty(node)
+    ["**", ..rest] -> {
+      segments_match(rest, node) || (node match {
+        [_, ..more] -> segments_match(pattern, more)
+        [] -> False
+      })
+    }
+    [p, ..rest] -> {
+      node match {
+        [n, ..more] -> (p == "*" || p == n) && segments_match(rest, more)
+        [] -> False
+      }
+    }
+  }
+}
+
+## Reads what the shim's `rclem_node_params` writes (rcl_shim.c): the node's fully qualified name,
+## then the sections. Each value is its ParameterType number, then the value.
+pub fn decode(cdr: Bytes) -> (String, List[Section]) fails CdrError {
+  (node, r) = Cdr.reader(cdr) |> Cdr.read_string
+  (sections, _) = read_list(r, read_section)
+  (node, sections)
+}
+
+fn read_section(r: Reader) -> (Section, Reader) fails CdrError {
+  (node, r2) = Cdr.read_string(r)
+  (values, r3) = read_list(r2, read_entry)
+  (Section(node:, values:), r3)
+}
+
+fn read_entry(r: Reader) -> ((String, ParamValue), Reader) fails CdrError {
+  (name, r2) = Cdr.read_string(r)
+  (kind, r3) = Cdr.read_i32(r2)
+  (value, r4) = kind match {
+    1 -> lift(Cdr.read_bool(r3), BoolParam)
+    2 -> lift(Cdr.read_i64(r3), IntegerParam)
+    3 -> lift(Cdr.read_f64(r3), DoubleParam)
+    4 -> lift(Cdr.read_string(r3), StringParam)
+    6 -> lift(read_list(r3, Cdr.read_bool), BoolArrayParam)
+    7 -> lift(read_list(r3, Cdr.read_i64), IntegerArrayParam)
+    8 -> lift(read_list(r3, Cdr.read_f64), DoubleArrayParam)
+    9 -> lift(read_list(r3, Cdr.read_string), StringArrayParam)
+    _ -> fail CdrError(reason: "parameter type #{kind}")
+  }
+  ((name, value), r4)
+}
+
+fn lift[A](read: (A, Reader), wrap: fn(A) -> ParamValue) -> (ParamValue, Reader) {
+  (a, r) = read
+  (wrap(a), r)
+}
+
+## An int32 count, then that many items.
+fn read_list[A](r: Reader, item: fn(Reader) -> (A, Reader) fails CdrError) -> (List[A], Reader)
+  fails CdrError {
+  (n, r2) = Cdr.read_i32(r)
+  read_n(r2, n, item, [])
+}
+
+fn read_n[A](r: Reader, n: Int, item: fn(Reader) -> (A, Reader) fails CdrError, acc: List[A]) -> (List[A], Reader)
+  fails CdrError {
+  if n <= 0 {
+    (List.reverse(acc), r)
+  } else {
+    (a, r2) = item(r)
+    read_n(r2, n - 1, item, [a, ..acc])
+  }
+}

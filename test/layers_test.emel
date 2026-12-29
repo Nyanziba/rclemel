@@ -9,6 +9,7 @@ import Rcl.Layers
 import Rcl.Layers.{Config, Real, Simulated, Trace, UnknownExecutor, UnknownField, UnknownLayer}
 import Rcl.Interface.{CdrError}
 import Rcl.Qos
+import Rcl.Timing.{ClockStopwatch}
 import Rcl.Sim
 import StdMsgs.{StringMsg}
 import Std.Clock.{Clock}
@@ -107,7 +108,7 @@ fn a_trace_outside_a_dropping_layer_sees_only_what_reaches_the_wire() {
 @test
 fn a_trace_inside_a_dropping_layer_sees_everything_the_node_sends() {
   (((heard, world), _), err) = State.run(StderrText(text: ""), || with TestStderr {
-    State.run(0, || in_files(|| Rcl.simulate(|| with DropEverySecond { Layers.stack([Trace(tag: "intent")], send_and_hear) })))
+    State.run(0, || in_files(|| Rcl.simulate(|| with ClockStopwatch, DropEverySecond { Layers.stack([Trace(tag: "intent")], send_and_hear) })))
   })
   assert heard == ["m1", "m3"]
   assert List.length(Sim.sent_on(world, "/scan")) == 2
@@ -118,11 +119,11 @@ fn a_trace_inside_a_dropping_layer_sees_everything_the_node_sends() {
 fn a_service_call_goes_through_the_trace() {
   ((sum, _), err) = State.run(StderrText(text: ""), || with TestStderr {
     in_files(|| Layers.simulate([Trace(tag: "t")], || {
-      with Node(name: "server") {
+      with Node(name: "server", namespace: "/") {
         with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| AddTwoInts.serve_adds(add))
-            with Node(name: "client") {
+            with Node(name: "client", namespace: "/") {
               with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
                 AddTwoInts.ask(client, 2, 3)
               }
@@ -141,7 +142,7 @@ fn a_service_call_goes_through_the_trace() {
 
 fn send_and_hear() -> List[String] fails Shutdown | RclError | CdrError {
   clock <- Clock
-  with Node(name: "scan") {
+  with Node(name: "scan", namespace: "/") {
     with sub = Subscription[StringMsg](topic: "/scan", qos: Qos.keep_last(10)) {
       with out = Publisher[StringMsg](topic: "/scan", qos: Qos.keep_last(10)) {
         List.each(["m1", "m2", "m3", "m4"], |m| out.publish(StringMsg(data: m)))
@@ -181,9 +182,19 @@ handler DropEverySecond: Port {
     if n % 2 == 0 { () } else { outer.publish(slot, cdr) }
   }
 
-  fn open_node(name) {
+  fn open_node(name, namespace) {
     outer <- Port
-    outer.open_node(name)
+    outer.open_node(name, namespace)
+  }
+
+  fn node_name(node) {
+    outer <- Port
+    outer.node_name(node)
+  }
+
+  fn resolve_name(node, name, kind) {
+    outer <- Port
+    outer.resolve_name(node, name, kind)
   }
 
   fn close_node(node) {
@@ -254,5 +265,35 @@ handler DropEverySecond: Port {
   fn taken_at(slot) {
     outer <- Port
     outer.taken_at(slot)
+  }
+
+  fn take_event(slot) {
+    outer <- Port
+    outer.take_event(slot)
+  }
+
+  fn assert_liveliness(slot) {
+    outer <- Port
+    outer.assert_liveliness(slot)
+  }
+
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    outer.take_trigger(slot)
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
   }
 }

@@ -10,6 +10,7 @@ import Rcl.Layers
 import Rcl.Layers.{MisplacedReplay, Record, Replay, UnknownExecutor, UnknownField, UnknownLayer}
 import Rcl.Qos
 import Rcl.Record
+import Rcl.Timing.{ClockStopwatch}
 import Rcl.Interface.{CdrError, Message}
 import Rcl.Record.{Delivered, Line, Matched, Opened, Published, RecordFileError, ReplayDiverged, Sent}
 import StdMsgs.{Int32}
@@ -128,9 +129,9 @@ fn a_recorded_server_replays_its_requests_and_checks_its_responses() {
   (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
     quiet(|| {
       Rcl.simulate(|| {
-        with tasks = Task.Group {
+        with ClockStopwatch, tasks = Task.Group() {
           tasks.start(|| Layers.stack([Record(path: "add.rec")], add_server))
-          with Node(name: "client") {
+          with Node(name: "client", namespace: "/") {
             with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
               assert AddTwoInts.ask(client, 2, 3) == Some(5)
               assert AddTwoInts.ask(client, 40, 2) == Some(42)
@@ -153,7 +154,7 @@ fn a_recorded_client_gets_its_responses_back_by_sequence_number() {
   ((sums, _), files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
     quiet(|| {
       Rcl.simulate(|| {
-        with tasks = Task.Group {
+        with ClockStopwatch, tasks = Task.Group() {
           tasks.start(add_server)
           sums = Layers.stack([Record(path: "ask.rec")], ask_twice)
           ros <- Ros
@@ -251,7 +252,7 @@ fn two_deliveries_in_one_millisecond_both_read_that_millisecond() {
   (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
     quiet(|| {
       Rcl.simulate(|| {
-        with tasks = Task.Group {
+        with ClockStopwatch, tasks = Task.Group() {
           tasks.start(drive_pairs)
           Layers.stack([Record(path: "two.rec")], two_stampers)
         }
@@ -269,7 +270,7 @@ fn two_deliveries_in_one_millisecond_both_read_that_millisecond() {
 @test
 fn a_task_that_yields_with_sleep_zero_goes_after_the_others_on_replay() {
   (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
-    quiet(|| Rcl.simulate(|| Layers.stack([Record(path: "yield.rec")], yielder)))
+    quiet(|| Rcl.simulate(|| with ClockStopwatch { Layers.stack([Record(path: "yield.rec")], yielder) }))
   })
   assert published(Record.parse_record("yield.rec", file_at(files, "yield.rec"))) == [2, 1]
   ((_, err), _) = State.run(files, || with TestFileSystem {
@@ -290,7 +291,7 @@ fn a_client_that_asks_something_else_fails_with_the_divergence() {
   ((_, _), files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
     quiet(|| {
       Rcl.simulate(|| {
-        with tasks = Task.Group {
+        with ClockStopwatch, tasks = Task.Group() {
           tasks.start(add_server)
           sums = Layers.stack([Record(path: "ask.rec")], ask_twice)
           ros <- Ros
@@ -304,7 +305,7 @@ fn a_client_that_asks_something_else_fails_with_the_divergence() {
     quiet(|| {
       {
         Layers.simulate([Replay(path: "ask.rec")], || {
-          with Node(name: "asker") {
+          with Node(name: "asker", namespace: "/") {
             with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
               AddTwoInts.ask(client, 2, 4)
             }
@@ -325,7 +326,7 @@ fn a_send_that_failed_at_shutdown_replays_as_the_shutdown() {
   (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
     quiet(|| {
       Rcl.simulate(|| {
-        with tasks = Task.Group {
+        with ClockStopwatch, tasks = Task.Group() {
           tasks.start(|| drive_stamps(0))
           { Layers.stack([Record(path: "stop.rec")], stopper) } escape {
             Shutdown -> ()
@@ -356,7 +357,7 @@ fn record_fusion() -> TestFiles fails Shutdown | RclError | CdrError | RecordFil
   (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
     quiet(|| {
       Rcl.simulate(|| {
-        with tasks = Task.Group {
+        with ClockStopwatch, tasks = Task.Group() {
           tasks.start(drive_sensors)
           Layers.stack([Record(path: PATH)], || fusion_node(Fusion.nearest))
         }
@@ -371,7 +372,7 @@ fn record_fusion() -> TestFiles fails Shutdown | RclError | CdrError | RecordFil
 fn drive_sensors() {
   clock <- Clock
   ros <- Ros
-  with Node(name: "sensors") {
+  with Node(name: "sensors", namespace: "/") {
     sensors = Qos.sensor_data()
     with left = Publisher[Int32](topic: "range/left", qos: sensors), right = Publisher[Int32](topic: "range/right", qos: sensors) {
       clock.sleep(30)
@@ -389,7 +390,7 @@ fn drive_sensors() {
 }
 
 fn fusion_node(pick: fn(Latest) -> Option[Int]) {
-  with Node(name: "fusion") {
+  with Node(name: "fusion", namespace: "/") {
     sensors = Qos.sensor_data()
     with left = Subscription[Int32](topic: "range/left", qos: sensors), right = Subscription[Int32](topic: "range/right", qos: sensors) {
       with tick = Timer(period: Duration.milliseconds(100)), out = Publisher[Int32](topic: "range/nearest", qos: Qos.keep_last(10)) {
@@ -440,7 +441,7 @@ fn record_stamper(delay: Int) -> TestFiles fails Shutdown | RclError | CdrError 
   (_, files) = State.run(TestFiles(files: [], directories: []), || with TestFileSystem {
     quiet(|| {
       Rcl.simulate(|| {
-        with tasks = Task.Group {
+        with ClockStopwatch, tasks = Task.Group() {
           tasks.start(|| drive_stamps(delay))
           clock <- Clock
           clock.sleep(delay)
@@ -457,7 +458,7 @@ fn drive_stamps(delay: Int) {
   clock <- Clock
   ros <- Ros
   clock.sleep(delay)
-  with Node(name: "driver") {
+  with Node(name: "driver", namespace: "/") {
     with out = Publisher[Int32](topic: "stamps/in", qos: Qos.keep_last(10)) {
       clock.sleep(30)
       out.publish(Int32(data: 1))
@@ -474,7 +475,7 @@ fn drive_stamps(delay: Int) {
 ## Publishes the time at which each message arrived, `times` times.
 fn stamper(times: Int) {
   clock <- Clock
-  with Node(name: "stamper") {
+  with Node(name: "stamper", namespace: "/") {
     with input = Subscription[Int32](topic: "stamps/in", qos: Qos.keep_last(10)), out = Publisher[Int32](topic: "stamps/out", qos: Qos.keep_last(10)) {
       Rcl.each(input, |_| {
         now = Int64.to_int(clock.now().to_unix_milliseconds())
@@ -487,7 +488,7 @@ fn stamper(times: Int) {
 ## Relays each message, then publishes -1 when the input ends, which fails once the context is shut
 ## down.
 fn stopper() -> () fails Shutdown | RclError | CdrError {
-  with Node(name: "stopper") {
+  with Node(name: "stopper", namespace: "/") {
     with input = Subscription[Int32](topic: "stamps/in", qos: Qos.keep_last(10)), out = Publisher[Int32](topic: "stamps/out", qos: Qos.keep_last(10)) {
       Rcl.each(input, |m| out.publish(m))
       out.publish(Int32(data: -1))
@@ -499,7 +500,7 @@ fn stopper() -> () fails Shutdown | RclError | CdrError {
 fn drive_pairs() {
   clock <- Clock
   ros <- Ros
-  with Node(name: "pairs") {
+  with Node(name: "pairs", namespace: "/") {
     with a = Publisher[Int32](topic: "a", qos: Qos.keep_last(10)), b = Publisher[Int32](topic: "b", qos: Qos.keep_last(10)) {
       clock.sleep(100)
       a.publish(Int32(data: 1))
@@ -515,7 +516,7 @@ fn drive_pairs() {
 
 ## Two tasks, one per topic, that publish each message's data times 1000 plus the time it arrived.
 fn two_stampers() {
-  with Node(name: "two") {
+  with Node(name: "two", namespace: "/") {
     with a = Subscription[Int32](topic: "a", qos: Qos.keep_last(10)), b = Subscription[Int32](topic: "b", qos: Qos.keep_last(10)), out = Publisher[Int32](topic: "out", qos: Qos.keep_last(10)) {
       Task.all([|| stamp_each(a, out), || stamp_each(b, out)])
       ()
@@ -531,7 +532,7 @@ fn stamp_each(sub: use Subscribe[Int32], out: use Publish[Int32]) {
 ## Two tasks publish on one publisher; the first yields with `sleep(0)` before it publishes.
 fn yielder() {
   clock <- Clock
-  with Node(name: "yielder") {
+  with Node(name: "yielder", namespace: "/") {
     with out = Publisher[Int32](topic: "y", qos: Qos.keep_last(10)) {
       Task.all([
         || {
@@ -546,7 +547,7 @@ fn yielder() {
 }
 
 fn add_server() {
-  with Node(name: "server") {
+  with Node(name: "server", namespace: "/") {
     with add = Service[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       AddTwoInts.serve_adds(add)
     }
@@ -554,7 +555,7 @@ fn add_server() {
 }
 
 fn ask_twice() -> List[Option[Int64]] fails Shutdown | CdrError | RclError {
-  with Node(name: "asker") {
+  with Node(name: "asker", namespace: "/") {
     with client = Client[AddTwoIntsRequest, AddTwoIntsResponse](name: "add_two_ints", qos: Qos.services()) {
       [AddTwoInts.ask(client, 2, 3), AddTwoInts.ask(client, 40, 2)]
     }

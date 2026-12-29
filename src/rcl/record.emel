@@ -30,6 +30,9 @@ import Std.Process.{Stderr}
 import Std.State.{State}
 import Rcl.{
   ClientSpec,
+  EventSpec,
+  FilteredSubscriptionSpec,
+  GuardSpec,
   NodeId,
   Port,
   PublisherSpec,
@@ -147,10 +150,10 @@ pub fn recording[A, E, R](path: String, body: fn() -> A fails E | Shutdown uses 
 }
 
 handler Recorder: Port + Wait {
-  fn open_node(name) {
+  fn open_node(name, namespace) {
     outer <- Port
     st <- State[Recording]
-    node = outer.open_node(name)
+    node = outer.open_node(name, namespace)
     st.update(|r| Recording(nodes: [(node, name), ..r.nodes], ..r))
     node
   }
@@ -311,6 +314,46 @@ handler Recorder: Port + Wait {
     outer.taken_at(slot)
   }
 
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn node_name(node) {
+    outer <- Port
+    outer.node_name(node)
+  }
+
+  fn resolve_name(node, name, kind) {
+    outer <- Port
+    outer.resolve_name(node, name, kind)
+  }
+
+  fn take_event(slot) {
+    outer <- Port
+    outer.take_event(slot)
+  }
+
+  fn assert_liveliness(slot) {
+    outer <- Port
+    outer.assert_liveliness(slot)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    outer.take_trigger(slot)
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
+  }
+
   suspend fn wait(slot, key, resume) {
     outer <- Wait
     flush()
@@ -414,9 +457,12 @@ fn identify(nodes: List[(NodeId, String)], opened: List[Identity], node: NodeId,
   (kind, name, type_name) = spec match {
     PublisherSpec(topic:, type_name:, ..) -> ("publisher", topic, type_name)
     SubscriptionSpec(topic:, type_name:, ..) -> ("subscription", topic, type_name)
+    FilteredSubscriptionSpec(topic:, type_name:, ..) -> ("subscription", topic, type_name)
     ServiceSpec(name:, type_name:, ..) -> ("service", name, type_name)
     ClientSpec(name:, type_name:, ..) -> ("client", name, type_name)
     TimerSpec(period_ms:) -> ("timer", "#{period_ms} ms", "")
+    GuardSpec -> ("guard", "", "")
+    EventSpec(kind:, ..) -> ("qos_event", "#{kind}", "")
   }
   same = List.filter(opened, |i| i.node == node_name && i.kind == kind && i.name == name && i.type_name == type_name)
   Identity(node: node_name, kind:, name:, type_name:, ordinal: List.length(same))
@@ -672,10 +718,10 @@ fn ticks(line: Line) -> Int64 { line.t_ms * TICKS_PER_MS }
 fn stuck_ticks() -> Int64 { Int64.from_int(STUCK_MS) * TICKS_PER_MS }
 
 handler Replayer: Port + Wait {
-  fn open_node(name) {
+  fn open_node(name, namespace) {
     outer <- Port
     st <- State[Tape]
-    node = outer.open_node(name)
+    node = outer.open_node(name, namespace)
     st.update(|t| Tape(nodes: [(node, name), ..t.nodes], ..t))
     node
   }
@@ -792,6 +838,46 @@ handler Replayer: Port + Wait {
     Map.get(t.last_at, replayed_entity(slot))
       |> Option.and_then(|at| at)
       |> Option.map(|at| Instant.from_unix_milliseconds(t.start_ms + at))
+  }
+
+  fn parameters(node) {
+    outer <- Port
+    outer.parameters(node)
+  }
+
+  fn node_name(node) {
+    outer <- Port
+    outer.node_name(node)
+  }
+
+  fn resolve_name(node, name, kind) {
+    outer <- Port
+    outer.resolve_name(node, name, kind)
+  }
+
+  fn take_event(slot) {
+    outer <- Port
+    outer.take_event(slot)
+  }
+
+  fn assert_liveliness(slot) {
+    outer <- Port
+    outer.assert_liveliness(slot)
+  }
+
+  fn trigger(slot) {
+    outer <- Port
+    outer.trigger(slot)
+  }
+
+  fn take_trigger(slot) {
+    outer <- Port
+    outer.take_trigger(slot)
+  }
+
+  fn filtered(slot) {
+    outer <- Port
+    outer.filtered(slot)
   }
 
   suspend fn wait(slot, key, resume) {

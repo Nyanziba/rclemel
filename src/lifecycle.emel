@@ -1,6 +1,6 @@
 # Lifecycle: managed nodes, as rclcpp_lifecycle has them.
 #
-#   with Process, Rcl(executor: Events), Node(name: "lc_talker") {
+#   with Process(), Rcl(executor: Events), Node(name: "lc_talker", namespace: "/") {
 #     Lifecycle.run(|_step| Success, || {
 #       with chatter = LifecyclePublisher[StringMsg](topic: "lifecycle_chatter", qos: Qos.keep_last(10)) {
 #         ...
@@ -34,6 +34,7 @@ import LifecycleMsgs.{
   TransitionEvent,
 }
 import Rcl.{NodeScope, Port, Publish, Publisher, PublisherSpec, RclError, Ros, Service, Shutdown, Slot}
+import Rcl
 import Rcl.Interface.{Message, TypeName}
 import Rcl.Qos
 import Rcl.Qos.{Qos}
@@ -92,7 +93,7 @@ pub fn run[E, R](
       with available = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_available_transitions", qos: Qos.services()), graph = Service[GetAvailableTransitionsRequest, GetAvailableTransitionsResponse](name: "~/get_transition_graph", qos: Qos.services()) {
         State.run(Machine(current: UNCONFIGURED), || {
           ros <- Ros
-          with tasks = Task.Group {
+          with tasks = Task.Group() {
             tasks.start(|| Rcl.serve(change, |req| ChangeStateResponse(success: change_state(events, req.transition, on_transition))))
             tasks.start(|| Rcl.serve(get, |_| GetStateResponse(current_state: state_msg(current()))))
             tasks.start(|| Rcl.serve(states, |_| GetAvailableStatesResponse(available_states: List.map(STATES, |(id, _)| state_msg(id)))))
@@ -132,6 +133,13 @@ pub handler LifecyclePublisher[M: Message](slot: Slot): Publish[M] {
     port <- Port
     if is_active() { port.publish(self.slot, message.encode()) }
   }
+
+  fn assert_liveliness() {
+    port <- Port
+    port.assert_liveliness(self.slot)
+  }
+
+  fn id() { Rcl.publisher_id(self.slot) }
 }
 
 # ---- rcl_lifecycle's default state machine ----

@@ -1,0 +1,138 @@
+# QoS events: what a watcher of a publisher or a subscription reports (`Rcl.Watch[S]`, the Ros
+# layer's `on_*`). Each status carries rmw's cumulative counts and the change since the last report.
+
+import Rcl.Qos.{QosPolicy}
+
+## A deadline passed with no sample: requested (subscription) or offered (publisher).
+pub type DeadlineMissed(total: Int, change: Int) derive Eq, Show
+
+## The publisher did not show it is alive within its lease (publisher side).
+pub type LivelinessLost(total: Int, change: Int) derive Eq, Show
+
+## How many matched publishers are alive and not alive changed (subscription side).
+pub type LivelinessChanged(alive: Int, not_alive: Int, alive_change: Int, not_alive_change: Int) derive Eq, Show
+
+## A peer was found whose QoS does not match: requested (subscription) or offered (publisher).
+## `policy` is the one that failed last.
+pub type IncompatibleQos(total: Int, change: Int, policy: QosPolicy) derive Eq, Show
+
+## Samples the middleware lost before the subscription saw them (subscription side).
+pub type MessageLost(total: Int, change: Int) derive Eq, Show
+
+## Which event a watcher reports: one per rcl event type this library supports.
+pub enum EventKind {
+  OfferedDeadlineKind
+  LivelinessLostKind
+  OfferedIncompatibleKind
+  RequestedDeadlineKind
+  LivelinessChangedKind
+  RequestedIncompatibleKind
+  MessageLostKind
+}
+  derive Eq, Show
+
+## Whether `kind` is reported by a publisher (else by a subscription).
+pub fn is_offered(kind: EventKind) -> Bool {
+  kind match {
+    OfferedDeadlineKind -> True
+    LivelinessLostKind -> True
+    OfferedIncompatibleKind -> True
+    _ -> False
+  }
+}
+
+## What a take of a watcher returns: a status of the kind it watches.
+pub enum QosStatus {
+  DeadlineStatus(status: DeadlineMissed)
+  LivelinessLostStatus(status: LivelinessLost)
+  LivelinessChangedStatus(status: LivelinessChanged)
+  IncompatibleStatus(status: IncompatibleQos)
+  MessageLostStatus(status: MessageLost)
+}
+  derive Eq, Show
+
+## The kind a status type names, tagged with that type (as `TypeName[M]` is for messages).
+pub type KindOf[S](kind: EventKind)
+
+## A status a publisher reports: DeadlineMissed, LivelinessLost, IncompatibleQos.
+pub trait OfferedEvent {
+  fn offered_kind() -> KindOf[Self]
+  fn from_offered(status: QosStatus) -> Option[Self]
+}
+
+## A status a subscription reports: DeadlineMissed, LivelinessChanged, IncompatibleQos, MessageLost.
+pub trait RequestedEvent {
+  fn requested_kind() -> KindOf[Self]
+  fn from_requested(status: QosStatus) -> Option[Self]
+}
+
+impl DeadlineMissed: OfferedEvent {
+  fn offered_kind() { KindOf(kind: OfferedDeadlineKind) }
+
+  fn from_offered(status) { deadline(status) }
+}
+
+impl DeadlineMissed: RequestedEvent {
+  fn requested_kind() { KindOf(kind: RequestedDeadlineKind) }
+
+  fn from_requested(status) { deadline(status) }
+}
+
+impl LivelinessLost: OfferedEvent {
+  fn offered_kind() { KindOf(kind: LivelinessLostKind) }
+
+  fn from_offered(status) {
+    status match {
+      LivelinessLostStatus(status:) -> Some(status)
+      _ -> None
+    }
+  }
+}
+
+impl LivelinessChanged: RequestedEvent {
+  fn requested_kind() { KindOf(kind: LivelinessChangedKind) }
+
+  fn from_requested(status) {
+    status match {
+      LivelinessChangedStatus(status:) -> Some(status)
+      _ -> None
+    }
+  }
+}
+
+impl IncompatibleQos: OfferedEvent {
+  fn offered_kind() { KindOf(kind: OfferedIncompatibleKind) }
+
+  fn from_offered(status) { incompatible(status) }
+}
+
+impl IncompatibleQos: RequestedEvent {
+  fn requested_kind() { KindOf(kind: RequestedIncompatibleKind) }
+
+  fn from_requested(status) { incompatible(status) }
+}
+
+impl MessageLost: RequestedEvent {
+  fn requested_kind() { KindOf(kind: MessageLostKind) }
+
+  fn from_requested(status) {
+    status match {
+      MessageLostStatus(status:) -> Some(status)
+      _ -> None
+    }
+  }
+}
+
+fn deadline(status: QosStatus) -> Option[DeadlineMissed] {
+  status match {
+    DeadlineStatus(status:) -> Some(status)
+    _ -> None
+  }
+}
+
+fn incompatible(status: QosStatus) -> Option[IncompatibleQos] {
+  status match {
+    IncompatibleStatus(status:) -> Some(status)
+    _ -> None
+  }
+}

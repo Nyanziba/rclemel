@@ -25,5 +25,5 @@ pub fn node() {
 }
 
 pub fn main() {
-  with Process { Ros.run("emela_turtle", node) }
+  with Process() { Ros.run("emela_turtle", node) }
 }
