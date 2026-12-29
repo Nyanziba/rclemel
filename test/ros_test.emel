@@ -3,7 +3,8 @@
 
 import Ros
 import Ros.{Callback, Topic}
-import Rcl.{Node, Publisher}
+import Rcl.{Node, Publisher, RclError, Shutdown}
+import Rcl.Interface.{CdrError}
 import Rcl.Sim
 import TurtlesimMsgs.{Pose}
 import Std.Clock.{Clock}
@@ -12,6 +13,8 @@ import Std.Instant
 import Std.State.{State}
 
 const POSE: Topic[Pose] = Ros.topic("/turtle1/pose")
+
+const TRIGGER: Topic[Pose] = Ros.topic("/trigger")
 
 fn pose(x: Int) -> Pose {
   Pose(x: Float.from_int(x), y: 0.0, theta: 0.0, linear_velocity: 0.0, angular_velocity: 0.0)
@@ -25,6 +28,13 @@ fn now_ms() -> Int uses { Clock } {
 fn note(line: String) -> () uses { State[List[String]] } {
   st <- State[List[String]]
   st.update(|l| List.append(l, [line]))
+}
+
+## A call that is not Immediate: Emela may switch tasks at it.
+fn switch_point() -> () uses { Clock } {
+  clock <- Clock
+  clock.now()
+  ()
 }
 
 @test
@@ -195,6 +205,41 @@ fn close_while_a_callback_runs_lets_that_call_finish_and_stops_the_rest() {
     })
   })
   assert notes == ["start 1", "end 1"]
+}
+
+## A callback calls `last_received` over and over while the body closes the topic over and over.
+## `offset` and the switch points in both loops move the task switches across every point of both.
+fn last_received_racing_close(offset: Int) -> String {
+  {
+    Ros.simulate("emela_turtle", || {
+      clock <- Clock
+      TRIGGER.on(|_| {
+        List.each(List.range(0, offset), |_| switch_point())
+        List.each(List.range(0, 6000), |i| {
+          POSE.last_received()
+          if i % 2 == 0 { switch_point() }
+        })
+      })
+      TRIGGER.publish(pose(0))
+      List.each(List.range(0, 4000), |_| {
+        POSE.close()
+        List.each(List.range(0, 3), |_| switch_point())
+      })
+      clock.sleep(10)
+      Ros.shutdown()
+    })
+    "ended normally"
+  } escape {
+    RclError(message:) -> "failed with #{message}"
+    Shutdown -> "failed with Shutdown"
+    CdrError(..) -> "failed with CdrError"
+  }
+}
+
+@test
+fn close_racing_last_received_does_not_fail_the_run() {
+  outcomes = List.map(List.range(0, 4), last_received_racing_close)
+  assert List.filter(outcomes, |o| o != "ended normally") == []
 }
 
 error Boom
