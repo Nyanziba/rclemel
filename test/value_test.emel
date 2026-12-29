@@ -1,0 +1,307 @@
+# Messages read and written by a type description from the ament index, with no generated type:
+# checked against the hand-written codecs, and `topic_echo` run on TestRos. The JSON fixtures are
+# the installed interface files of Lyrical (AddTwoInts trimmed to its request and response), and a
+# made-up type with one field of each kind.
+
+import Examples.TopicEcho
+import ExampleInterfaces.{AddTwoIntsRequest, AddTwoIntsResponse}
+import GeometryMsgs.{Twist, Vector3}
+import Rcl.{Node, Publisher, Ros}
+import Rcl.Cdr
+import Rcl.Interface.{CdrError, Message}
+import Rcl.Qos
+import Rcl.TypeDescription
+import Rcl.TypeDescription.{Field, Floating, Nested, One, TypeDescription, TypeError}
+import Rcl.Value
+import Rcl.Value.{Blob, Flag, Integer, Items, Real, Record, Text, TypeMismatch, Unsigned, Value}
+import StdMsgs.{StringMsg}
+import TurtlesimMsgs.{Pose}
+import Std.Bytes.{Bytes}
+import Std.Clock.{Clock}
+import Std.Console.{TestConsole}
+import Std.Json
+import Std.State.{State}
+import Std.Task.{Task}
+
+const TWIST_JSON: String = """
+  {"type_description_msg":{"type_description":
+    {"type_name":"geometry_msgs/msg/Twist","fields":[
+      {"name":"linear","type":{"type_id":1,"capacity":0,"string_capacity":0,"nested_type_name":"geometry_msgs/msg/Vector3"},"default_value":""},
+      {"name":"angular","type":{"type_id":1,"capacity":0,"string_capacity":0,"nested_type_name":"geometry_msgs/msg/Vector3"},"default_value":""}
+    ]},
+    "referenced_type_descriptions":[
+      {"type_name":"geometry_msgs/msg/Vector3","fields":[
+        {"name":"x","type":{"type_id":11,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+        {"name":"y","type":{"type_id":11,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+        {"name":"z","type":{"type_id":11,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""}
+      ]}
+    ]},
+  "type_hashes":[
+    {"type_name":"geometry_msgs/msg/Twist","hash_string":"RIHS01_9c45bf16fe0983d80e3cfe750d6835843d265a9a6c46bd2e609fcddde6fb8d2a"},
+    {"type_name":"geometry_msgs/msg/Vector3","hash_string":"RIHS01_cc12fe83e4c02719f1ce8070bfd14aecd40f75a96696a67a2a1f37f7dbb0765d"}
+  ]}
+  """
+
+const POSE_JSON: String = """
+  {"type_description_msg":{"type_description":
+    {"type_name":"turtlesim_msgs/msg/Pose","fields":[
+      {"name":"x","type":{"type_id":10,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"y","type":{"type_id":10,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"theta","type":{"type_id":10,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"linear_velocity","type":{"type_id":10,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"angular_velocity","type":{"type_id":10,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""}
+    ]},
+    "referenced_type_descriptions":[
+  
+    ]},
+  "type_hashes":[
+    {"type_name":"turtlesim_msgs/msg/Pose","hash_string":"RIHS01_37b07ace09a0ed2c5b774b1410dec972dfd1d292de5656ebc2b075ac646e09c8"}
+  ]}
+  """
+
+const ADD_TWO_INTS_JSON: String = """
+  {"type_description_msg":{"type_description":
+    {"type_name":"example_interfaces/srv/AddTwoInts","fields":[
+      {"name":"request_message","type":{"type_id":1,"capacity":0,"string_capacity":0,"nested_type_name":"example_interfaces/srv/AddTwoInts_Request"},"default_value":""},
+      {"name":"response_message","type":{"type_id":1,"capacity":0,"string_capacity":0,"nested_type_name":"example_interfaces/srv/AddTwoInts_Response"},"default_value":""}
+    ]},
+    "referenced_type_descriptions":[
+      {"type_name":"example_interfaces/srv/AddTwoInts_Request","fields":[
+        {"name":"a","type":{"type_id":8,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+        {"name":"b","type":{"type_id":8,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""}
+      ]},
+      {"type_name":"example_interfaces/srv/AddTwoInts_Response","fields":[
+        {"name":"sum","type":{"type_id":8,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""}
+      ]}
+    ]},
+  "type_hashes":[
+    {"type_name":"example_interfaces/srv/AddTwoInts_Request","hash_string":"RIHS01_000c5fd92d6b2e1a05949348f584d6d652adea1e92d691792011ac2273508302"},
+    {"type_name":"example_interfaces/srv/AddTwoInts_Response","hash_string":"RIHS01_de5c030d4af33cba2749310b249737b631594703f9300495f48bffb2b44dcc2f"}
+  ]}
+  """
+
+const MIX_JSON: String = """
+  {"type_description_msg":{"type_description":
+    {"type_name":"dt/msg/Mix","fields":[
+      {"name":"flag","type":{"type_id":15,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"small","type":{"type_id":2,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"count","type":{"type_id":5,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"big","type":{"type_id":8,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"huge","type":{"type_id":9,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"wide","type":{"type_id":7,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"name","type":{"type_id":17,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"vec","type":{"type_id":58,"capacity":3,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"data","type":{"type_id":147,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+      {"name":"items","type":{"type_id":97,"capacity":2,"string_capacity":0,"nested_type_name":"dt/msg/Item"},"default_value":""}
+    ]},
+    "referenced_type_descriptions":[
+      {"type_name":"dt/msg/Item","fields":[
+        {"name":"value","type":{"type_id":6,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""},
+        {"name":"label","type":{"type_id":17,"capacity":0,"string_capacity":0,"nested_type_name":""},"default_value":""}
+      ]}
+    ]},
+  "type_hashes":[
+    {"type_name":"dt/msg/Mix","hash_string":"RIHS01_test"}
+  ]}
+  """
+
+fn twist() -> Twist {
+  Twist(linear: Vector3(x: 1.5, y: -2.0, z: 0.0), angular: Vector3(x: 0.0, y: 0.0, z: 0.25))
+}
+
+fn mix() -> Value {
+  Record(type_name: "dt/msg/Mix", fields: [
+    ("flag", Flag(value: True)),
+    ("small", Integer(value: Int64.from_int(-5))),
+    ("count", Integer(value: Int64.from_int(65535))),
+    ("big", Integer(value: Int64.shift_left(Int64.from_int(-3), 40))),
+    ("huge", Unsigned(bits: Int64.from_int(-1))),
+    ("wide", Integer(value: 4294967295)),
+    ("name", Text(value: "emela: yes")),
+    ("vec", Items(value: [Real(value: 0.5), Real(value: -1.0), Real(value: 2.0)])),
+    ("data", Blob(value: Bytes.hex("00ff10"))),
+    ("items", Items(value: [
+      Record(type_name: "dt/msg/Item", fields: [("value", Integer(value: Int64.from_int(7))), ("label", Text(value: ""))]),
+    ])),
+  ])
+}
+
+fn mismatch(f: fn() -> Bytes fails TypeMismatch) -> String {
+  {
+    f()
+    "written"
+  } escape {
+    TypeMismatch(path:, expected:) -> "#{path}: #{expected}"
+  }
+}
+
+@test
+fn a_description_from_the_ament_index_names_every_field_and_the_hash() {
+  desc = TypeDescription.parse("geometry_msgs/msg/Twist", TWIST_JSON)
+  assert desc.hash == "RIHS01_9c45bf16fe0983d80e3cfe750d6835843d265a9a6c46bd2e609fcddde6fb8d2a"
+  assert TypeDescription.fields(desc, "geometry_msgs/msg/Vector3") == [
+    Field(name: "x", element: Floating(bits: 64), shape: One),
+    Field(name: "y", element: Floating(bits: 64), shape: One),
+    Field(name: "z", element: Floating(bits: 64), shape: One),
+  ]
+  assert List.map(TypeDescription.fields(desc, desc.name), |f| f.element) == [
+    Nested(type_name: "geometry_msgs/msg/Vector3"),
+    Nested(type_name: "geometry_msgs/msg/Vector3"),
+  ]
+}
+
+@test
+fn a_message_reads_by_field_name_and_writes_back_to_the_same_bytes() {
+  desc = TypeDescription.parse("geometry_msgs/msg/Twist", TWIST_JSON)
+  cdr = twist().encode()
+  v = Value.read(desc, cdr)
+  assert Value.at(v, "linear.y") == Some(Real(value: -2.0))
+  assert Value.at(v, "angular.z") == Some(Real(value: 0.25))
+  assert Value.at(v, "angular.w") == None
+  assert Value.write(desc, v) == cdr
+}
+
+@test
+fn float32_fields_match_the_hand_written_codec() {
+  desc = TypeDescription.parse("turtlesim_msgs/msg/Pose", POSE_JSON)
+  pose = Pose(x: 5.5, y: 1.25, theta: -0.5, linear_velocity: 2.0, angular_velocity: 0.0)
+  v = Value.read(desc, pose.encode())
+  assert Value.at(v, "theta") == Some(Real(value: -0.5))
+  assert Value.write(desc, v) == pose.encode()
+}
+
+@test
+fn generated_types_convert_to_values_and_back() {
+  srv = TypeDescription.parse("example_interfaces/srv/AddTwoInts_Request", ADD_TWO_INTS_JSON)
+  request = AddTwoIntsRequest(a: Int64.from_int(2), b: Int64.from_int(40))
+  v = Value.of_message(srv, request)
+  assert Value.at(v, "b") == Some(Integer(value: Int64.from_int(40)))
+  back: AddTwoIntsRequest = Value.to_message(srv, v)
+  assert back == request
+  response_desc = TypeDescription.rooted(srv, "example_interfaces/srv/AddTwoInts_Response")
+  sum: AddTwoIntsResponse = Value.to_message(response_desc, Record(type_name: response_desc.name, fields: [("sum", Integer(value: Int64.from_int(42)))]))
+  assert sum == AddTwoIntsResponse(sum: Int64.from_int(42))
+  wrong = { Value.to_message(srv, v) |> |m: StringMsg| m.data } escape {
+    TypeMismatch(path: _, expected:) -> expected
+  }
+  assert wrong == "std_msgs/msg/String, not the described example_interfaces/srv/AddTwoInts_Request"
+}
+
+@test
+fn every_width_aligns_as_cdr_and_round_trips() {
+  desc = TypeDescription.parse("dt/msg/Mix", MIX_JSON)
+  cdr = Value.write(desc, mix())
+  # header 4 | flag 1, small 1, count 2 | pad 4, big 8 | huge 8 | wide 4 | name 4+11 | pad 1, vec 12
+  # | data 4+3 | pad 1, items 4 | value 4 | label 4+1
+  assert Bytes.size(cdr) == 4 + 4 + 4 + 8 + 8 + 4 + 15 + 1 + 12 + 7 + 1 + 4 + 4 + 5
+  assert Value.read(desc, cdr) == mix()
+  r = Cdr.reader(cdr)
+  (_, r) = r.read_bool()
+  (small, r) = r.read_u8()
+  (count, _) = r.read_u16()
+  assert (small, count) == (251, 65535)
+}
+
+@test
+fn missing_fields_are_zero_and_misfits_name_their_field() {
+  desc = TypeDescription.parse("dt/msg/Mix", MIX_JSON)
+  empty = Value.read(desc, Value.write(desc, Record(type_name: "dt/msg/Mix", fields: [])))
+  assert Value.at(empty, "vec") == Some(Items(value: [Real(value: 0.0), Real(value: 0.0), Real(value: 0.0)]))
+  assert Value.at(empty, "huge") == Some(Unsigned(bits: Int64.from_int(0)))
+  assert Value.at(empty, "data") == Some(Blob(value: Bytes.empty()))
+  set = |name: String, x: Value| Record(type_name: "dt/msg/Mix", fields: [(name, x)])
+  assert mismatch(|| Value.write(desc, set("small", Integer(value: Int64.from_int(128))))) == "small: int8"
+  assert mismatch(|| Value.write(desc, set("vec", Items(value: [Real(value: 1.0)])))) == "vec: 3 elements, not 1"
+  item = Record(type_name: "dt/msg/Item", fields: [])
+  assert mismatch(|| Value.write(desc, set("items", Items(value: [item, item, item])))) == "items: at most 2 elements, not 3"
+  assert mismatch(|| Value.write(desc, set("items", Items(value: [Text(value: "x")])))) == "items[0]: a dt/msg/Item record"
+  assert mismatch(|| Value.write(desc, set("nope", Flag(value: True)))) == "nope: no field (dt/msg/Mix has none named nope)"
+}
+
+@test
+fn render_is_the_layout_of_ros2_topic_echo() {
+  assert Value.render(mix()) == List.join([
+    "flag: true",
+    "small: -5",
+    "count: 65535",
+    "big: -3298534883328",
+    "huge: 18446744073709551615",
+    "wide: 4294967295",
+    "name: 'emela: yes'",
+    "vec:",
+    "- 0.5",
+    "- -1.0",
+    "- 2.0",
+    "data:",
+    "- 0",
+    "- 255",
+    "- 16",
+    "items:",
+    "- value: 7",
+    "  label: ''",
+  ], "\n")
+  assert Value.at(mix(), "items[0].value") == Some(Integer(value: Int64.from_int(7)))
+  assert Value.at(mix(), "data[1]") == Some(Integer(value: Int64.from_int(255)))
+  assert Value.at(mix(), "items[3]") == None
+  desc = TypeDescription.parse("dt/msg/Mix", MIX_JSON)
+  assert List.map(["items[5].label", "vec[2]", "vec[3]", "items.label", "data[0]", "name.x", ""], |p| Value.has_path(desc, p))
+    == [True, True, False, False, True, False, True]
+  assert Json.to_string(Value.to_dynamic(Value.at(mix(), "items[0]") |> Option.or(mix()))) == "{\"label\":\"\",\"value\":7}"
+}
+
+@test
+fn floats_print_as_ros2_does_and_control_characters_are_escaped() {
+  reals = [0.0, 1.0, -2.5, 123.25, 0.0001, 0.00001, 1.0e-9, -2.5e-7, 1.0e15, 1.0e16, 1.5e300]
+  assert List.map(reals, |x| Value.render(Real(value: x))) == [
+    "0.0", "1.0", "-2.5", "123.25", "0.0001", "1.0e-05", "1.0e-09", "-2.5e-07", "1000000000000000.0", "1.0e+16", "1.5e+300",
+  ]
+  assert Value.render(Text(value: "two\nlines \"q\"")) == "\"two\\nlines \\\"q\\\"\""
+  assert Value.render(Text(value: "plain text")) == "plain text"
+}
+
+@test
+fn a_corrupt_length_is_a_cdr_error_not_a_huge_read() {
+  desc = TypeDescription.parse("dt/msg/Mix", MIX_JSON)
+  good = Value.write(desc, mix())
+  with_length = |at: Int| Bytes.concat([Bytes.slice(good, 0, at), Bytes.hex("ffffff7f"), Bytes.slice(good, at + 4, Bytes.size(good))])
+  read = |cdr: Bytes| {
+    Value.read(desc, cdr) |> Value.render
+  } escape {
+    CdrError(reason:) -> reason
+  }
+  # The length of `name` is at body offset 28, of `data` at 56; the header is 4 bytes.
+  assert read(with_length(32)) == "truncated at byte 32"
+  assert read(with_length(60)) == "sequence length 2147483647 with 17 bytes left"
+}
+
+@test
+fn a_type_with_an_undescribed_nested_type_is_refused() {
+  broken = List.join(String.split(TWIST_JSON, "\"geometry_msgs/msg/Vector3\",\"fields\""), "\"geometry_msgs/msg/Other\",\"fields\"")
+  got = { TypeDescription.parse("geometry_msgs/msg/Twist", broken).name } escape {
+    TypeError(reason:) -> reason
+  }
+  assert got == "geometry_msgs/msg/Twist uses geometry_msgs/msg/Vector3, which the file does not describe"
+}
+
+@test
+fn topic_echo_prints_any_topic_by_field_name() {
+  desc = TypeDescription.parse("geometry_msgs/msg/Twist", TWIST_JSON)
+  (_, lines) = State.run([], || {
+    Rcl.simulate(|| {
+      ros <- Ros
+      clock <- Clock
+      with TestConsole, Node(name: "emela_echo") {
+        with cmd = Publisher[Twist](topic: "cmd_vel", qos: Qos.keep_last(10)) {
+          with tasks = Task.Group {
+            tasks.start(|| TopicEcho.echo("cmd_vel", desc, Some("linear")))
+            clock.sleep(5)
+            cmd.publish(twist())
+            clock.sleep(10)
+            ros.shutdown()
+          }
+        }
+      }
+    })
+  })
+  assert lines == ["x: 1.5\ny: -2.0\nz: 0.0", "---"]
+}

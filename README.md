@@ -50,6 +50,14 @@ pub fn main() {
 Callbacks run as tasks until Ctrl-C, and `Ros.simulate` runs the same body on TestRos. The design is
 in [docs/design/ros-api.md](docs/design/ros-api.md); `./run.sh run -- turtle_ros` runs the example.
 
+## Types known only at run time
+
+`Rcl.TypeDescription.load("sensor_msgs/msg/JointState")` reads a type's description from the ament
+index, and `Rcl.Value` reads and writes its CDR as fields found by name (`Value.at(v, "position[0]")`),
+with no generated Emela type. `./run.sh run -- topic_echo <topic> <pkg/msg/Type> [--field a.b]` prints
+any topic like `ros2 topic echo`; `type_show <type> [/node]` prints a description, also one fetched
+from a running node.
+
 ## Build, run, test
 
 Needs Linux, ROS 2 Lyrical in `/opt/ros/lyrical` (`setup/install_ros2_lyrical.sh`) and Emela 0.29.1
